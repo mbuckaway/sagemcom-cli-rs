@@ -33,7 +33,7 @@ pub struct EnvelopeBody {
     /// Set the ordered action list.
     pub actions: Vec<WireAction>,
     /// Set the client nonce.
-    pub cnonce: u32,
+    pub cnonce: u64,
     /// Set the auth key; the wire key is `auth-key`.
     #[serde(rename = "auth-key")]
     pub auth_key: String,
@@ -68,7 +68,7 @@ impl EnvelopeBody {
         session_id: i32,
         priority: bool,
         actions: Vec<WireAction>,
-        cnonce: u32,
+        cnonce: u64,
         auth_key: String,
     ) -> Self {
         let actions = actions
@@ -122,15 +122,23 @@ impl Envelope {
 
 impl WireAction {
     /// Build the oracle `logIn` action (`client.py:315-345`).
+    ///
+    /// The legacy API sends a JSON boolean and the saltrouter compat mode
+    /// sends the string `"true"` (`client.py:331`; `sr_client.py:221`).
     #[must_use]
-    pub fn log_in(user: &str) -> Self {
+    pub fn log_in(user: &str, saltrouter: bool) -> Self {
+        let persistent = if saltrouter {
+            serde_json::Value::String("true".to_owned())
+        } else {
+            serde_json::Value::Bool(true)
+        };
         Self {
             id: 0,
             method: "logIn".to_owned(),
             xpath: None,
             parameters: Some(serde_json::json!({
                 "user": user,
-                "persistent": true,
+                "persistent": persistent,
                 "session-options": {
                     "nss": [{"name": "gtw", "uri": "http://sagemcom.com/gateway-data"}],
                     "language": "ident",

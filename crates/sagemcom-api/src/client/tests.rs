@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
+use crate::auth::nonce_upper;
 use crate::errors::ApiError;
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
 const USER: &str = "admin";
 const PASSWORD: &str = "s3cret";
-const NONCE: u32 = 123_456;
+const NONCE: u64 = 123_456;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -26,6 +27,14 @@ fn config() -> ClientConfig {
         host: "192.168.1.1".to_owned(),
         user: USER.to_owned(),
         password: PASSWORD.to_owned(),
+        saltrouter_compat: false,
+    }
+}
+
+fn saltrouter_config() -> ClientConfig {
+    ClientConfig {
+        saltrouter_compat: true,
+        ..config()
     }
 }
 
@@ -142,11 +151,11 @@ impl Transport for RecordingTransport {
 }
 
 struct SequenceNonceSource {
-    values: VecDeque<u32>,
+    values: VecDeque<u64>,
 }
 
 impl SequenceNonceSource {
-    fn new(values: Vec<u32>) -> Self {
+    fn new(values: Vec<u64>) -> Self {
         Self {
             values: values.into(),
         }
@@ -154,7 +163,37 @@ impl SequenceNonceSource {
 }
 
 impl NonceSource for SequenceNonceSource {
-    fn next(&mut self) -> u32 {
+    fn next(&mut self, _upper_exclusive: u64) -> u64 {
+        self.values
+            .pop_front()
+            .expect("nonce sequence is exhausted")
+    }
+}
+
+struct BoundaryNonceSource {
+    values: VecDeque<u64>,
+    uppers: Arc<Mutex<Vec<u64>>>,
+}
+
+impl BoundaryNonceSource {
+    fn new(values: Vec<u64>) -> (Self, Arc<Mutex<Vec<u64>>>) {
+        let uppers = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                values: values.into(),
+                uppers: Arc::clone(&uppers),
+            },
+            uppers,
+        )
+    }
+}
+
+impl NonceSource for BoundaryNonceSource {
+    fn next(&mut self, upper_exclusive: u64) -> u64 {
+        self.uppers
+            .lock()
+            .expect("upper recorder lock")
+            .push(upper_exclusive);
         self.values
             .pop_front()
             .expect("nonce sequence is exhausted")
@@ -278,7 +317,7 @@ async fn api_logout_legacy() {
     let recorder = transport.recorder();
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
     client.session.store_login(12_345, "abcdef1234567890");
-    let _ = client.session.next_request_id();
+    let _ = client.session.next_request_id(false);
 
     // Act
     let result = client.logout().await;
@@ -804,7 +843,7 @@ async fn api_logout_does_not_reset_on_failure() {
     let transport = RecordingTransport::new(vec![status_response(400)]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
     client.session.store_login(12_345, "abcdef1234567890");
-    let _ = client.session.next_request_id();
+    let _ = client.session.next_request_id(false);
 
     // Act
     let result = client.logout().await;
@@ -850,10 +889,144 @@ fn client_endpoint_defaults_to_http() {
 fn rand_nonce_source_stays_below_upper_limit() {
     // Arrange
     let mut source = RandNonceSource;
+    let upper = nonce_upper(false);
 
     // Act
-    let nonce = source.next();
+    let nonce = source.next(upper);
 
     // Assert
-    assert!(nonce < 500_000);
+    assert!(nonce < upper);
+}
+
+async fn sent_login(config: ClientConfig) -> Value {
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_success.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config, SequenceNonceSource::new(vec![NONCE]));
+    client.login().await.expect("login succeeds");
+    let requests = sent_requests(&recorder);
+    requests.into_iter().next().expect("one request")
+}
+
+#[tokio::test]
+async fn api_login_priority_true() {
+    // Arrange
+    let config = config();
+
+    // Act
+    let request = sent_login(config).await;
+
+    // Assert
+    assert_eq!(
+        request_body(&request)
+            .get("priority")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn saltrouter_login_priority_false() {
+    // Arrange
+    let config = saltrouter_config();
+
+    // Act
+    let request = sent_login(config).await;
+
+    // Assert
+    assert_eq!(
+        request_body(&request)
+            .get("priority")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn api_login_persistent_bool() {
+    // Act
+    let request = sent_login(config()).await;
+
+    // Assert
+    assert_eq!(
+        request_body(&request).pointer("/actions/0/parameters/persistent"),
+        Some(&json!(true))
+    );
+}
+
+#[tokio::test]
+async fn saltrouter_login_persistent_string() {
+    // Act
+    let request = sent_login(saltrouter_config()).await;
+
+    // Assert
+    assert_eq!(
+        request_body(&request).pointer("/actions/0/parameters/persistent"),
+        Some(&json!("true"))
+    );
+}
+
+#[tokio::test]
+async fn cnonce_range_api() {
+    // Arrange — the API range is exclusive at 500000.
+    assert_eq!(nonce_upper(false), 500_000);
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_value.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    let (nonce, uppers) = BoundaryNonceSource::new(vec![0, 499_999]);
+    let mut client = Client::new(transport, config(), nonce);
+
+    // Act — both range boundaries are accepted.
+    client
+        .get_value_by_xpath("Device/Status")
+        .await
+        .expect("lower boundary read succeeds");
+    client
+        .get_value_by_xpath("Device/Status")
+        .await
+        .expect("upper boundary read succeeds");
+
+    // Assert
+    let requests = sent_requests(&recorder);
+    let nonces = requests
+        .iter()
+        .map(|request| request_body(request).get("cnonce").and_then(Value::as_u64))
+        .collect::<Vec<_>>();
+    assert_eq!(nonces, vec![Some(0), Some(499_999)]);
+    let upper_bounds = uppers.lock().expect("upper recorder lock").clone();
+    assert_eq!(upper_bounds, vec![500_000, 500_000]);
+}
+
+#[tokio::test]
+async fn cnonce_range_saltrouter() {
+    // Arrange — the saltrouter range is exclusive at 4294967296.
+    assert_eq!(nonce_upper(true), 4_294_967_296);
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_value.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    let (nonce, uppers) = BoundaryNonceSource::new(vec![0, 4_294_967_295]);
+    let mut client = Client::new(transport, saltrouter_config(), nonce);
+
+    // Act — both range boundaries are accepted.
+    client
+        .get_value_by_xpath("Device/Status")
+        .await
+        .expect("lower boundary read succeeds");
+    client
+        .get_value_by_xpath("Device/Status")
+        .await
+        .expect("upper boundary read succeeds");
+
+    // Assert
+    let requests = sent_requests(&recorder);
+    let nonces = requests
+        .iter()
+        .map(|request| request_body(request).get("cnonce").and_then(Value::as_u64))
+        .collect::<Vec<_>>();
+    assert_eq!(nonces, vec![Some(0), Some(4_294_967_295)]);
+    let upper_bounds = uppers.lock().expect("upper recorder lock").clone();
+    assert_eq!(upper_bounds, vec![4_294_967_296, 4_294_967_296]);
 }

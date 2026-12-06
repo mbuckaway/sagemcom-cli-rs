@@ -154,11 +154,12 @@ impl Session {
 
     /// Return the next request id and advance the session.
     ///
-    /// The oracle pre-increments from -1, so the first id is 0 and the
-    /// counter never returns -1 (`client.py:155-157,293`).
+    /// The oracle pre-increments from -1, so the first id is 0 in both modes
+    /// (`client.py:155-157,293`). The saltrouter compat mode wraps back to 1
+    /// after the 32-bit maximum (`sr_client.py:191-194`).
     #[must_use]
-    pub fn next_request_id(&mut self) -> i64 {
-        self.request_id = self.request_id.saturating_add(1);
+    pub fn next_request_id(&mut self, saltrouter: bool) -> i64 {
+        self.request_id = crate::auth::next_request_id(self.request_id, saltrouter);
         self.request_id
     }
 

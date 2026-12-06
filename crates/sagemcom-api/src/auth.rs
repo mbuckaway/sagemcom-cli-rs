@@ -7,6 +7,35 @@ use sha2::{Digest, Sha512};
 /// Set the legacy JSON request endpoint (`const.py:3`).
 pub const API_ENDPOINT: &str = "/cgi/json-req";
 
+/// Return the exclusive upper bound of the client nonce.
+///
+/// The API draws `randrange(0, 500000)` (`client.py:151-153`); the saltrouter
+/// compat mode draws `randint(0, UINT_MAX)` inclusive (`sr_client.py:195`).
+#[must_use]
+pub fn nonce_upper(saltrouter: bool) -> u64 {
+    if saltrouter {
+        u64::from(u32::MAX) + 1
+    } else {
+        500_000
+    }
+}
+
+/// Return the next request id under the selected policy.
+///
+/// Both policies pre-increment from -1. The API mode only saturates at the
+/// `i64` maximum; the saltrouter compat mode returns `1` when the next value
+/// would exceed the 32-bit maximum (`client.py:155-157`;
+/// `sr_client.py:191-194`).
+#[must_use]
+pub fn next_request_id(current: i64, saltrouter: bool) -> i64 {
+    let next = current.saturating_add(1);
+    if saltrouter && next > i64::from(u32::MAX) {
+        1
+    } else {
+        next
+    }
+}
+
 /// Return the lowercase hexadecimal SHA512 digest of `input`.
 #[must_use]
 pub fn sha512_hex(input: &str) -> String {
@@ -30,7 +59,7 @@ pub fn credential_sha512(user: &str, server_nonce: &str, password_hash: &str) ->
 /// The oracle hashes the literal token `JSON` and the endpoint, never the
 /// request payload (`client.py:193-196`).
 #[must_use]
-pub fn auth_key_sha512(credential: &str, request_id: i64, cnonce: u32) -> String {
+pub fn auth_key_sha512(credential: &str, request_id: i64, cnonce: u64) -> String {
     sha512_hex(&format!(
         "{credential}:{request_id}:{cnonce}:JSON:{API_ENDPOINT}"
     ))

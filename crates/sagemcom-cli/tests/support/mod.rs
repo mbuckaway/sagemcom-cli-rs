@@ -140,11 +140,7 @@ impl AuthCheck {
         let Some(request_id) = request.pointer("/request/id").and_then(Value::as_i64) else {
             return false;
         };
-        let Some(cnonce) = request
-            .pointer("/request/cnonce")
-            .and_then(Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok())
-        else {
+        let Some(cnonce) = request.pointer("/request/cnonce").and_then(Value::as_u64) else {
             return false;
         };
         let Some(auth_key) = request.pointer("/request/auth-key").and_then(Value::as_str) else {

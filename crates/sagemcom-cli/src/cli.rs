@@ -186,6 +186,7 @@ where
         host: resolved.config.host.clone(),
         user: resolved.config.user.clone(),
         password: password.to_owned(),
+        saltrouter_compat: false,
     };
     fetch(config, xpath).await
 }

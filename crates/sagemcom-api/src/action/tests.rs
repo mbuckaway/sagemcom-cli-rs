@@ -34,7 +34,7 @@ fn invalid_session_reset() {
     // Arrange
     let mut session = Session::default();
     session.store_login(12_345, "abcdef1234567890");
-    let _ = session.next_request_id();
+    let _ = session.next_request_id(false);
     let reply = json!({
         "reply": {
             "error": {"description": "XMO_INVALID_SESSION_ERR"},
@@ -217,7 +217,7 @@ fn test_wire_envelope_compact_matches_oracle()
             0,
             0,
             true,
-            vec![WireAction::log_in("admin")],
+            vec![WireAction::log_in("admin", false)],
             123_456,
             AUTH_KEY.to_owned(),
         ),
@@ -240,7 +240,7 @@ fn test_wire_envelope_compact_matches_oracle()
 #[test]
 fn test_wire_login_action_matches_oracle() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Arrange
-    let action = WireAction::log_in("admin");
+    let action = WireAction::log_in("admin", false);
 
     // Act
     let serialized = serde_json::to_string(&action)?;
@@ -322,7 +322,7 @@ fn test_wire_get_value_action_has_options() -> Result<(), Box<dyn std::error::Er
 fn test_wire_action_ids_are_baked_at_construction()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Arrange
-    let login = WireAction::log_in("admin");
+    let login = WireAction::log_in("admin", false);
     let logout = WireAction::log_out();
     let value = WireAction::get_value("/x");
     let before = (login.id, logout.id, value.id);

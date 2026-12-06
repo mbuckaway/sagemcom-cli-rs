@@ -23,7 +23,7 @@ fn session_next_request_id_starts_at_zero() {
     let mut session = Session::default();
 
     // Act
-    let request_id = session.next_request_id();
+    let request_id = session.next_request_id(false);
 
     // Assert
     assert_eq!(request_id, 0);
@@ -33,10 +33,10 @@ fn session_next_request_id_starts_at_zero() {
 fn session_next_request_id_increments() {
     // Arrange
     let mut session = Session::default();
-    let _ = session.next_request_id();
+    let _ = session.next_request_id(false);
 
     // Act
-    let request_id = session.next_request_id();
+    let request_id = session.next_request_id(false);
 
     // Assert
     assert_eq!(request_id, 1);
@@ -46,11 +46,11 @@ fn session_next_request_id_increments() {
 fn session_next_request_id_after_logout_is_zero() {
     // Arrange
     let mut session = Session::default();
-    let _ = session.next_request_id();
+    let _ = session.next_request_id(false);
     session.reset_after_logout();
 
     // Act
-    let request_id = session.next_request_id();
+    let request_id = session.next_request_id(false);
 
     // Assert
     assert_eq!(request_id, 0);
@@ -74,7 +74,7 @@ fn session_logout_state() {
     // Arrange
     let mut session = Session::default();
     session.store_login(12_345, NONCE);
-    let _ = session.next_request_id();
+    let _ = session.next_request_id(false);
 
     // Act
     session.reset_after_logout();
@@ -90,7 +90,7 @@ fn session_invalid_reset() {
     // Arrange
     let mut session = Session::default();
     session.store_login(12_345, NONCE);
-    let _ = session.next_request_id();
+    let _ = session.next_request_id(false);
 
     // Act
     session.reset_after_invalid_session();
@@ -159,4 +159,19 @@ fn cookie_debug_redacts_value() {
     // Assert
     assert!(!rendered.contains("secret-cookie-value"));
     assert!(rendered.contains("sess"));
+}
+
+#[test]
+fn request_id_first_zero() {
+    // Arrange — both policies pre-increment from the default -1.
+    let mut api = Session::default();
+    let mut saltrouter = Session::default();
+
+    // Act
+    let api_first = api.next_request_id(false);
+    let saltrouter_first = saltrouter.next_request_id(true);
+
+    // Assert
+    assert_eq!(api_first, 0);
+    assert_eq!(saltrouter_first, 0);
 }

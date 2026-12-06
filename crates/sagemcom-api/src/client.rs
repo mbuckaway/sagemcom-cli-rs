@@ -7,13 +7,10 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
-use crate::auth::{API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
+use crate::auth::{self, API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
 use crate::errors::{ApiError, from_legacy_status, from_transport};
 use crate::session::Session;
 use crate::transport::{HttpRequest, Transport};
-
-/// Set the exclusive upper bound of the client nonce (`client.py:151`).
-const NONCE_UPPER_LIMIT: u32 = 500_000;
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -23,6 +20,9 @@ pub struct ClientConfig {
     pub user: String,
     /// Set the login password; never printed by `Debug`.
     pub password: String,
+    /// Switch the saltrouter compat policies: the cnonce range, the request
+    /// id wrap, the `logIn` priority and its persistent flag.
+    pub saltrouter_compat: bool,
 }
 
 impl fmt::Debug for ClientConfig {
@@ -32,6 +32,7 @@ impl fmt::Debug for ClientConfig {
             .field("host", &self.host)
             .field("user", &self.user)
             .field("password", &"<redacted>")
+            .field("saltrouter_compat", &self.saltrouter_compat)
             .finish()
     }
 }
@@ -41,8 +42,8 @@ impl fmt::Debug for ClientConfig {
 /// The nonce is regenerated on every request (`client.py:293-295`). It never
 /// enters a digest as a source of randomness; it is an input value only.
 pub trait NonceSource: Send {
-    /// Return the next nonce.
-    fn next(&mut self) -> u32;
+    /// Return the next nonce, drawn below `upper_exclusive`.
+    fn next(&mut self, upper_exclusive: u64) -> u64;
 }
 
 /// Draw each nonce from the operating system random generator.
@@ -50,9 +51,9 @@ pub trait NonceSource: Send {
 pub struct RandNonceSource;
 
 impl NonceSource for RandNonceSource {
-    fn next(&mut self) -> u32 {
+    fn next(&mut self, upper_exclusive: u64) -> u64 {
         use rand::Rng as _;
-        rand::rng().random_range(0..NONCE_UPPER_LIMIT)
+        rand::rng().random_range(0..upper_exclusive.max(1))
     }
 }
 
@@ -109,9 +110,12 @@ impl<T: Transport> Client<T> {
     pub async fn login(&mut self) -> Result<(), ApiError> {
         let reply = self
             .send(
-                vec![WireAction::log_in(&self.config.user)],
+                vec![WireAction::log_in(
+                    &self.config.user,
+                    self.config.saltrouter_compat,
+                )],
                 SendOptions {
-                    priority: true,
+                    priority: !self.config.saltrouter_compat,
                     ignore_unknown_paths: false,
                 },
             )
@@ -212,8 +216,10 @@ impl<T: Transport> Client<T> {
 
     /// Build the next envelope and mutate the request id and nonce.
     fn begin_request(&mut self, actions: Vec<WireAction>, priority: bool) -> Envelope {
-        let request_id = self.session.next_request_id();
-        let cnonce = self.nonce.next();
+        let request_id = self.session.next_request_id(self.config.saltrouter_compat);
+        let cnonce = self
+            .nonce
+            .next(auth::nonce_upper(self.config.saltrouter_compat));
         let password_hash = sha512_hex(&self.config.password);
         let credential = credential_sha512(&self.config.user, self.session.nonce(), &password_hash);
         let auth_key = auth_key_sha512(&credential, request_id, cnonce);

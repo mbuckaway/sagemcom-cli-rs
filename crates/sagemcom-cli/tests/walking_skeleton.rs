@@ -81,7 +81,7 @@ fn recompute_auth_key(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let request_id =
         i64_at(request, "/request/id").ok_or_else(|| "the envelope has no id".to_owned())?;
-    let cnonce = u32::try_from(cnonce_of(request)?)?;
+    let cnonce = cnonce_of(request)?;
     let password_hash = sha512_hex(password);
     let credential = credential_sha512("admin", server_nonce, &password_hash);
     Ok(auth_key_sha512(&credential, request_id, cnonce))
@@ -185,7 +185,7 @@ struct Reply {
 }
 
 /// Build one `getValue` envelope with a caller-supplied auth key.
-fn get_value_envelope(auth_key: &str, cnonce: u32) -> Value {
+fn get_value_envelope(auth_key: &str, cnonce: u64) -> Value {
     serde_json::json!({
         "request": {
             "id": 1,

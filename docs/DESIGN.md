@@ -299,13 +299,17 @@ covered by a fixture test with a `Set-Cookie` on an IP literal.
 
 | Field | python-sagemcom-api | saltrouter-cli | Rust |
 |---|---|---|---|
-| `request_id` first value | 0 (starts at -1, pre-increments) `client.py:98,155-157,293` | 0 (starts at 0, post-increments) `sr_client.py:191-198` | `u32` starting at 0, increment after send |
-| `request_id` wrap | Python int, no wrap | wraps to 1 at `UINT_MAX` `sr_client.py:193` | `wrapping_add(1)`, 0 mapped to 1 in saltrouter mode |
-| `cnonce` | `randrange(0, 500000)` = 0..=499999 `client.py:151-153` | `randint(0, UINT_MAX)` = 0..=4294967295 `sr_client.py:195` | mode-dependent |
+| `request_id` first value | 0 (starts at -1, pre-increments) `client.py:98,155-157,293` | 0 (starts at 0, post-increments) `sr_client.py:191-198` | `i64` starting at -1, pre-incremented; the first id is 0 in both modes |
+| `request_id` wrap | Python int, no wrap | wraps to 1 at `UINT_MAX` `sr_client.py:193` | `saturating_add(1)` in API mode; saltrouter mode returns `1` when the next value would exceed `u32::MAX` |
+| `cnonce` | `randrange(0, 500000)` = 0..=499999 `client.py:151-153` | `randint(0, UINT_MAX)` = 0..=4294967295 `sr_client.py:195` | `u64`, mode-dependent upper bound from `auth::nonce_upper` |
 | `session-id` | int, 0 before login, -1 after logout `client.py:97,583` | int, 0 before login | `i32` |
 
 The API crate defaults to the python-sagemcom-api ranges. `ClientConfig::saltrouter_compat`
-switches the cnonce range, the `persistent` flag, the error model and the default retry policy.
+switches the cnonce range, the request-id wrap, the `logIn` priority and `persistent` flags, the
+error model and the default retry policy.
+
+This `i64` request id and the saltrouter wrap rule supersede the earlier `u32` sketch: the wire
+value stays integral and API mode never wraps.
 
 ## 5. Serialization, models and parity tiers
 
