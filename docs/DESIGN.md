@@ -465,8 +465,7 @@ field" rule (`01-RE1-request-pipeline.md` RT23) wins over the earlier `pub` sket
 - `XMO_INVALID_SESSION_ERR` resets id/nonce/request-id and raises `InvalidSession`. The auth
   retry layer then re-logs in.
 - Methods that are legacy-only raise `NotImplemented` in REST mode (`client.py:587-592`).
-  `ApiError::NotSupportedInRest` is the intended Rust equivalent; it lands with the REST typed
-  methods (RE2).
+  `ApiError::NotSupportedInRest` is the Rust equivalent; the legacy-only reads return it (RT32).
 
 The daemon uses a private in-memory session and re-logins on `InvalidSession`. It never reads or
 writes the CLI cache.
@@ -892,6 +891,7 @@ Mapping from `ApiError`:
 - `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
   `AccessRestriction` → 4.
 - `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
+- `NotSupportedInRest` → 2: the requested method is legacy-only and REST is active.
 - Clap usage errors → 2.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
@@ -1031,8 +1031,8 @@ pub enum TransportError {
   request-level and action-level (`action_error_exception_handler.py:41-94`). Do not key on
   numeric codes for the python oracle; numeric codes belong to the saltrouter compatibility
   mode.
-- `NotSupportedInRest` is not a variant yet: rejecting legacy-only methods in REST mode lands with
-  the REST typed methods (RE2).
+- `NotSupportedInRest` rejects a legacy-only method while REST is active
+  (`client.py:587-592`); the CLI maps it to exit 2 (`usage`).
 - No `unwrap`/`expect` in production. A poisoned lock is mapped to `Protocol("lock poisoned")`,
   not a panic.
 

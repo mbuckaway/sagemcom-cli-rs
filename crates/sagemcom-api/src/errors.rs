@@ -80,6 +80,9 @@ pub enum ApiError {
     /// Report a reply the client could not decode or understand.
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// Report a legacy-only method called while REST is active (`client.py:587-592`).
+    #[error("not supported in REST mode: {0}")]
+    NotSupportedInRest(String),
 }
 
 impl ApiError {
@@ -130,15 +133,16 @@ enum StatusMode {
 
 /// Map a non-success HTTP status through the shared status table.
 ///
-/// REST treats 401 and 403 as `Unauthorized`, while the legacy CGI endpoint
-/// reports them as `Unknown` (`client.py:256-264,385-402`).
+/// The reply body is carried verbatim. REST treats 401 and 403 as
+/// `Unauthorized`, while the legacy CGI endpoint reports them as `Unknown`
+/// (`client.py:256-264,385-402`).
 #[must_use]
-fn from_status(status: u16, mode: StatusMode) -> ApiError {
+fn from_status(status: u16, body: &str, mode: StatusMode) -> ApiError {
     match (mode, status) {
-        (StatusMode::Rest, 401 | 403) => ApiError::Unauthorized(format!("http status {status}")),
-        (_, 400) => ApiError::BadRequest(format!("http status {status}")),
-        (_, 404) => ApiError::UnsupportedHost(format!("http status {status}")),
-        _ => ApiError::Unknown(format!("http status {status}")),
+        (StatusMode::Rest, 401 | 403) => ApiError::Unauthorized(body.to_owned()),
+        (_, 400) => ApiError::BadRequest(body.to_owned()),
+        (_, 404) => ApiError::UnsupportedHost(body.to_owned()),
+        _ => ApiError::Unknown(body.to_owned()),
     }
 }
 
@@ -147,8 +151,8 @@ fn from_status(status: u16, mode: StatusMode) -> ApiError {
 /// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
 /// other than 400 and 404 to `UnknownException`.
 #[must_use]
-pub fn from_legacy_status(status: u16) -> ApiError {
-    from_status(status, StatusMode::Legacy)
+pub fn from_legacy_status(status: u16, body: &str) -> ApiError {
+    from_status(status, body, StatusMode::Legacy)
 }
 
 /// Map a REST HTTP status to its oracle error (`client.py:385-402`).
@@ -156,15 +160,8 @@ pub fn from_legacy_status(status: u16) -> ApiError {
 /// REST 200 and 204 are successes and never reach this function. A REST 401
 /// or 403 is `Unauthorized`, unlike the legacy map.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the REST request path that calls this map arrives with RE2"
-    )
-)]
-pub(crate) fn from_rest_status(status: u16) -> ApiError {
-    from_status(status, StatusMode::Rest)
+pub(crate) fn from_rest_status(status: u16, body: &str) -> ApiError {
+    from_status(status, body, StatusMode::Rest)
 }
 
 /// Map an error description to its typed variant.

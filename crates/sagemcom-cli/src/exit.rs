@@ -22,6 +22,7 @@
 //! | `AccessRestriction`, `NonWritableParameter`, `UnknownPath`, `UnsupportedHost`, `BadRequest`, `InvalidSession`, `Protocol` | `router` | 4 |
 //! | `Unknown` | `unknown` | 4 |
 //! | `Connection`, `Timeout`, `LoginTimeout`, `Tls` | `network` | 5 |
+//! | `NotSupportedInRest` | `usage` | 2 |
 //!
 //! A command-line usage failure carries `usage`. `InvalidSession` and
 //! `Protocol` are router faults that `DESIGN.md` §12.3 does not list; they map
@@ -62,6 +63,7 @@ pub fn error_type(error: &CliError) -> &'static str {
 /// Return the exit code for one API error.
 fn api_code(error: &ApiError) -> u8 {
     match error {
+        ApiError::NotSupportedInRest(_) => EXIT_USAGE,
         ApiError::Authentication(_)
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)
@@ -83,6 +85,7 @@ fn api_code(error: &ApiError) -> u8 {
 /// Return the type string for one API error.
 fn api_type(error: &ApiError) -> &'static str {
     match error {
+        ApiError::NotSupportedInRest(_) => "usage",
         ApiError::Authentication(_)
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)

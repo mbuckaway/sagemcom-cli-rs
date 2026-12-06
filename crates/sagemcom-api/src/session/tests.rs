@@ -207,3 +207,62 @@ fn cookie_map_is_empty() {
     assert_eq!(one.len(), 1);
     assert_eq!(one.get("sess"), Some("abc"));
 }
+
+#[test]
+fn cookie_absorb_and_header() {
+    // Arrange — one real header with attributes, one bare pair, and two
+    // malformed entries that carry no name.
+    let mut cookies = CookieMap::default();
+
+    // Act
+    cookies.absorb(&["a=1; Path=/; HttpOnly", "b=2", "malformed", "=3"]);
+
+    // Assert
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(cookies.get("a"), Some("1"));
+    assert_eq!(cookies.get("b"), Some("2"));
+    assert_eq!(cookies.header(), Some("a=1; b=2".to_owned()));
+}
+
+#[test]
+fn cookie_reset_clears() {
+    // Arrange
+    let mut session = Session::default();
+    session.set_mode(ApiMode::Rest);
+    session.absorb_cookies(&["a=1", "b=2"]);
+
+    // Act
+    session.reset_after_logout();
+
+    // Assert
+    assert!(session.cookies().is_empty());
+    assert_eq!(session.cookies().header(), None);
+}
+
+#[test]
+fn cookie_legacy_rejects_header() {
+    // Arrange — the default mode is legacy.
+    let mut session = Session::default();
+
+    // Act
+    session.absorb_cookies(&["a=1"]);
+
+    // Assert
+    assert!(session.cookies().is_empty());
+    assert_eq!(session.cookies().header(), None);
+}
+
+#[test]
+fn invalid_session_keeps_cookies() {
+    // Arrange
+    let mut session = Session::default();
+    session.set_mode(ApiMode::Rest);
+    session.absorb_cookies(&["a=1"]);
+
+    // Act
+    session.reset_after_invalid_session();
+
+    // Assert
+    assert_eq!(session.cookies().get("a"), Some("1"));
+    assert_eq!(session.cookies().header(), Some("a=1".to_owned()));
+}

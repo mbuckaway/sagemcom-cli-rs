@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -10,6 +11,20 @@ use tokio::net::{TcpListener, TcpStream};
 use super::{
     HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError, classify_error,
 };
+
+fn http_response_with_headers(status_line: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 {status_line}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        let _ = write!(response, "{name}: {value}\r\n");
+    }
+    response.push_str("\r\n");
+    let mut response = response.into_bytes();
+    response.extend_from_slice(body);
+    response
+}
 
 const JSON_REQ: &str = r#"{"a":"b c"}"#;
 const JSON_REQ_ENCODED: &str = "%7B%22a%22%3A%22b+c%22%7D";
@@ -131,6 +146,7 @@ fn post_json(url: String) -> HttpRequest {
     HttpRequest {
         method: Method::POST,
         url,
+        headers: Vec::new(),
         form: vec![("req".to_owned(), JSON_REQ.to_owned())],
     }
 }
@@ -147,13 +163,8 @@ async fn test_transport_sends_form_post() -> Result<(), Box<dyn std::error::Erro
     let received = server.handle.await??;
 
     // Assert
-    assert_eq!(
-        response,
-        HttpResponse {
-            status: 200,
-            body: b"ok".to_vec(),
-        }
-    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"ok".to_vec());
     assert_eq!(request_line(&received), Some("POST /cgi/json-req HTTP/1.1"));
     assert_eq!(
         header_value(&received, "content-type"),
@@ -162,6 +173,58 @@ async fn test_transport_sends_form_post() -> Result<(), Box<dyn std::error::Erro
     assert_eq!(
         request_body(&received),
         format!("req={JSON_REQ_ENCODED}").as_bytes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_request_headers_are_sent() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Arrange
+    let server = start_server(http_response("200 OK", b"ok")).await?;
+    let transport = ReqwestTransport::new()?;
+    let mut request = post_json(url_for(server.address, "/cgi/json-req"));
+    request.headers = vec![
+        ("x-session".to_owned(), "abc123".to_owned()),
+        ("cookie".to_owned(), "sess=secret".to_owned()),
+    ];
+
+    // Act
+    let response = transport.execute(request).await?;
+    let received = server.handle.await??;
+
+    // Assert
+    assert_eq!(response.status, 200);
+    assert_eq!(header_value(&received, "x-session"), Some("abc123"));
+    assert_eq!(header_value(&received, "cookie"), Some("sess=secret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_response_headers_are_collected()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Arrange
+    let server = start_server(http_response_with_headers(
+        "200 OK",
+        &[("X-Session", "abc"), ("Set-Cookie", "sess=1; Path=/")],
+        b"ok",
+    ))
+    .await?;
+    let transport = ReqwestTransport::new()?;
+    let request = post_json(url_for(server.address, "/cgi/json-req"));
+
+    // Act
+    let response = transport.execute(request).await?;
+    server.handle.await??;
+
+    // Assert — names are lower-cased and every value survives.
+    assert_eq!(
+        response.headers,
+        vec![
+            ("content-length".to_owned(), "2".to_owned()),
+            ("connection".to_owned(), "close".to_owned()),
+            ("x-session".to_owned(), "abc".to_owned()),
+            ("set-cookie".to_owned(), "sess=1; Path=/".to_owned()),
+        ]
     );
     Ok(())
 }
@@ -194,6 +257,7 @@ async fn test_transport_maps_refused_connection()
     let request = HttpRequest {
         method: Method::POST,
         url: url_for(address, "/cgi/json-req"),
+        headers: Vec::new(),
         form: Vec::new(),
     };
 
@@ -212,6 +276,7 @@ fn http_request_debug_redacts_form() {
     let request = HttpRequest {
         method: Method::POST,
         url: "http://192.168.1.1/cgi/json-req".to_owned(),
+        headers: Vec::new(),
         form: vec![(
             "req".to_owned(),
             r#"{"request":{"session-id":12345,"auth-key":"deadbeef"}}"#.to_owned(),
@@ -228,6 +293,57 @@ fn http_request_debug_redacts_form() {
     assert!(!rendered.contains("deadbeef"));
     assert!(rendered.contains("POST"));
     assert!(rendered.contains("http://192.168.1.1/cgi/json-req"));
+}
+
+#[test]
+fn http_request_debug_redacts_cookie() {
+    // Arrange — the cookie header carries the REST session credential.
+    let request = HttpRequest {
+        method: Method::GET,
+        url: "http://192.168.1.1/api/v1/device".to_owned(),
+        headers: vec![
+            ("cookie".to_owned(), "sess=secret-cookie-value".to_owned()),
+            ("x-trace".to_owned(), "trace-id".to_owned()),
+        ],
+        form: Vec::new(),
+    };
+
+    // Act
+    let rendered = format!("{request:?}");
+
+    // Assert
+    assert!(!rendered.contains("secret-cookie-value"));
+    assert!(rendered.contains("cookie"));
+    assert!(rendered.contains("x-trace"));
+    assert!(rendered.contains("***"));
+    assert!(rendered.contains("GET"));
+    assert!(rendered.contains("http://192.168.1.1/api/v1/device"));
+}
+
+#[test]
+fn http_response_debug_redacts_set_cookie() {
+    // Arrange — the set-cookie header carries a session credential.
+    let response = HttpResponse {
+        status: 200,
+        headers: vec![
+            (
+                "set-cookie".to_owned(),
+                "sess=secret-cookie-value".to_owned(),
+            ),
+            ("content-type".to_owned(), "application/json".to_owned()),
+        ],
+        body: b"{}".to_vec(),
+    };
+
+    // Act
+    let rendered = format!("{response:?}");
+
+    // Assert
+    assert!(!rendered.contains("secret-cookie-value"));
+    assert!(rendered.contains("set-cookie"));
+    assert!(rendered.contains("content-type"));
+    assert!(rendered.contains("***"));
+    assert!(rendered.contains("200"));
 }
 
 #[test]
@@ -299,6 +415,7 @@ async fn test_transport_maps_timeout() -> Result<(), Box<dyn std::error::Error +
     let request = HttpRequest {
         method: Method::POST,
         url: url_for(address, "/cgi/json-req"),
+        headers: Vec::new(),
         form: Vec::new(),
     };
 

@@ -14,6 +14,7 @@ fn post(address: SocketAddr) -> HttpRequest {
     HttpRequest {
         method: reqwest::Method::POST,
         url: format!("http://{address}{ENDPOINT}"),
+        headers: Vec::new(),
         form: vec![("req".to_owned(), "{}".to_owned())],
     }
 }

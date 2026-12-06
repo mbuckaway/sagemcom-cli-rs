@@ -28,36 +28,78 @@ pub trait Transport: Send + Sync {
 
 /// Describe one HTTP request.
 ///
-/// `Debug` prints the method and URL and redacts the form values, because the
-/// serialized envelope carries the session id and the auth key.
+/// `Debug` prints the method, URL and header names, redacts the cookie value,
+/// and prints the form size, because the serialized envelope carries the
+/// session id, the auth key and the REST session cookie.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     /// Set the request method.
     pub method: reqwest::Method,
     /// Set the absolute request URL.
     pub url: String,
+    /// Set the extra headers; a REST request carries the session cookie here.
+    pub headers: Vec<(String, String)>,
     /// Set the form fields sent as `application/x-www-form-urlencoded`.
     pub form: Vec<(String, String)>,
 }
 
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, _)| {
+                if name.eq_ignore_ascii_case("cookie") {
+                    format!("{name}: ***")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect::<Vec<_>>();
         formatter
             .debug_struct("HttpRequest")
             .field("method", &self.method)
             .field("url", &self.url)
-            .field("form", &"***")
+            .field("headers", &headers)
+            .field("form_len", &self.form.len())
             .finish()
     }
 }
 
 /// Describe one HTTP response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the status, the header names and the body size, and redacts
+/// the `set-cookie` value because it carries the REST session credential.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     /// Set the numeric HTTP status.
     pub status: u16,
+    /// Hold the response headers with lower-cased names.
+    pub headers: Vec<(String, String)>,
     /// Hold the raw response body so a non-UTF-8 reply survives.
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, _)| {
+                if name.eq_ignore_ascii_case("set-cookie") {
+                    format!("{name}: ***")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        formatter
+            .debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &headers)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 /// Report a transport failure.
@@ -185,8 +227,16 @@ impl ReqwestTransport {
     /// Send the request through the client.
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         let client = self.client()?;
-        let HttpRequest { method, url, form } = request;
+        let HttpRequest {
+            method,
+            url,
+            headers,
+            form,
+        } = request;
         let mut builder = client.request(method, url);
+        for (name, value) in &headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
         let body = encode_form(&form);
         if !body.is_empty() {
             builder = builder
@@ -198,12 +248,26 @@ impl ReqwestTransport {
             .await
             .map_err(|error| map_reqwest_error(&error))?;
         let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
+            })
+            .collect();
         let body = response
             .bytes()
             .await
             .map_err(|error| map_reqwest_error(&error))?
             .to_vec();
-        Ok(HttpResponse { status, body })
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
     }
 }
 

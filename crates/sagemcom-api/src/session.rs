@@ -52,6 +52,37 @@ impl CookieMap {
         self.0.push((name.to_owned(), value.to_owned()));
     }
 
+    /// Absorb one `Set-Cookie` header per entry.
+    ///
+    /// Only the `name=value` pair before the first `;` is kept. An entry with
+    /// no `=` or no name is skipped rather than stored (`client.py:100-127`).
+    pub fn absorb(&mut self, set_cookie: &[&str]) {
+        for entry in set_cookie {
+            let Some((name, value)) = parse_cookie(entry) else {
+                continue;
+            };
+            self.insert(name, value);
+        }
+    }
+
+    /// Render the stored cookies as one `Cookie` header value.
+    ///
+    /// The pairs keep their insertion order: `"a=1; b=2"`. The result is
+    /// `None` when the map is empty.
+    #[must_use]
+    pub fn header(&self) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(
+            self.0
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
     /// Return the number of stored cookies.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -70,6 +101,16 @@ impl CookieMap {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
+}
+
+/// Parse `name=value` from one `Set-Cookie` entry.
+fn parse_cookie(entry: &str) -> Option<(&str, &str)> {
+    let (name, value) = entry.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, value.split(';').next().unwrap_or_default().trim()))
 }
 
 /// Hold the session state shared by the legacy and REST paths.
@@ -166,6 +207,17 @@ impl Session {
         }
     }
 
+    /// Absorb the `Set-Cookie` headers of one REST reply.
+    ///
+    /// The cookie policy matches the oracle's `unsafe` cookie jar: REST accepts
+    /// a cookie set by an IP literal, legacy ignores the same header
+    /// (`client.py:100-127`).
+    pub fn absorb_cookies(&mut self, set_cookie: &[&str]) {
+        if self.mode == ApiMode::Rest {
+            self.cookies.absorb(set_cookie);
+        }
+    }
+
     /// Return the next request id and advance the session.
     ///
     /// The oracle pre-increments from -1, so the first id is 0 in both modes
@@ -177,11 +229,15 @@ impl Session {
         self.request_id
     }
 
-    /// Clear the session after a successful legacy logout (`client.py:583-585`).
+    /// Clear the session after a successful logout (`client.py:583-585`).
+    ///
+    /// A logout also drops every stored REST cookie; an invalid session keeps
+    /// them, because the caller re-logs in with the same jar.
     pub fn reset_after_logout(&mut self) {
         self.id = -1;
         self.nonce.clear();
         self.request_id = -1;
+        self.cookies = CookieMap::default();
     }
 
     /// Clear the session after `XMO_INVALID_SESSION_ERR` (`client.py:279-283`).

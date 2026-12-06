@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
+use super::{Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint};
 use crate::auth::{
     EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
 };
@@ -37,6 +37,14 @@ fn config() -> ClientConfig {
         password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
+        api_mode: ApiMode::Legacy,
+    }
+}
+
+fn rest_config() -> ClientConfig {
+    ClientConfig {
+        api_mode: ApiMode::Rest,
+        ..config()
     }
 }
 
@@ -52,17 +60,41 @@ fn saltrouter_config() -> ClientConfig {
     reason = "the recorder queue holds a Result so a test can seed a transport failure"
 )]
 fn ok_response(body: Vec<u8>) -> Result<HttpResponse, TransportError> {
-    Ok(HttpResponse { status: 200, body })
+    Ok(HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body,
+    })
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the recorder queue holds a Result so a test can seed a transport failure"
 )]
-fn status_response(status: u16) -> Result<HttpResponse, TransportError> {
+fn status_response(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
     Ok(HttpResponse {
         status,
-        body: Vec::new(),
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+    })
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder queue holds a Result so a test can seed a transport failure"
+)]
+fn response(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse {
+        status,
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        body: body.to_vec(),
     })
 }
 
@@ -419,7 +451,7 @@ async fn api_logout_legacy() {
 #[tokio::test]
 async fn api_http_400_maps_to_bad_request() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let transport = RecordingTransport::new(vec![status_response(400, "bad request body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
 
     // Act
@@ -428,27 +460,14 @@ async fn api_http_400_maps_to_bad_request() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::BadRequest("http status 400".to_owned()))
+        Err(ApiError::BadRequest("bad request body".to_owned()))
     );
 }
 
 #[tokio::test]
 async fn api_legacy_401_maps_to_unknown() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(401)]);
-    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
-
-    // Act
-    let result = client.login().await;
-
-    // Assert
-    assert_eq!(result, Err(ApiError::Unknown("http status 401".to_owned())));
-}
-
-#[tokio::test]
-async fn api_http_404_maps_to_unsupported_host() {
-    // Arrange
-    let transport = RecordingTransport::new(vec![status_response(404)]);
+    let transport = RecordingTransport::new(vec![status_response(401, "unauthorized body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
 
     // Act
@@ -457,7 +476,23 @@ async fn api_http_404_maps_to_unsupported_host() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::UnsupportedHost("http status 404".to_owned()))
+        Err(ApiError::Unknown("unauthorized body".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_http_404_maps_to_unsupported_host() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(404, "missing endpoint")]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnsupportedHost("missing endpoint".to_owned()))
     );
 }
 
@@ -581,6 +616,7 @@ fn client_config_debug_redacts_password() {
     // Assert
     assert!(!rendered.contains(CREDENTIAL));
     assert!(rendered.contains("<redacted>"));
+    assert!(rendered.contains("Legacy"));
 }
 
 #[tokio::test]
@@ -954,7 +990,7 @@ async fn api_get_value_missing_value_is_protocol() {
 #[tokio::test]
 async fn api_logout_does_not_reset_on_failure() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let transport = RecordingTransport::new(vec![status_response(400, "bad request body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
     client.session.store_login(12_345, "abcdef1234567890");
     let _ = client.session.next_request_id(false);
@@ -965,7 +1001,7 @@ async fn api_logout_does_not_reset_on_failure() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::BadRequest("http status 400".to_owned()))
+        Err(ApiError::BadRequest("bad request body".to_owned()))
     );
     assert_eq!(client.session.id(), 12_345);
     assert_eq!(client.session.nonce(), "abcdef1234567890");
@@ -1511,4 +1547,297 @@ async fn api_encryption_probe_timeout_continues() {
     // Assert
     assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
     assert_eq!(recorder.requests().len(), 2);
+}
+
+fn request_header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
+}
+
+#[tokio::test]
+async fn rest_login_posts_form_and_absorbs_cookie() {
+    // Arrange — the login reply sets a session cookie on an IP literal; the
+    // next REST request must replay it.
+    let transport = RecordingTransport::new(vec![
+        response(200, &[("set-cookie", "sess=abc; Path=/; HttpOnly")], b"{}"),
+        response(200, &[], br#"{"ok":true}"#),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.login().await;
+    let read = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(read, Ok(RestBody::Json(json!({"ok": true}))));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    assert_eq!(client.session.cookies().get("sess"), Some("abc"));
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 2);
+    let login = requests.first().expect("one login request");
+    assert_eq!(login.method, reqwest::Method::POST);
+    assert_eq!(login.url, "http://192.168.1.1/api/v1/login");
+    assert_eq!(
+        login.form,
+        vec![
+            ("login".to_owned(), USER.to_owned()),
+            ("password".to_owned(), CREDENTIAL.to_owned()),
+        ]
+    );
+    let device = requests.get(1).expect("one device request");
+    assert_eq!(request_header(device, "cookie"), Some("sess=abc"));
+    assert_eq!(device.url, "http://192.168.1.1/api/v1/device");
+}
+
+#[tokio::test]
+async fn rest_login_401_is_authentication() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(401, &[], b"bad credentials")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication("bad credentials".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn rest_logout_posts_underscore_and_clears() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(204, &[], b"")]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+    client.session.absorb_cookies(&["sess=abc"]);
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert!(client.session.cookies().is_empty());
+    assert_eq!(client.session.id(), -1);
+    let requests = recorder.requests();
+    let logout = requests.first().expect("one logout request");
+    assert_eq!(logout.method, reqwest::Method::POST);
+    assert_eq!(logout.url, "http://192.168.1.1/api/v1/logout");
+    assert_eq!(logout.form, vec![("_".to_owned(), String::new())]);
+}
+
+#[tokio::test]
+async fn rest_204_is_empty() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(204, &[], b"")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::POST, "/api/v1/device/reboot", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(RestBody::Empty));
+}
+
+#[tokio::test]
+async fn rest_non_json_200_is_text() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(200, &[], b"<html>ok</html>")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(RestBody::Text("<html>ok</html>".to_owned())));
+}
+
+#[tokio::test]
+async fn rest_status_errors_carry_body() {
+    // Arrange — one reply per mapped status.
+    let transport = RecordingTransport::new(vec![
+        response(401, &[], b"no session"),
+        response(403, &[], b"forbidden"),
+        response(404, &[], b"missing endpoint"),
+        response(400, &[], b"bad form"),
+    ]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act and Assert
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::Unauthorized("no session".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::Unauthorized("forbidden".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::UnsupportedHost("missing endpoint".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::BadRequest("bad form".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn legacy_ignores_set_cookie() {
+    // Arrange — a legacy reply that carries a cookie header must not store it.
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("set-cookie", "sess=abc; Path=/")],
+        &fixture("login_success.json"),
+    )]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+    assert!(client.session.cookies().is_empty());
+}
+
+#[tokio::test]
+async fn rest_mode_rejects_legacy_read() {
+    // Arrange — the REST mode comes from the config, before any request.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the six endpoint shapes are asserted in one table"
+)]
+#[tokio::test]
+async fn rest_endpoint_shapes() {
+    // Arrange — one 204 reply per endpoint.
+    let transport = RecordingTransport::new(vec![
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    client.login().await.expect("rest login succeeds");
+    client.logout().await.expect("rest logout succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await
+        .expect("device read succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/home", Vec::new())
+        .await
+        .expect("home read succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/hosts", Vec::new())
+        .await
+        .expect("hosts read succeeds");
+    client
+        .rest_request(reqwest::Method::POST, "/api/v1/device/reboot", Vec::new())
+        .await
+        .expect("reboot succeeds");
+
+    // Assert
+    let shapes = recorder
+        .requests()
+        .iter()
+        .map(|request| (request.method.clone(), request.url.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shapes,
+        vec![
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/login".to_owned()
+            ),
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/logout".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/device".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/home".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/hosts".to_owned()
+            ),
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/device/reboot".to_owned()
+            ),
+        ]
+    );
 }
