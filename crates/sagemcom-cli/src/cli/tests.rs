@@ -337,7 +337,7 @@ fn test_cli_resolve_config_unreadable_file_is_usage_error() {
 }
 
 #[test]
-fn test_cli_api_error_is_non_zero() {
+fn test_cli_api_timeout_maps_to_five() {
     // Arrange
     let error = CliError::from(ApiError::Timeout);
 
@@ -345,7 +345,7 @@ fn test_cli_api_error_is_non_zero() {
     let code = error.exit_code();
 
     // Assert
-    assert_eq!(code, 1);
+    assert_eq!(code, 5);
     assert!(matches!(error, CliError::Api(ApiError::Timeout)));
 }
 

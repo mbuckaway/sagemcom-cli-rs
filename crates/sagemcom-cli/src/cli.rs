@@ -95,17 +95,10 @@ impl CliError {
     /// Return the process exit code for this error.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        match self {
-            Self::Usage(_) => USAGE_EXIT_CODE,
-            Self::Api(_) => UNEXPECTED_EXIT_CODE,
-        }
+        crate::exit::exit_code(self)
     }
 }
 
-/// Set the exit code for a usage error from the oracle (`cli.py:37`).
-const USAGE_EXIT_CODE: u8 = 2;
-/// Set the exit code for an unexpected failure (`cli.py:37`).
-const UNEXPECTED_EXIT_CODE: u8 = 1;
 /// Report a run without any password (`cli.py:121-123`).
 const NO_PASSWORD: &str =
     "no password: set SAGEMCOM_PASSWORD (or SAGEMCOM_PW), a .env file, or --password";

@@ -490,3 +490,23 @@ async fn test_fake_modem_invalid_percent_escape_is_preserved()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn test_fake_modem_login_auth_error_returns_the_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_login_reply(Fixture::LoginAuthError);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &login_body()).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::LoginAuthError.body().as_bytes()
+    );
+    Ok(())
+}

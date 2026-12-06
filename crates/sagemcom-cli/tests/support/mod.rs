@@ -17,6 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Router, serve};
+use sagemcom_api::auth::{auth_key_sha512, credential_sha512, sha512_hex};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -39,6 +40,12 @@ const XPATH_VALUE: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/xpath_value.json"
 ));
 
+/// Hold the committed `login_auth_error` fixture.
+const LOGIN_AUTH_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/login_auth_error.json"
+));
+
 /// Hold the synthesized `logOut` success reply.
 ///
 /// The pin has no closed `logOut` fixture, so the harness answers the legacy
@@ -46,10 +53,13 @@ const XPATH_VALUE: &str = include_str!(concat!(
 const LOGGED_OUT: &str = r#"{"reply":{"uid":0,"id":0,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[],"events":[]}}"#;
 
 /// Name one harness reply body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
     /// Answer a `logIn` action with the committed `login_success` fixture.
+    #[default]
     LoginSuccess,
+    /// Answer a `logIn` action with the committed `login_auth_error` fixture.
+    LoginAuthError,
     /// Answer a `logOut` action with the synthesized success reply.
     LoggedOut,
     /// Answer a `getValue` action with the committed `xpath_value` fixture.
@@ -62,6 +72,7 @@ impl Fixture {
     pub fn body(self) -> &'static str {
         match self {
             Self::LoginSuccess => LOGIN_SUCCESS,
+            Self::LoginAuthError => LOGIN_AUTH_ERROR,
             Self::LoggedOut => LOGGED_OUT,
             Self::XpathValue => XPATH_VALUE,
         }
@@ -104,8 +115,63 @@ pub struct RecordedRequest {
 struct Shared {
     /// Set the current behaviour.
     mode: Arc<Mutex<Mode>>,
+    /// Set the reply body for a `logIn` action.
+    login_reply: Arc<Mutex<Fixture>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+    /// Set the optional auth-key check.
+    auth_check: Arc<Mutex<Option<AuthCheck>>>,
+}
+
+/// Hold the credential that the fake modem checks on every request.
+#[derive(Debug, Clone)]
+struct AuthCheck {
+    /// Set the login user.
+    user: String,
+    /// Set the login password.
+    password: String,
+    /// Set the server nonce that a successful login issues.
+    server_nonce: String,
+}
+
+impl AuthCheck {
+    /// Return whether the request carries the auth key of this credential.
+    fn accepts(&self, method: &str, request: &Value) -> bool {
+        let Some(request_id) = request.pointer("/request/id").and_then(Value::as_i64) else {
+            return false;
+        };
+        let Some(cnonce) = request
+            .pointer("/request/cnonce")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+        else {
+            return false;
+        };
+        let Some(auth_key) = request.pointer("/request/auth-key").and_then(Value::as_str) else {
+            return false;
+        };
+        let nonce = if method == "logIn" {
+            ""
+        } else {
+            self.server_nonce.as_str()
+        };
+        let password_hash = sha512_hex(&self.password);
+        let credential = credential_sha512(&self.user, nonce, &password_hash);
+        auth_key_sha512(&credential, request_id, cnonce) == auth_key
+    }
+}
+
+/// Return the server nonce that the login fixture issues.
+fn server_nonce() -> String {
+    serde_json::from_str::<Value>(LOGIN_SUCCESS)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/reply/actions/0/callbacks/0/parameters/nonce")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
 }
 
 /// Hold one running fake modem.
@@ -164,6 +230,24 @@ impl FakeModem {
             server.abort();
         }
     }
+
+    /// Set the reply body for a `logIn` action.
+    pub fn set_login_reply(&mut self, fixture: Fixture) {
+        *lock(&self.shared.login_reply) = fixture;
+    }
+
+    /// Require every request to carry the auth key of this credential.
+    ///
+    /// A request whose `auth-key` does not match the SHA512 formula is
+    /// rejected with HTTP 401. A request without a readable auth key is
+    /// rejected the same way.
+    pub fn require_valid_auth_key(&mut self, user: &str, password: &str) {
+        *lock(&self.shared.auth_check) = Some(AuthCheck {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            server_nonce: server_nonce(),
+        });
+    }
 }
 
 impl Drop for FakeModem {
@@ -192,7 +276,14 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
     let Some(record) = parse_request(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(fixture) = fixture_for(&record.method) else {
+    let auth_check = lock(&shared.auth_check).clone();
+    if let Some(check) = auth_check
+        && !check.accepts(&record.method, &record.request)
+    {
+        record_request(&shared, record);
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply)) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -244,9 +335,9 @@ fn record_request(shared: &Shared, record: RecordedRequest) {
 }
 
 /// Select the reply fixture for one action method.
-fn fixture_for(method: &str) -> Option<Fixture> {
+fn fixture_for(method: &str, login_reply: Fixture) -> Option<Fixture> {
     match method {
-        "logIn" => Some(Fixture::LoginSuccess),
+        "logIn" => Some(login_reply),
         "logOut" => Some(Fixture::LoggedOut),
         "getValue" => Some(Fixture::XpathValue),
         _ => None,
