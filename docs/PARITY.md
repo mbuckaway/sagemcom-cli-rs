@@ -204,10 +204,10 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | | Count |
 |---|---:|
 | Oracle rows | 156 |
-| `match` | 0 |
+| `match` | 6 |
 | `fixed` | 0 |
 | `mismatch` | 0 |
-| `unverified` | **156** |
+| `unverified` | **150** |
 | CLI leaf commands | 70 |
 | CLI groups | 10 |
 | API public methods | 15 |
@@ -216,6 +216,8 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | Daemon self-spec rows (separate gate) | 40 |
 
 The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above.
+
+RE0 promoted six oracle rows and the target-only TLS row on 2026-12-06; the named tests are green in the RE0 PR.
 
 ---
 
@@ -232,7 +234,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | api | client | `login(host,user,pass,method)` → session `{id,nonce}`; legacy one `logIn` action with `priority: true`; REST `POST /api/v1/login`; `AUTO` legacy-first then REST fallback | `client.py:555 login`; pin: `PT test_client_basic.py:229 test_login_success`; `:258 test_login_authentication_error`; `:347 test_login_with_preconfigured_fixture` | `client.rs::Client::login` | `-P unit: api_login_sha512`; `-P integration: api_login_fake_modem` | byte | unverified | `[F]` `login_success`, `login_auth_error`; `[C]` REST login needs hardware; `AUTO` fallback mocked (`client.py:544-573`). |
 | api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P integration: api_logout_rest` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. The legacy method is owned by RT13; the REST path by RT32 (`RFR-1`). |
 | api | auth | `get_encryption_method()` → `EncryptionMethod` or `None`; probes `MD5 → MD5_NONCE → SHA512`, skips `NONE`, stops on lockout; REST returns `NONE`; resets session after success | `client.py:594`; pin: `PT test_encryption_method.py:11 test_detection_stops_when_router_locks_login`, `:23 test_detection_moves_on_after_authentication_error`; `PT test_client_basic.py:485`, `:504`, `:519`, `:540` | `auth.rs::detect_encryption_method` | `-P unit: api_encryption_probe_order`; `-P unit: api_encryption_lockout_stops` | semantic | unverified | Probe order and stop condition are behaviour; digest bytes are covered by the auth rows. `LoginRetryErrorException` is not caught in the loop, so it propagates and stops probing (`client.py:623-630`). |
-| api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: api_get_value_roundtrip`; `-P unit: api_xpath_percent_encoding` | byte | unverified | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. |
+| api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: api_get_value_roundtrip`; `-P unit: test_xpath_percent_encoding_uses_oracle_safe_set`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. RE0 RT13 promotes this row: the xpath safe-set expectation is authored from the oracle at `client.py:678` (the oracle's own test defers it); `humps.decamelize` is a no-op for the committed `"UP"`, and typed decamelize is RE3. |
 | api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: api_get_values_by_xpaths`; `-P unit: api_unknown_path_suppression` | byte | unverified | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). |
 | api | client | `set_value_by_xpath(xpath, value)` → reply; one `setValue` action; `parameters.value = str(value)` | `client.py:690`; pin: `PT test_client_basic.py:1236 test_set_value_by_xpath_still_raises_action_errors` | `client.rs::set_value_by_xpath` | `-P unit: api_set_value_action`; `-P unit: api_set_value_float_repr` | byte | unverified | `[D]` action shape; no oracle fixture. Float condition (a) applies when the value is a float; the test must include one. |
 | api | client | `set_values_by_xpaths({xpath: value})` → reply; one `setValue` action per entry, ids in input order; `str(value)` | `client.py:710`; pin: none direct; covered by `PT test_client_basic.py:1236` | `client.rs::set_values_by_xpaths` | `-P unit: api_set_values_actions` | byte | unverified | `[D]` action order and `str()` coercion; no direct oracle test. |
@@ -244,7 +246,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | api | client | `run_speed_test(block_traffic=false)` → reply; `speedTestClient` on `Device/IP/Diagnostics/SpeedTest` with `{"BlockTraffic": bool}`, `idempotent=false` | `client.py:899`; pin: `PT test_request_retries.py:74`; `PT test_client_basic.py:1274` | `client.rs::run_speed_test` | `-P unit: api_speedtest_action`; `-P unit: api_speedtest_connector_only` | byte | unverified | `[D]` action shape; a live speed test blocks traffic, so it is operator-only. |
 | api | client | `get_speed_test_results()` → `[SpeedTestResult]`; parse `speed_test.history` comma-separated lists; empty history → `[]` | `client.py:911`; pin: **none** | `client.rs::get_speed_test_results` | `-P unit: api_speedtest_results_synthetic`; `-P unit: api_speedtest_block_traffic_false` | semantic | unverified | `[S]` synthesized; source defect `RD-1` (`bool("false")` is true at `models.py:186`); local-time formatting needs a `TZ` pin (`models.py:185`). |
 | api | client | `get_wan_status()` → `WanStatus` from `Device/IP/Interfaces/Interface[Alias="IP_DATA"]` | **NOT FOUND** in python-sagemcom-api; secondary oracle `cli.py:880-917` (`wan`); pin: none | `client.rs::get_wan_status`; `models.rs::WanStatus` | `-P unit: api_wan_status_fixture`; `-P integration: daemon_wan_step` | semantic | unverified | `[C]` live `IP_DATA` capture; the xpath set is an open item (`DESIGN.md:445`, §17.2); no typed oracle method exists. |
-| **Total** | **15 methods** | — | — | — | — | — | **0 match / 15 unverified** | The API is not cut over until every method row is green and the REST/`WanStatus` blockers in §7.3 are resolved or excluded. |
+| **Total** | **15 methods** | — | — | — | — | — | **1 match / 14 unverified** | The API is not cut over until every method row is green and the REST/`WanStatus` blockers in §7.3 are resolved or excluded. |
 
 ### 3.2 Auth, envelope, session, retry
 
@@ -252,9 +254,9 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 |---|---|---|---|---|---|---|---|---|
 | api | auth | `MD5`: `hash=md5(value)`; `credential=md5(user:server_nonce:hash(pass))`; `auth-key=md5(credential:request_id:cnonce:JSON:/cgi/json-req)` | `client.py:172-197`; `enums.py:10-13`; pin: **none asserts the digest bytes**; `PTC:154 mock_client_md5` only uses MD5 | `auth.rs::digest_md5` | `-P unit: auth_md5_known_vector` | byte | unverified | No source test validates the MD5 auth key; the capture harness computes a known vector from `hashlib` and asserts the target against it. |
 | api | auth | `MD5_NONCE`: effective `auth-key = md5(md5(user::md5(pass)):0:<cnonce>:JSON:/cgi/json-req)`; `__generate_hash` ignores its input for this method | `client.py:159-170`, `:184-185`; `enums.py:12`; pin: **none**; `PTC:190 mock_client_md5_nonce` only uses the method | `auth.rs::digest_md5_nonce` | `-P unit: auth_md5_nonce_known_vector` | byte | unverified | The `0` is a hard-coded field, not the request id (`client.py:166-170`); the nonce is the same `_current_nonce` as the envelope cnonce. |
-| api | auth | `SHA512`: `hash=sha512(value)`; `credential=sha512(user:server_nonce:hash(pass))`; `auth-key=sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` | `client.py:172-197`; pin: `STC:63-66` validates the SHA512 `auth-key` on the fake router; `SC:8 test_login_and_get` | `auth.rs::digest_sha512` | `-P unit: auth_sha512_known_vector`; `-P integration: saltrouter_login_sha512` | byte | unverified | This is the live-tested Salt Fiber Box path (`PINS.md:47`). |
+| api | auth | `SHA512`: `hash=sha512(value)`; `credential=sha512(user:server_nonce:hash(pass))`; `auth-key=sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` | `client.py:172-197`; pin: `STC:63-66` validates the SHA512 `auth-key` on the fake router; `SC:8 test_login_and_get` | `auth.rs::digest_sha512` | `-P unit: test_auth_sha512_known_vector` | byte | match | This is the live-tested Salt Fiber Box path (`PINS.md:47`). RE0 RT12 promotes this row: the vector is generated from the oracle formula (no oracle test supplies one), and the digest chain is proven. |
 | api | auth | `NONE`: `__generate_hash` returns the input unchanged; the `auth-key` is the composed `credential:request_id:cnonce:JSON:/cgi/json-req` string, not a hash | `client.py:187`, `:189-197`; pin: **none** | `auth.rs::digest_none` | `-P unit: auth_none_passthrough` | byte | unverified | REST firmware returns `NONE` (`client.py:601-603`); the target must not hash the composed string in this mode. |
-| api | wire | Legacy envelope `{"request":{"id","session-id","priority","actions","cnonce","auth-key"}}`, compact JSON in form field `req` | `client.py:297-310`; `sr_client.py:198-208`; pin: `PT test_client_basic.py:229` (login request parsed); `SC:8`; `SC:34` request ids | `transport.rs::Envelope`; `action.rs::WireAction` | `-P unit: wire_envelope_compact`; `-P integration: fake_modem_envelope` | byte | unverified | `session-id` is an int (`client.py:302`); `priority` is `false` for normal requests (`client.py:303`); action ids are assigned at send (`sr_client.py:201-203`). |
+| api | wire | Legacy envelope `{"request":{"id","session-id","priority","actions","cnonce","auth-key"}}`, compact JSON in form field `req` | `client.py:297-310`; `sr_client.py:198-208`; pin: `PT test_client_basic.py:229` (login request parsed); `SC:8`; `SC:34` request ids | `transport.rs::Envelope`; `transport.rs::WireAction` | `-P unit: test_wire_envelope_compact_matches_oracle`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `session-id` is an int (`client.py:302`); `priority` is `false` for normal requests (`client.py:303`); action ids are assigned at send (`sr_client.py:201-203`). RE0 RT12 promotes this row: the compact envelope matches the oracle and the walking skeleton round-trips it; `WireAction` moves to `action.rs` in RE1. |
 | api | wire | Legacy `logIn` `priority` is `true` in python-sagemcom-api but `false` in saltrouter-cli | `client.py:351` (`__api_request_async([actions], True)`); `sr_client.py:202` (`"priority": False`); pin: **none asserts `priority`** | `client.rs::legacy_login`; `ClientConfig::saltrouter_compat` | `-P unit: api_login_priority_true`; `-P integration: saltrouter_login_priority_false` | byte | unverified | A single shared envelope builder must switch this flag by mode; the fake routers parse but do not assert it. |
 | api | wire | Legacy `logIn` `persistent` is boolean `true` in python-sagemcom-api but the string `"true"` in saltrouter-cli | `client.py:331`; `sr_client.py:220-223`; pin: `SC:8` (login succeeds; type not asserted) | `client.rs::legacy_login`; `ClientConfig::saltrouter_compat` | `-P unit: api_login_persistent_bool`; `-P integration: saltrouter_login_persistent_string` | byte | unverified | A JSON `true` vs `"true"` difference is byte-visible on the wire; the saltrouter fake router only checks the auth key. |
 | api | session | request id: first `0`; python pre-increments from `-1`, no wrap; saltrouter post-increments from `0`, wraps to `1` at `UINT_MAX` | `client.py:98`, `:155-157`, `:293`; `sr_client.py:191-194`; pin: `SC:34 test_request_ids_increment` | `session.rs::RequestId` | `-P unit: request_id_first_zero`; `-P unit: request_id_wrap_saltrouter` | semantic | unverified | The two oracles agree on the first value and differ on wrap; the mode switch is explicit (`DESIGN.md:301-302`). |
@@ -264,7 +266,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | api | rest | REST `/api/v1`: `POST /login`, `POST /logout`, `GET /device`, `GET /home`, `GET /hosts`, `POST /device/reboot`; status 200/204 success; 401/403 unauthorized; 404 unsupported; 400 bad request | `client.py:383-411`, `:743-752`, `:805-825`, `:882-886`; pin: `PT test_client_basic.py:536`, `:693`, `:959`; no hardware | `client.rs::rest_*` | `-P integration: rest_login_cookie`; `-P integration: rest_device_hosts` | semantic | unverified | Mocks only; the cookie name is firmware-defined and the path is the least hardware-tested (`ARCHITECTURE.md:444`). `[BLOCKING]` §7.3. |
 | api | session | REST cookie policy: accept a `Set-Cookie` on an IP literal only in REST mode; legacy rejects it; a supplied session is never replaced | `client.py:100-127`; pin: `PT test_client_basic.py:172`, `:191`, `:210` | `session.rs::CookieMap` | `-P unit: cookie_ip_literal_rest`; `-P unit: cookie_legacy_rejects` | semantic | unverified | `reqwest`'s jar policy differs; the design uses an explicit name/value map (`DESIGN.md:282-295`). |
 | api | client | `ApiMode::AUTO`: legacy first; fall back to REST only on `UnsupportedHost` or `Unknown`/`BadRequest` whose text contains `service unavailable` or `<html`; restore legacy state if REST also fails | `client.py:544-573`, `:416-427`; pin: `PT test_client_basic.py:369`, `:410`, `:438`, `:465` | `client.rs::login`; `session.rs::ApiMode` | `-P unit: auto_fallback_conditions`; `-P integration: auto_rest_fallback` | semantic | unverified | A lockout (`LoginRetryErrorException`) must not fall back (`PT test_client_basic.py:504`). |
-| **Total** | **14 rows** | — | — | — | — | — | **0 match / 14 unverified** | Auth bytes are the highest-risk area because two source tests use mocked sessions that do not assert the digest. |
+| **Total** | **14 rows** | — | — | — | — | — | **2 match / 12 unverified** | Auth bytes are the highest-risk area because two source tests use mocked sessions that do not assert the digest. |
 
 ### 3.3 Error → exception map
 
@@ -480,31 +482,31 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | output | `-o json` (default) → compact JSON on stdout plus a trailing newline | `output.py:118`; pin: `ST:32 test_get_scalar`, `ST:37 test_hosts_active_only_and_fields` | `output.rs::render_json` | `-P unit: out_json_compact` | semantic | unverified | Three conditions (§2.2); float repr unproven (RT04 corpus); promote after the corpus passes. |
+| cli | output | `-o json` (default) → compact JSON on stdout plus a trailing newline | `output.py:118`; pin: `ST:32 test_get_scalar`, `ST:37 test_hosts_active_only_and_fields` | `output.rs::render_json` | `-P unit: test_out_json_compact_returns_exact_bytes` | semantic | match | Three conditions (§2.2); float repr unproven (RT04 corpus), so the tier stays `semantic`. RE0 RT16 promotes the default json path plus the single trailing newline; the `-o` selector itself is RE6. |
 | cli | output | `-o pretty` → two-space-indented JSON on stdout | `output.py:97-98`; pin: none | `output.rs::render_pretty` | `-P unit: out_pretty` | semantic | unverified | Indentation is Python-specific (`DESIGN.md:386-388`). |
 | cli | output | `-o jsonl` → one compact JSON row per line; a non-list is one row | `output.py:99-101`; pin: none | `output.rs::render_jsonl` | `-P unit: out_jsonl` | semantic | unverified | Same three conditions as compact JSON; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | output | `-o tsv` → header from the union of keys in first-seen order; tab/newline replaced in cells | `output.py:102-114`; pin: `ST:43 test_where_and_tsv` | `output.rs::render_tsv` | `-P unit: out_tsv` | semantic | unverified | Cell sanitising and key-union order are oracle-specific (`output.py:103-109`). |
 | cli | output | `-o raw` → a string as-is; other values through the cell renderer | `output.py:115-116`; pin: none | `output.rs::render_raw` | `-P unit: out_raw` | semantic | unverified | Pass-through. |
-| cli | output | errors → compact `{"error":{"type","message",...}}` on stderr plus a newline; `ensure_ascii=True` | `output.py:141-142`; pin: `ST:61`, `ST:70`, `ST:76` | `output.rs::emit_error` | `-P unit: out_error_json` | byte | unverified | ASCII escaping is the stderr side of condition (c); test with a non-ASCII message. |
+| cli | output | errors → compact `{"error":{"type","message",...}}` on stderr plus a newline; `ensure_ascii=True` | `output.py:141-142`; pin: `ST:61`, `ST:70`, `ST:76` | `output.rs::emit_error` | `-P unit: test_out_error_json_returns_exact_bytes`; `-P unit: test_out_error_escapes_non_ascii`; `-P unit: test_out_error_escapes_astral_character_as_surrogate_pair` | byte | match | ASCII escaping is the stderr side of condition (c); test with a non-ASCII message. RE0 RT16 promotes this row: exact stderr bytes, non-ASCII escaping, and astral characters as surrogate pairs are all asserted. |
 | cli | output | redaction: key-suffix regex → `"***"`; exempt `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_`; strings only; unless `--show-secrets` | `output.py:8-21`, `:130-131`; pin: `ST:100 test_secrets_redacted` | `output.rs::redact` | `-P unit: redact_key_suffix` | byte | unverified | Preserve the regex, `"***"`, and the sentinels verbatim (`source-inventory.md:117-119`). |
 | cli | output | filter `-w` → keep list rows matching all predicates: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n` | `output.py:47-82`, `:132`; pin: `ST:43` | `output.rs::filter_rows` | `-P unit: where_filter` | semantic | unverified | Numeric comparisons use `float` (`output.py:72-75`); booleans/None are `json.dumps` (`:62`). |
 | cli | output | limit `-n` → truncate list rows only | `output.py:133-134`; pin: `ST:94` | `output.rs::limit_rows` | `-P unit: limit_rows` | semantic | unverified | Non-lists are unchanged. |
 | cli | output | project `-f` → keep dotted paths; list indexes allowed | `output.py:37-44`, `:135`; pin: `ST:37` | `output.rs::project_fields` | `-P unit: project_fields` | semantic | unverified | Missing paths become `None` (`output.py:24-34`). |
 | cli | exit | exit codes `0..7`: 0 success, 1 unexpected (defined, unwired), 2 usage, 3 auth, 4 router, 5 network, 6 confirmation, 7 not found | `cli.py:37`, `:208-230`, `:46-47`, `:135-140`, `:460`; pin: `ST:61`, `ST:70`, `ST:76` | `exit.rs::map_exit` | `-P functional: exit_codes` | byte | unverified | `EXIT_UNEXPECTED=1` has no raise path in the oracle (`grep` finds only the definition and the tuple); the target must not invent one. |
-| cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P functional: config_precedence` | semantic | unverified | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:904-927`) with no oracle row. |
+| cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P unit: test_config_flags_host_beats_environment`; `-P unit: test_config_environment_host_beats_env_file`; `-P unit: test_config_env_file_fills_missing_environment`; `-P unit: test_config_sagemcom_key_beats_legacy_saltrouter_key`; `-P unit: test_config_defaults_are_the_oracle_values`; `-P unit: test_cli_resolve_config_uses_flag_host_and_user` | semantic | match | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:904-927`) with no oracle row. RE0 RT15 promotes this row: four layers plus the `SALTROUTER_*` fallback and the `.env` non-override are all asserted. |
 | cli | cache | session cache under `$XDG_CACHE_HOME` or `~/.cache`, mode 0600, content `{session_id,nonce,request_id,created}`, no TTL, no lock | `sr_client.py:118-120`, `:123-128`, `:153-155`, `:162-184`; pin: `SC:20`, `SC:26` | `cache.rs::SessionCache` | `-P unit: cache_roundtrip`; `-P unit: cache_key_hmac` | semantic | unverified | Intended `fixed` `RD-2`: the file name uses keyed HMAC instead of the oracle's password-verifier derivation (`ADR-010`, `ARCHITECTURE.md:429-438`). |
 | cli | root | global flags `-o/-f/-w/-n/--show-secrets/--dry-run/--yes/--password/--host/--user/--config/--env-file` accepted globally and after the subcommand | `cli.py:59-93`, `:236-244`; pin: `ST:38` (`-f` after `hosts`), `ST:44` (`-o tsv` after `hosts`) | `cli.rs::GlobalArgs` | `-P functional: global_flags_anywhere` | semantic | unverified | Click callbacks mutate the root context (`cli.py:53-56`); the Rust equivalent is `clap` global args plus shared state. |
 | cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: destructive_requires_yes` | semantic | unverified | Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. |
 | cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: dry_run_sends_nothing` | byte | unverified | The action order and insertion order are part of the byte contract. |
 | cli | output | `--show-secrets` disables redaction only | `output.py:130`; pin: `ST:100` | `output.rs::emit` | `-P functional: show_secrets` | byte | unverified | No other pipeline change. |
-| **Total** | **17 rows** | — | — | — | — | — | **0 match / 17 unverified** | The output pipeline is the highest-leverage byte surface; float repr and per-stream escaping are the open conditions. |
+| **Total** | **17 rows** | — | — | — | — | — | **3 match / 14 unverified** | The output pipeline is the highest-leverage byte surface; float repr and per-stream escaping are the open conditions. |
 
 **Target-only CLI surface (not an oracle row; excluded from the 156 oracle total).** The oracle
 exposes only `verify_ssl`; these flags are new surface and change no oracle bytes.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | root | `--ca-cert <path>` adds a PEM trust anchor; `--insecure` disables certificate verification; both accepted before and after the subcommand | none (target-only; oracle seam is `verify_ssl`) | `cli.rs::GlobalArgs`; `transport.rs::ReqwestTransport` | `-P unit: tls_flags_wired` | semantic | unverified | `DESIGN.md` §3.2, §12.1, §12.6; RT11A; an unreadable PEM exits 2. Not part of the oracle cutover gate. |
+| cli | root | `--ca-cert <path>` adds a PEM trust anchor; `--insecure` disables certificate verification; both accepted before and after the subcommand | none (target-only; oracle seam is `verify_ssl`) | `cli.rs::GlobalArgs`; `transport.rs::ReqwestTransport` | `-P unit: test_cli_ca_cert_adds_trust_anchor`; `-P unit: test_cli_insecure_sets_danger_accept_invalid_certs`; `-P unit: test_cli_unreadable_ca_cert_is_usage_error` | semantic | match | `DESIGN.md` §3.2, §12.1, §12.6; RT11A; an unreadable PEM exits 2. Not part of the oracle cutover gate. RE0 RT11A promotes this row: the trust anchor, insecure mode, and usage error are all asserted. |
 
 ### 4.5 Raw-action primitives (12 rows)
 
@@ -543,9 +545,9 @@ policy flags; the CLI is the only consumer of the saltrouter-compatible semantic
 | `upnp` leaves | 3 | 0 | 0 | 0 | 3 |
 | `diag` leaves | 8 | 0 | 0 | 0 | 8 |
 | `system` leaves | 5 | 0 | 0 | 0 | 5 |
-| Output/exit/config/cache | 17 | 0 | 0 | 0 | 17 |
+| Output/exit/config/cache | 17 | 3 | 0 | 0 | 14 |
 | Raw-action primitives | 12 | 0 | 0 | 0 | 12 |
-| **CLI total** | **109** | **0** | **0** | **0** | **109** |
+| **CLI total** | **109** | **3** | **0** | **0** | **106** |
 | **Leaf total** | **70** | **0** | **0** | **0** | **70** |
 
 The 70 leaf rows are the command-tree completeness gate: every leaf in `cli.py` has a row, a target
@@ -989,21 +991,21 @@ The gate is open only when **all** of the following are true. Anything else is `
 
 | Matrix | Rows | `match` | `fixed` | `mismatch` | `unverified` |
 |---|---:|---:|---:|---:|---:|
-| API public methods | 15 | 0 | 0 | 0 | 15 |
-| API auth/envelope/session/retry | 14 | 0 | 0 | 0 | 14 |
+| API public methods | 15 | 1 | 0 | 0 | 14 |
+| API auth/envelope/session/retry | 14 | 2 | 0 | 0 | 12 |
 | API error map | 13 | 0 | 0 | 0 | 13 |
 | API models | 5 | 0 | 0 | 0 | 5 |
-| **API subtotal** | **47** | **0** | **0** | **0** | **47** |
+| **API subtotal** | **47** | **3** | **0** | **0** | **44** |
 | CLI groups | 10 | 0 | 0 | 0 | 10 |
 | CLI top-level leaves | 23 | 0 | 0 | 0 | 23 |
 | CLI group leaves | 47 | 0 | 0 | 0 | 47 |
-| CLI output/exit/config/cache | 17 | 0 | 0 | 0 | 17 |
+| CLI output/exit/config/cache | 17 | 3 | 0 | 0 | 14 |
 | CLI raw-action primitives | 12 | 0 | 0 | 0 | 12 |
-| **CLI subtotal** | **109** | **0** | **0** | **0** | **109** |
-| **Oracle total** | **156** | **0** | **0** | **0** | **156** |
+| **CLI subtotal** | **109** | **3** | **0** | **0** | **106** |
+| **Oracle total** | **156** | **6** | **0** | **0** | **150** |
 | Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
 
-The oracle gate is **closed**: 0 of 156 rows are `match`. The daemon self-spec gate is **closed**:
+The oracle gate is **closed**: 6 of 156 rows are `match`. The daemon self-spec gate is **closed**:
 0 of 40 rows are `match`. This is the Phase 2 state. The matrix is the contract the `/plan-run`
 epics must satisfy; it is not a claim that the port is done.
 
