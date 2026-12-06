@@ -1,0 +1,30 @@
+---
+title: "Figure 2 - System context (C4 level 1)"
+---
+flowchart TB
+    OP["Operator<br/>runs CLI and service,<br/>performs live reboot tests"]
+    AGENT["Automation / CI<br/>tests with mocked reboot"]
+    MODEM["Sagemcom F@st modem<br/>XMO JSON API<br/>legacy /cgi/json-req and /api/v1"]
+    NET["Internet hosts<br/>probe targets"]
+    SVC["OS service manager<br/>launchd or systemd --user"]
+    FS["Local filesystem<br/>config, cache, socket, logs"]
+
+    subgraph SYS["sagemcom-cli-rs"]
+        CLI["sagemcom CLI"]
+        D["sagemcom-daemon"]
+        LIB["sagemcom-api library"]
+    end
+
+    OP -->|"runs commands"| CLI
+    OP -->|"installs and supervises"| SVC
+    SVC -->|"starts and stops"| D
+    AGENT -->|"runs tests"| CLI
+    CLI -->|"HTTP requests"| MODEM
+    D -->|"HTTP requests"| MODEM
+    CLI -->|"REST over Unix socket"| D
+    D -->|"TCP and HTTP probes"| NET
+    MODEM -->|"WAN uplink"| NET
+    CLI -->|"reads and writes"| FS
+    D -->|"reads and writes"| FS
+    CLI --> LIB
+    D --> LIB

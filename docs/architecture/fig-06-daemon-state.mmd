@@ -1,0 +1,23 @@
+---
+title: "Figure 6 - Daemon policy state machine"
+---
+stateDiagram-v2
+    [*] --> Healthy
+    Healthy --> Counting: cycle failed
+    Healthy --> Healthy: cycle ok
+    Counting --> Counting: cycle failed, below threshold
+    Counting --> Healthy: cycle ok, counter reset
+    Counting --> RebootDue: counter reaches failure_threshold
+    RebootDue --> CoolingDown: reboot issued, counter = 0
+    RebootDue --> Capped: rolling 24h cap reached
+    CoolingDown --> Healthy: cooldown elapsed
+    CoolingDown --> CoolingDown: failures logged, not counted
+    Capped --> Healthy: a reboot slot frees in 24h
+    Healthy --> LinkDown: no local link
+    Counting --> LinkDown: no local link
+    LinkDown --> Healthy: link returns, counter unchanged
+    LinkDown --> LinkDown: still no local link
+    note right of Healthy
+        SIGTERM or POST /v1/stop
+        exits from any state.
+    end note

@@ -1,0 +1,1099 @@
+# DESIGN.md — detailed design
+
+Status: proposed (Phase 3 review pending)
+Companion: `ARCHITECTURE.md` (what and why). This document is the how.
+
+Citation convention is the same as `ARCHITECTURE.md` §0. `client.py`, `models.py`, `enums.py`,
+`const.py` and `action_error_exception_handler.py` are the python-sagemcom-api v1.6.0 oracle.
+`cli.py`, `output.py`, `config.py` and `sr_client.py` are the saltrouter-cli `2a1303c` oracle.
+
+## 0. Diagram index
+
+| Figure | Viewpoint | Source | Rendered |
+|---|---|---|---|
+| 1 | Workspace and crate graph | [`architecture/fig-01-workspace-crates.mmd`](architecture/fig-01-workspace-crates.mmd) | [SVG](architecture/fig-01-workspace-crates.svg) · [PNG](architecture/fig-01-workspace-crates.png) |
+| 2 | System context (C4 L1) | [`architecture/fig-02-system-context.mmd`](architecture/fig-02-system-context.mmd) | [SVG](architecture/fig-02-system-context.svg) · [PNG](architecture/fig-02-system-context.png) |
+| 3 | Containers and components (C4 L2) | [`architecture/fig-03-containers.mmd`](architecture/fig-03-containers.mmd) | [SVG](architecture/fig-03-containers.svg) · [PNG](architecture/fig-03-containers.png) |
+| 4 | Legacy login and encryption probe | [`architecture/fig-04-login-auth-flow.mmd`](architecture/fig-04-login-auth-flow.mmd) | [SVG](architecture/fig-04-login-auth-flow.svg) · [PNG](architecture/fig-04-login-auth-flow.png) |
+| 5 | Daemon ladder, one cycle | [`architecture/fig-05-daemon-ladder.mmd`](architecture/fig-05-daemon-ladder.mmd) | [SVG](architecture/fig-05-daemon-ladder.svg) · [PNG](architecture/fig-05-daemon-ladder.png) |
+| 6 | Daemon policy state machine | [`architecture/fig-06-daemon-state.mmd`](architecture/fig-06-daemon-state.mmd) | [SVG](architecture/fig-06-daemon-state.svg) · [PNG](architecture/fig-06-daemon-state.png) |
+| 7 | CLI to daemon control flow | [`architecture/fig-07-control-plane.mmd`](architecture/fig-07-control-plane.mmd) | [SVG](architecture/fig-07-control-plane.svg) · [PNG](architecture/fig-07-control-plane.png) |
+| 8 | Deployment topology | [`architecture/fig-08-deployment.mmd`](architecture/fig-08-deployment.mmd) | [SVG](architecture/fig-08-deployment.svg) · [PNG](architecture/fig-08-deployment.png) |
+
+Each `.mmd` is the source of truth. Re-render after an edit; do not edit an image by hand.
+
+## 1. Crate and module layout
+
+```
+crates/
+  sagemcom-api/
+    Cargo.toml
+    src/
+      lib.rs          public surface, crate docs, forbid(unsafe_code)
+      client.rs       Client, ClientConfig, login/logout, typed methods
+      transport.rs    Transport trait, ReqwestTransport, request/response types
+      auth.rs          EncryptionMethod, nonce, digests, auth key
+      session.rs      Session, ApiMode state, REST cookie map
+      action.rs       Action, WireAction, ActionOutcome, the primitive
+      retry.rs        RetryPolicy, retry loop, auth re-login layer
+      models.rs       Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus
+      errors.rs       ApiError, transport and protocol mapping
+      redact.rs       Debug redaction for secrets
+  sagemcom-cli/
+    Cargo.toml
+    src/
+      main.rs         runtime, top-level error handling
+      cli.rs          clap root, global flags, command registration
+      commands.rs     every leaf command and group (one module, by decision)
+      output.rs       redact, filter, limit, project, render
+      config.rs       flags, env, .env, cli.toml
+      cache.rs        XDG session cache, keyed-HMAC name
+      daemon_client.rs REST client over the Unix socket
+      exit.rs         error to exit-code mapping
+  sagemcom-daemon/
+    Cargo.toml
+    src/
+      main.rs         startup, signal loop, shutdown
+      config.rs       daemon.toml schema, validation, persistence
+      ladder.rs       one cycle, pure decision function
+      probes.rs       local link, TCP, HTTP site probes
+      policy.rs       counter, cooldown, rolling cap (pure arithmetic)
+      state.rs        shared status snapshot
+      control.rs      axum router over the Unix socket
+      service.rs      launchd plist and systemd unit templates, install
+```
+
+Rules:
+
+- One module per named idea. No file exists without a present caller.
+- `lib.rs` declares `#![forbid(unsafe_code)]`. Both binaries do the same.
+- The API crate never imports `clap`, `axum`, `tracing` or XDG helpers.
+- The CLI never imports `axum`, `getifaddrs`, `tokio::signal` or the daemon crate.
+- The daemon does not import the CLI's command tree. It uses `clap` only for its own `init`,
+  `install` and `uninstall` subcommands.
+
+## 2. Workspace manifest and toolchain
+
+```toml
+# Cargo.toml (virtual root)
+[workspace]
+resolver = "3"
+members = ["crates/sagemcom-api", "crates/sagemcom-cli", "crates/sagemcom-daemon"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"     # edition 2024 plus let chains
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/mbuckaway/sagemcom-cli-rs"
+
+[workspace.dependencies]
+# Versions are locked in the first code PR; these are the intended majors.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "signal", "sync", "io-util"] }
+reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls"] }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.9"
+percent-encoding = "2"
+backon = "1"
+getifaddrs = "0.6.2"
+secrecy = "0.10"
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+```
+
+Manifest rules from `CODINGSTANDARDS-RUST.md:162` and `:387`:
+
+- `edition.workspace = true` in every member; no member sets its own edition.
+- `[workspace.dependencies]` uses `default-features = false`; members inherit and may not
+  re-enable defaults. Features are chosen once, at the workspace.
+- `workspace.metadata` carries no release automation in this phase.
+- The API crate has no `publish` key and no `crates.io` metadata. It is internal (ADR-001).
+- `anyhow` is allowed in binaries only. The library returns typed errors.
+
+Lints: `cargo clippy -- -D warnings`; `rustdoc -D warnings`; `cargo deny` with `deny.toml`;
+`cargo machete` for unused dependencies; `cargo hack --rust-version` for the MSRV check.
+
+## 3. Async runtime and I/O
+
+### 3.1 Runtime profiles
+
+| Process | Runtime | Why |
+|---|---|---|
+| `sagemcom` | `tokio::runtime::Builder::new_current_thread().enable_all()` | One command per process; no parallelism needed |
+| `sagemcom-daemon` | `#[tokio::main(flavor = "multi_thread")]`, default workers | Timers, probes, listener and signal handling run together |
+
+The library never builds a runtime. It exposes `async fn`s; the caller provides the runtime.
+
+### 3.2 HTTP client
+
+One `reqwest::Client` per process, cloned through `Arc` where needed.
+
+| Setting | Value | Source |
+|---|---|---|
+| API request timeout | 15 s total | `DEFAULT_TIMEOUT = 15` (`const.py:5`) |
+| Probe timeout | `daemon.probe_timeout_secs`, default 5 s | Plan decision 5 |
+| Redirects | Follow off (`Policy::none`) | Design decision: a POST to `/cgi/json-req` must not silently become a GET elsewhere. Oracle redirect behaviour is unenumerated; flagged in §17. |
+| TLS | Verify on by default; `--ca-cert` adds a PEM root; `--insecure` disables verification | Parity with both oracles (`verify_ssl=True`) |
+| TLS backend | Pure Rust (rustls) | No OpenSSL/system TLS at build time; portability |
+| Proxy | API client disables environment proxies; site probes keep defaults | A LAN modem should not go through `HTTP_PROXY` |
+| User agent | `Python_Sagemcom` | `DEFAULT_USER_AGENT` (`const.py:6`) |
+
+The 15 s timeout is a total request timeout, not an idle timeout. The daemon's WAN step uses the
+API client and therefore inherits 15 s; steps 2 and 4 use the shorter probe timeout.
+
+### 3.3 Transport trait
+
+`async-trait` is banned. Use an explicit boxed future, which also lets `mockall` mock it:
+
+```rust
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub trait Transport: Send + Sync {
+    fn execute<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse, TransportError>>;
+}
+
+pub struct HttpRequest {
+    pub method: Method,
+    pub url: String,
+    pub form: Vec<(String, String)>, // "req" for legacy; login/password for REST
+    pub headers: Vec<(String, String)>,
+}
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+```
+
+The real implementation converts `HttpRequest` to a `reqwest::RequestBuilder`, calls
+`.form(&self.form)` for form posts, and reads the full body. Tests implement `Transport` with
+`mockall` and assert the exact request.
+
+The transport returns bytes, not text. JSON decoding handles the oracle's lossy-UTF-8 fallback:
+try strict UTF-8, and on failure decode with `String::from_utf8_lossy` (`client.py:268-274`).
+
+### 3.4 Concurrency and cancellation
+
+- The daemon runs at most one ladder cycle. A `tokio::sync::Mutex<()>` guards it. The timer uses
+  `try_lock` and skips a tick that arrives during a cycle (coalesced, not queued).
+  `POST /v1/check` also uses `try_lock` and returns 409 when a cycle is running.
+- Control handlers read status under a short `RwLock`; they never hold it across `.await`.
+- Shutdown uses `tokio::sync::watch<bool>`. The main loop selects on the interval tick, the
+  watch receiver, and `tokio::signal::unix::signal(SIGTERM/SIGINT)`.
+- An in-flight probe is cancelled by dropping the future at the `select!` point. `reqwest`
+  cancels the request when the future is dropped.
+- Hashing and JSON are microsecond-scale; no `spawn_blocking`. Config writes are a few KB and
+  happen only on a control request; a synchronous write is acceptable and simpler.
+
+## 4. Wire contract
+
+### 4.1 Legacy request
+
+```rust
+#[derive(Serialize)]
+struct Envelope<'a> {
+    request: EnvelopeBody<'a>,
+}
+
+#[derive(Serialize)]
+struct EnvelopeBody<'a> {
+    id: u32,
+    #[serde(rename = "session-id")]
+    session_id: i32,
+    priority: bool,
+    actions: &'a [WireAction],
+    cnonce: u32,
+    #[serde(rename = "auth-key")]
+    auth_key: &'a str,
+}
+
+#[derive(Serialize, Clone)]
+pub struct WireAction {
+    pub id: u32,
+    pub method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+}
+```
+
+- `session-id` is an integer (`client.py:302` casts `int`).
+- `priority` is `false` for every normal request (`client.py:303`; saltrouter sets the same).
+- Action ids are assigned at send, in order (`sr_client.py:201`).
+- Serialization is compact: `serde_json::to_string` writes no spaces, matching
+  `separators=(",", ":")` (`client.py:310`).
+- The body is `application/x-www-form-urlencoded` with one field, `req`. `.form()` produces
+  this. Tests decode `req` and compare the JSON value, not the percent-encoding.
+- XPath values are URL-encoded with the safe set `"/=[]'@\""` before they enter `parameters`
+  (`client.py:678,722`). Python's `quote` also always leaves `_.-~` unencoded. Use an explicit
+  `AsciiSet` that removes both the always-safe characters and the oracle's safe set from
+  `NON_ALPHANUMERIC`.
+- `logOut` sends only `method` and `id`; no xpath (`client.py:580-582`).
+
+### 4.2 Legacy response
+
+```
+reply
+  error { code, description }
+  actions[]
+    error { code, description }
+    callbacks[]
+      parameters { value | ... }
+```
+
+- Success request descriptions: `XMO_REQUEST_NO_ERR` or `"Ok"` (`client.py:267`).
+- `XMO_INVALID_SESSION_ERR` resets session id, nonce and request id, then raises
+  (`client.py:279-283`).
+- Non-200 status maps 400 → `BadRequest`, 404 → `UnsupportedHost`, else `Unknown`
+  (`client.py:256-264`).
+- Action-level errors are read only when the request description is
+  `XMO_REQUEST_ACTION_ERR` (`action_error_exception_handler.py:50-66`).
+- `ignore_unknown_paths` suppresses `XMO_INVALID_PATH_ERR` and `XMO_UNKNOWN_PATH_ERR` only
+  (`action_error_exception_handler.py:60-63`).
+- getValue with a predicate may return one callback per matching node. One value → scalar;
+  several → array (`sr_client.py:285-294`).
+
+### 4.3 REST
+
+- `POST /api/v1/login` with form `login`, `password` (`client.py:404-411`).
+- `POST /api/v1/logout` with `_` (`client.py:575-578`).
+- `GET /api/v1/device`, `GET /api/v1/home`, `GET /api/v1/hosts`,
+  `POST /api/v1/device/reboot` (`client.py:743-752,805-819,882-886`).
+- 200/204 success; 401/403 → `Unauthorized`; 404 → `UnsupportedHost`; 400 → `BadRequest`
+  (`client.py:385-402`).
+- A 204 returns `None`; a non-JSON 200 returns text (`client.py:384-391`).
+
+**Cookie handling.** The oracle uses an `unsafe` aiohttp cookie jar so cookies set by an IP
+host are accepted (`client.py:100-127`). `reqwest`'s shared jar has its own host policy, which
+would make the behaviour depend on a third-party implementation. Design: a small explicit
+cookie map in `session.rs`.
+
+```rust
+struct CookieMap(Vec<(String, String)>); // name, value; a later set replaces
+
+fn absorb(&mut self, set_cookie_headers: &[&str]); // parse name=value before ';'
+fn header(&self) -> Option<String>;                // "a=1; b=2"
+```
+
+This reproduces "accept the cookie, send it back" without depending on jar internals. It is
+covered by a fixture test with a `Set-Cookie` on an IP literal.
+
+### 4.4 Request id and cnonce
+
+| Field | python-sagemcom-api | saltrouter-cli | Rust |
+|---|---|---|---|
+| `request_id` first value | 0 (starts at -1, pre-increments) `client.py:98,155-157,293` | 0 (starts at 0, post-increments) `sr_client.py:191-198` | `u32` starting at 0, increment after send |
+| `request_id` wrap | Python int, no wrap | wraps to 1 at `UINT_MAX` `sr_client.py:193` | `wrapping_add(1)`, 0 mapped to 1 in saltrouter mode |
+| `cnonce` | `randrange(0, 500000)` = 0..=499999 `client.py:151-153` | `randint(0, UINT_MAX)` = 0..=4294967295 `sr_client.py:195` | mode-dependent |
+| `session-id` | int, 0 before login, -1 after logout `client.py:97,583` | int, 0 before login | `i32` |
+
+The API crate defaults to the python-sagemcom-api ranges. `ClientConfig::saltrouter_compat`
+switches the cnonce range, the `persistent` flag, the error model and the default retry policy.
+
+## 5. Serialization, models and parity tiers
+
+### 5.1 Legacy key normalisation
+
+The oracle applies `humps.decamelize` to every legacy response value before constructing a
+model (`client.py:220-230`). Rust does **not** rely on serde aliases for 37 fields. Instead:
+
+1. Parse the response into `serde_json::Value` (preserve order for output).
+2. Walk the value and rename object keys from `CamelCase` to `snake_case`.
+3. Deserialize into the model with `#[serde(rename_all = "snake_case")]`.
+
+The renamer is a pure function with its own tests and a Kani harness. It must match the oracle
+for the model fields. `pyhumps` acronym behaviour (`SNMP`, `CLID`, `gui_firmware_version`) is an
+open item (§17); fixture tests will pin it before the model is declared done.
+
+REST payloads are **not** decamelized; each REST parser maps fields explicitly
+(`client.py:743-752,805-819`), as the oracle does.
+
+### 5.2 Models
+
+| Model | Fields | Required | Source |
+|---|---:|---|---|
+| `Device` | 37 | none; derived `id` = uppercase MAC, `name` = `user_host_name` or `host_name` | `models.py:11-69` |
+| `DeviceInfo` | 37 | `mac_address` | `models.py:74-127` |
+| `PortMapping` | 19 | `uid`, `enable` | `models.py:132-167` |
+| `SpeedTestResult` | 6 | all six; local-time timestamp | `models.py:171-190` |
+| `WanStatus` | new | `status`; other fields optional | Shaped from `cli.py:522,880-905` |
+
+Rules:
+
+- Every optional model field is `Option<T>`. Missing stays missing; do not invent defaults.
+- **Do not** use `deny_unknown_fields`. The oracle's `**kwargs` constructors silently drop
+  unknown keys (`models.py:54,117,157`).
+- Derive `Debug` through `redact.rs`, which replaces password-like fields. Never derive a raw
+  `Debug` on a type that holds the password.
+- `WanStatus` carries: `status`, `ifname`, `last_change_secs`, `ipv4[]`, `ipv6[]`,
+  `ipv6_prefixes[]`, `stats`. The exact xpath set is a design open item; the CLI oracle's
+  `wan` command is the shape oracle.
+
+### 5.3 Value ordering
+
+Python dict order is the output contract (`source-inventory.md` B7). Enable
+`serde_json/preserve_order` and keep values as `Value` until rendering. Do not sort keys.
+
+### 5.4 Numbers
+
+- Wire integers fit `i64`/`u64`; parse them as such.
+- For raw CLI output, keep `serde_json::Number` so formatting is not coerced.
+- Typed models use the narrowest type that is faithful; unknown numeric ranges stay `Value`.
+
+### 5.5 Output escaping
+
+The oracle is asymmetric:
+
+- stdout `json`/`jsonl`/`pretty` use `ensure_ascii=False` (`output.py:95-118`).
+- stderr error JSON uses `json.dumps` defaults, so `ensure_ascii=True` (`output.py:141-142`).
+
+The Rust renderer uses `serde_json` for stdout (UTF-8) and an ASCII-escaping writer for stderr.
+This asymmetry is part of parity; tests cover a non-ASCII message.
+
+### 5.6 Byte-exact and semantic tiers
+
+Byte-exact requires all three conditions:
+
+1. Float formatting matches Python `json.dumps`.
+2. Key ordering matches Python insertion order.
+3. Escaping matches per stream (ASCII on stderr, UTF-8 on stdout).
+
+| Surface | Tier | Note |
+|---|---|---|
+| Compact `-o json` stdout | Byte-exact when the three conditions hold | Default format |
+| `jsonl` | Byte-exact under the same conditions | One row per line |
+| stderr error JSON | Byte-exact | `ensure_ascii=True` |
+| Exit codes | Exact | 0–7 |
+| `--dry-run` and `batch` previews | Byte-exact | Oracle-exact redaction |
+| Legacy request envelope | Wire-exact | Compact JSON; asserted by tests |
+| `pretty` | Semantic | Indentation is Python-specific |
+| `tsv` | Semantic | Key union order; cell sanitising |
+| `raw` | Semantic | String pass-through |
+| REST payload mapping | Semantic | Field-by-field |
+
+A failing byte-exact surface is downgraded to semantic with a recorded reason in `PARITY.md`,
+never silently.
+
+## 6. Authentication
+
+Let `H` be MD5 or SHA512, lowercase hex.
+
+| Method | Password hash | Credential | Auth key | Nonce |
+|---|---|---|---|---|
+| `MD5` | `md5(password)` | `md5(user:server_nonce:pass_hash)` | `md5(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
+| `SHA512` | `sha512(password)` | `sha512(user:server_nonce:pass_hash)` | `sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
+| `MD5_NONCE` | `md5(password)` | `md5(user::pass_hash)` | `md5(credential:0:cnonce:JSON:/cgi/json-req)` | current cnonce, 0..=499999 |
+| `NONE` | password | no hash | no hash | 0..=499999 |
+
+Sources: `enums.py:10-13`; `client.py:151-197`; MD5_NONCE `client.py:159-170`.
+
+Implementation notes:
+
+- `EncryptionMethod` is a plain enum. Match with full paths to avoid `None` ambiguity.
+- `MD5_NONCE` uses the **same** `_current_nonce` as the envelope cnonce. The `UINT_MAX` branch
+  runs only if the nonce is `None` (`client.py:165`), which the Rust flow never does. The `0` in
+  its auth-key input is a hard-coded field (`f = 0`, `client.py:159-170`), not the request id.
+- `NONE` returns the input unchanged (`client.py:189`).
+- The probe iterates MD5 → MD5_NONCE → SHA512 (the enum order minus NONE). It stops on
+  `LoginRetryErrorException`, because more attempts extend a lockout (`client.py:594-640`).
+  After a successful probe it resets the session to id 0, nonce "", request id -1
+  (`client.py:616-621`).
+- In REST mode the probe returns `NONE` (`client.py:601-602`).
+- Password comparison is not a local secret comparison; no constant-time requirement. The
+  password is still never logged.
+
+Secret handling:
+
+- The library takes `password: &str` on `login`, matching the oracle.
+- The daemon holds `secrecy::SecretString` and calls `expose_secret()` only at the login call
+  site.
+- `Debug` for `ClientConfig` prints `password: <redacted>`.
+- Error messages never include the auth key, cnonce, session id or password.
+
+## 7. Session and API mode
+
+```rust
+pub struct Session {
+    pub id: i32,            // 0 before login, -1 after logout
+    pub nonce: String,      // legacy server nonce
+    pub request_id: u32,
+    pub mode: ApiMode,      // the active mode
+    pub cookies: CookieMap, // REST only
+}
+```
+
+- The client owns its session for its lifetime. The oracle's borrowed-session constructor
+  (`client.py:75-102`) has no public equivalent, so ownership has no visible behaviour to port.
+- `login()` with `ApiMode::REST` posts `/api/v1/login` and stores cookies.
+- `login()` with `ApiMode::LEGACY` sends a `logIn` action and stores id and nonce
+  (`client.py:324-364`).
+- `ApiMode::AUTO` tries legacy, then falls back to REST only when the failure looks like a
+  REST-only router: `UnsupportedHost`, or `Unknown`/`BadRequest` whose text contains
+  "service unavailable" or `<html` (`client.py:544-554,555-570`).
+- The fallback restores legacy state if REST also fails (`client.py:412-430`).
+- `logout()` REST posts logout; legacy sends `logOut`; both clear the session
+  (`client.py:575-590`).
+- `XMO_INVALID_SESSION_ERR` resets id/nonce/request-id and raises `InvalidSession`. The auth
+  retry layer then re-logs in.
+- Methods that are legacy-only raise `NotImplemented` in REST mode (`client.py:587-592`).
+  Rust returns `ApiError::NotSupportedInRest`.
+
+The daemon uses a private in-memory session and re-logins on `InvalidSession`. It never reads or
+writes the CLI cache.
+
+## 8. Retry policy
+
+```rust
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetryPolicy {
+    Full,           // idempotent requests
+    ConnectorOnly,  // non-idempotent requests: reboot, speed test
+    None,           // single attempt, CLI parity
+}
+```
+
+| Policy | Attempts | Retried errors | Oracle |
+|---|---:|---|---|
+| `Full` | 5 | connector, OS, server disconnected | `__post` (`client.py:232-239`) |
+| `ConnectorOnly` | 5 | connector only | `__post_once` (`client.py:241-251`) |
+| `None` | 1 | none | saltrouter `_post` (`sr_client.py:191-211`) |
+
+- The backoff is exponential: 1 s, 2 s, 4 s, 8 s between the five attempts. The oracle uses
+  `backoff.expo` with its default base and factor. No jitter is added; the client is a single
+  process, so there is no herd to spread.
+- A `ServerDisconnected` after a reboot request is **not** retried. The modem may have executed
+  the action; retrying could reboot twice (`client.py:246-251`).
+- `ConnectorOnly` retries only when the connection could not be opened. A timeout after send is
+  treated as "unknown outcome" and returned to the caller.
+- Auth/session layer: on `Authentication`, `LoginRetryError`, `LoginTimeout` or
+  `InvalidSession`, re-login once and retry the call (`client.py:653-663`, max two attempts).
+  This layer wraps the transport policy, so a call can be: login → retry → re-login → retry.
+
+Per-method mapping:
+
+| Method | Transport policy |
+|---|---|
+| `get_value_by_xpath`, `get_values_by_xpaths`, `get_device_info`, `get_hosts`, `get_logs` | `Full` |
+| `set_value_by_xpath`, `set_values_by_xpaths`, add/delete child | `Full` (the oracle treats them as repeatable) |
+| `reboot`, `run_speed_test` | `ConnectorOnly` |
+| CLI saltrouter-compatible requests | `None` |
+| `get_logs` second GET to `log_uri` | `None` (`client.py:866-880`) |
+
+`get_logs` makes a second, unauthenticated, non-retried GET (`client.py:866-880`). It uses a
+separate request with no envelope and no session.
+
+## 9. Action primitive
+
+The CLI needs raw get/set/add/delete/RPC with partial results. One primitive, policy flags,
+no per-method wrappers.
+
+```rust
+pub enum Action {
+    GetValue { xpath: String, options: Option<Value> },
+    SetValue { xpath: String, value: Value, options: Option<Value> },
+    AddChild { xpath: String, parameters: Value },
+    DeleteChild { xpath: String },
+    Rpc { method: String, xpath: Option<String>, parameters: Option<Value> },
+    Login, Logout,
+}
+
+pub struct ActionOutcome {
+    pub ok: bool,
+    pub value: Option<Value>,       // getValue
+    pub parameters: Option<Value>,  // writes and RPC
+    pub error: Option<WireError>,
+}
+```
+
+Behaviour:
+
+- One request may carry several actions; results are positional.
+- A request-level error aborts the batch; an action-level error sets `ok = false` for that
+  action and leaves the others (`sr_client.py:245-283`).
+- `getValue` unwraps the single-key `{Leaf: value}` shape; a multi-node predicate returns a
+  list (`sr_client.py:285-294`).
+- `rpc("reboot")` overwrites parameters with `{"source": "GUI"}` in the CLI oracle
+  (`sr_client.py:329-330`). Keep that in the CLI command, not in the generic primitive.
+- `--dry-run` serialises the actions without sending them.
+- saltrouter compatibility mode adds `"persistent": "true"` and the session options to
+  `logIn` (`sr_client.py:50-60,213-234`), uses the numeric error model, and lets `request()`
+  auto-login and retry once on a session error (`sr_client.py:245-272`).
+
+The typed API methods use the same primitive for legacy; REST typed methods bypass it. This is
+the seam the plan calls out: typed API for parity, primitive for the CLI escape hatch.
+
+## 10. Daemon design
+
+### 10.1 Config schema
+
+`daemon.toml` is strict: unknown keys are rejected (`deny_unknown_fields`) so a typo cannot be
+silently ignored.
+
+| Section.key | Type | Default | Validation |
+|---|---|---|---|
+| `daemon.interval_secs` | int | `60` | > 0 |
+| `daemon.probe_timeout_secs` | int | `5` | > 0 |
+| `daemon.failure_threshold` | int | `5` | > 0 |
+| `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
+| `daemon.max_reboots_per_day` | int | `12` | > 0 |
+| `daemon.interface` | string | `"auto"` | `"auto"` or an existing interface |
+| `modem.host` | string | required | non-empty |
+| `modem.port` | int | `80` | 1..=65535 |
+| `modem.user` | string | `"admin"` | non-empty |
+| `probes.sites` | array | see below | non-empty; each an absolute URL |
+| `control.socket_path` | string | platform default | parent writable |
+
+Default sites:
+
+```toml
+probes.sites = [
+  "https://www.google.com/generate_204",
+  "https://cloudflare.com/cdn-cgi/trace",
+  "https://example.com",
+]
+```
+
+The password is not a field. It comes from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`, in the
+environment or `~/.config/sagemcom/.env` (or `--env-file`). A missing file loads the defaults
+with a warning; because `modem.host` has no default, validation then fails with a message that
+points at `sagemcom-daemon init`. Invalid values → exit 2 with a message naming the field.
+Missing password → exit 3.
+
+### 10.2 Ladder cycle
+
+![Daemon ladder](architecture/fig-05-daemon-ladder.png)
+
+```
+on tick:
+  if a cycle is already running: skip this tick
+  link = local_link(interface)
+  if link is down:
+      state.record_skip(); return
+  if not tcp_reachable(host, port, probe_timeout):
+      policy.record_failure(); maybe_reboot(); return
+  wan = client.get_wan_status()          // 15 s API timeout
+      Up | Down | Unknown
+  sites_ok = any(site_probe_ok(site, probe_timeout) for site in sites)
+  if wan == Down or not sites_ok:
+      policy.record_failure(); maybe_reboot()
+  else:
+      policy.record_success()
+```
+
+Rules that must not drift:
+
+1. A link-down cycle changes nothing. It is not a success and not a failure.
+2. At most one failure per cycle, even if WAN and sites both fail.
+3. A modem TCP failure short-circuits steps 3 and 4.
+4. WAN `Unknown` (unknown path or unsupported firmware) does not count by itself. The site
+   step still runs; a failure there counts.
+5. A WAN transport error counts as failure, consistent with step 2.
+6. A successful cycle resets the counter to 0.
+7. Reboot resets the counter to 0 and starts the cooldown.
+8. During cooldown, failures are logged but not counted; cooldown does not extend.
+9. The rolling 24 h cap is checked before every reboot, including a manual one.
+
+### 10.3 Policy
+
+```rust
+pub struct Policy {
+    consecutive_failures: u32,
+    cooldown_until: Option<Instant>,
+    reboot_times: VecDeque<Instant>, // pruned to 24 h
+}
+
+pub enum Decision { None, Reboot, SkipCooldown, SkipCap }
+
+pub fn decide(now: Instant, state: &Policy, cfg: &PolicyConfig) -> Decision;
+```
+
+`decide` is pure and takes `Instant` values supplied by the caller. The Kani harness uses the
+same arithmetic over `u64` seconds, so the proof does not need a clock.
+
+- Threshold: `consecutive_failures >= failure_threshold`.
+- Cooldown: `now < cooldown_until` → no reboot.
+- Cap: count entries with `now.saturating_duration_since(t) < 24 h`; if `>= max_reboots_per_day`
+  → no reboot.
+- On reboot: push `now`, set counter 0, set cooldown.
+- On success: set counter 0. Do not clear the cooldown; it protects the modem even if a probe
+  succeeds early.
+
+A cycle can take up to 5 + 15 + 5 = 25 s. If `interval_secs` is below 30, log a warning at
+startup; cycles never overlap regardless.
+
+### 10.4 Local link
+
+`getifaddrs` gives interfaces and addresses. `InterfaceFlags::UP` is admin-up, not carrier
+(plan research). The predicate is:
+
+```
+!LOOPBACK && UP && (has IPv4 not in 169.254.0.0/16 || has IPv6 not in fe80::/10)
+```
+
+`"auto"` picks the first matching interface by name for determinism. An explicit name must
+exist and be UP; otherwise the cycle is a link-down skip. Strict carrier detection would need
+`/sys/class/net/<if>/carrier` or macOS `SCNetworkReachability`; it is not required, because a
+missing non-link-local address is the condition that matters for routing.
+
+### 10.5 Probes
+
+| Step | Implementation | Success |
+|---|---|---|
+| 2 Modem | `TcpStream::connect` wrapped in `tokio::time::timeout` | connection established |
+| 4 Sites | `reqwest::Client::get` on the shared probe client, one per site, concurrently | HTTP status < 400 |
+
+Site success is "a response arrived and it was not a server error". This tests reachability,
+not content. A captive portal that returns 200 passes the site step; the WAN step usually
+catches the underlying fault. Recorded as a design decision.
+
+### 10.6 Startup and auth
+
+1. Parse args, load config, validate, load secret.
+2. Initialise logging (`RUST_LOG`, default `info`).
+3. `login()` once. `Authentication` or `LoginRetry` → exit 3. Network error → exit 5.
+4. Prepare the socket directory, bind the control socket.
+5. Install signal handlers, run the loop.
+
+Mid-run auth error: log, re-login, take no failure count. Three consecutive re-login failures
+→ exit 3. This prevents a credential rotation from rebooting the modem forever.
+
+### 10.7 Shutdown
+
+- SIGTERM/SIGINT: stop the timer, cancel the in-flight probe, `logout()` with a 2 s cap, unlink
+  the socket, flush, exit 0. Internal deadline 8 s; systemd `TimeoutStopSec=10`.
+- `POST /v1/stop`: respond 200, then the same path.
+- A stale socket is unlinked before bind. If bind fails because another daemon holds it, exit
+  with a clear message; do not unlink a live socket.
+
+### 10.8 Service subcommands
+
+`sagemcom-daemon` has three operator subcommands, independent of the control plane:
+
+| Command | Effect |
+|---|---|
+| `init` | Write a commented `daemon.toml` with defaults and an empty `modem.host` placeholder; refuse to overwrite without `--force` |
+| `install` | Render the platform template (LaunchAgent plist or systemd unit), write it, print the enable command |
+| `uninstall` | Stop the service and remove the unit/plist; leave the config and logs in place |
+
+`install` never starts the service silently; it prints the exact `launchctl`/`systemctl`
+command. This keeps the operator in control and makes the install auditable.
+
+## 11. Control plane
+
+![Control flow](architecture/fig-07-control-plane.png)
+
+### 11.1 Transport and lifecycle
+
+- `tokio::net::UnixListener` at `control.socket_path`.
+- Parent directory created 0700 if missing.
+- Best-effort unlink of a stale socket; bind; `chmod 0600`.
+- `axum` router served over the listener. Pin the axum version in the first code PR; if its
+  `serve` does not accept a `UnixListener`, use a short hyper `http1` accept loop. This is a
+  spike item, not an architecture change.
+- Peer check: the socket mode is the boundary. Optional hardening compares `UCred::uid()` from
+  the accepted connection with the daemon's own uid (safe wrapper, no `unsafe`). Mismatch → 403.
+- No TCP listener, no token, no TLS. All traffic is local JSON.
+
+### 11.2 Endpoints
+
+| Method | Path | Request | Success | Errors |
+|---|---|---|---|---|
+| GET | `/v1/status` | — | 200 status | 500 |
+| GET | `/v1/config` | — | 200 effective config, secrets redacted | 500 |
+| PUT | `/v1/config` | partial config JSON | 200 config + `restart_required` | 400, 500 |
+| POST | `/v1/check` | — | 200 check result | 409 (cycle busy), 502 (modem), 500 |
+| POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (cap), 502 |
+| POST | `/v1/stop` | — | 200, then exit | 500 |
+
+Error body, matching the CLI envelope (`output.py:141-142`):
+
+```json
+{"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}
+```
+
+Status response:
+
+```json
+{
+  "uptime_secs": 1234,
+  "last_check": {"at":"2026-12-05T12:00:00Z","ok":true,"steps":{"link":"up","modem":"ok","wan":"up","sites":"ok"}},
+  "consecutive_failures": 0,
+  "last_reboot": {"at":"2026-12-05T11:00:00Z","reason":"threshold"},
+  "reboots_last_24h": 1,
+  "cooldown_remaining_secs": 0,
+  "wan_state": "up",
+  "version": "0.1.0"
+}
+```
+
+Timestamps are UTC RFC 3339. The daemon stores `SystemTime`/`Instant` and formats at the edge;
+no `chrono` (banned). Use `time` only if needed, or format with `std::time` plus a small helper.
+This is a design detail to settle in the control-plane PR.
+
+`PUT /v1/config`:
+
+- Body is a partial patch: absent fields keep their value; `null` is rejected (use a full value).
+- Merge, validate, persist atomically to `daemon.toml`, swap the in-memory config.
+- Interval, timeout, threshold, cooldown, cap, interface, sites and modem fields apply live.
+- A `control.socket_path` change returns `"restart_required": true`; the current socket stays
+  bound until restart.
+- A password change is not a config field; rotate the env/`.env` and restart.
+
+`POST /v1/reboot`:
+
+- The CLI sends the body only after `--yes`; the daemon also requires `confirm: true`, so a
+  stray `curl` cannot reboot the modem.
+- Manual reboot ignores the failure threshold and cooldown, but is recorded in the rolling
+  window and refused with 409 when the cap is reached. The operator can raise the cap in config.
+- **Agent rule:** no agent runs this against a live modem. Tests call the handler with a mocked
+  client and assert the call; the live exercise is operator-only (`PINS.md:42-47`).
+
+### 11.3 Socket path discovery in the CLI
+
+1. `--socket <path>`.
+2. `daemon.toml` `[control].socket_path` (read-only; the CLI does not create the file).
+3. Platform default.
+
+If the socket does not exist or refuses the connection, `sagemcom daemon …` exits 5 (network)
+with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
+
+## 12. CLI design
+
+### 12.1 Command tree
+
+One `commands.rs`. The tree mirrors `saltrouter-cli`: 70 leaf commands plus 10 groups
+(`source-inventory.md` B3).
+
+| Group | Leaves (representative) |
+|---|---|
+| Flat top level | `status`, `info`, `wan`, `fiber`, `lan`, `time`, `voice`, `usb`, `hosts`, `dns`, `leds on/off`, `get`, `tree`, `describe`, `set`, `add`, `delete`, `rpc`, `batch`, `commands`, `paths`, `login`, `logout` |
+| `host` | list, show, add, delete, … |
+| `wifi` | status, ssid, security, … |
+| `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
+
+Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
+`--show-secrets`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`, `--config`,
+`--env-file`. Flags are accepted globally and after the subcommand, matching the oracle's
+`output_options` on every command (`cli.py:59-97`).
+
+`sagemcom daemon …` is **new surface**, not saltrouter parity:
+
+| Command | HTTP |
+|---|---|
+| `daemon status` | `GET /v1/status` |
+| `daemon config show` | `GET /v1/config` |
+| `daemon config set <key> <value>` | `PUT /v1/config` |
+| `daemon check-now` | `POST /v1/check` |
+| `daemon reboot --yes` | `POST /v1/reboot` |
+| `daemon stop` | `POST /v1/stop` |
+
+### 12.2 Output pipeline
+
+Order is fixed: **redact → filter → limit → project → render** (`output.py:130-138`).
+
+- Redaction: `SECRET_KEY = (pass(word|phrase)|secret|presharedkey|wepkey|pin|token)$`,
+  case-insensitive, value must be a string, replaced with `"***"` (`output.py:8-21`).
+  Exempt values: `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_` (`output.py:10`).
+  `--show-secrets` skips redaction.
+- Filter: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n`; repeatable, AND.
+- Limit: list rows only.
+- Project: dotted paths; list indexes allowed.
+- Render:
+  - `json` (default): compact, UTF-8.
+  - `pretty`: two-space indent, UTF-8.
+  - `jsonl`: one compact row per line; a non-list is one row.
+  - `tsv`: header from the union of keys in first-seen order; cells replace tab/newline.
+  - `raw`: a string as-is; other values through the cell renderer.
+- Empty render writes nothing (`output.py:137-138`).
+
+Redaction is oracle-exact on byte surfaces. XPath-aware hardening is only for debug output; it
+must not change user-visible output.
+
+### 12.3 Exit codes
+
+| Code | Meaning | Source |
+|---:|---|---|
+| 0 | success | implicit |
+| 1 | unexpected (defined, unwired in the oracle) | `cli.py:37` |
+| 2 | usage | `cli.py:37` |
+| 3 | authentication | `cli.py:37` |
+| 4 | router | `cli.py:37` |
+| 5 | network | `cli.py:37` |
+| 6 | confirmation required | `cli.py:37` |
+| 7 | not found | `cli.py:37` |
+
+Mapping from `ApiError`:
+
+- `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` → 3.
+- `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
+  `AccessRestriction` → 4.
+- `Connection`, `LoginTimeout`, `Transport` → 5.
+- Clap usage errors → 2.
+- A destructive command without `--yes` → 6.
+- A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
+
+Errors go to stderr as compact JSON `{"error":{"type":"…","message":"…"}}` (`output.py:141-142`),
+with ASCII escaping.
+
+### 12.4 Destructive commands
+
+`batch` requires `--yes` when any action is `deleteChild`, `reboot` or `reinitialize`
+(`cli.py:442-462`). The `rpc` command requires `--yes` for `reboot`/`reinitialize`
+(`cli.py:433-438`), and `system reboot` requires it too (`cli.py:1619-1625`). This is code-level
+confirmation. It is separate from the agent hard rule (C1/ADR-009): no agent runs these at all
+against a live modem.
+
+### 12.5 Self-introspection and paths
+
+- `commands` walks the `clap` `Command` tree and emits command, args, options and the first
+  help line. This is a **semantic** port of `cli.py:272-293`; Click's structure is not cloned.
+- `paths` searches `gui_xpaths.json`. Provenance is unresolved (`source-inventory.md` B1, D).
+  Until assessed, the asset is **not bundled**; `paths` returns a clear "catalog unavailable"
+  error. If the assessment clears it, embed with `include_bytes!` and load once.
+- `describe`/`tree` defaults must be enumerated in `source-inventory.md` before implementation;
+  do not implement them from memory.
+
+### 12.6 `cli.toml`
+
+```toml
+[modem]
+host = "192.168.1.1"   # host or URL, e.g. "https://192.168.1.1:8443"
+user = "admin"
+
+[output]
+format = "json"        # json | pretty | jsonl | tsv | raw
+```
+
+Resolution:
+
+1. Flags (`--host`, `--user`, `--password`, `--output`).
+2. Real environment: `SAGEMCOM_HOST`, `SAGEMCOM_USER`, `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW`;
+   legacy `SALTROUTER_*` names are read as a fallback during migration.
+3. `.env`: `--env-file`, then `./.env`, then `~/.config/sagemcom/.env`. Values do not override
+   existing environment variables (`config.py:9-25`).
+4. `cli.toml` (default `$XDG_CONFIG_HOME/sagemcom/cli.toml`, or `--config`).
+
+Defaults match the oracle: host `192.168.1.1`, user `admin` (`sr_client.py:134-147`).
+A missing `cli.toml` is not an error when the flags/env supply host and user.
+
+`--password` on argv is visible in the process list. Prefer `SAGEMCOM_PASSWORD` or `.env`; the
+flag exists for oracle parity.
+
+### 12.7 Session cache
+
+- Directory: `$XDG_CACHE_HOME/sagemcom` or `~/.cache/sagemcom` (`sr_client.py:118-122`).
+- File name: `HMAC-SHA512(key, base_url|user|sha512(password))[..16]` + `.json` (ADR-010).
+- Key file: `cache.key`, 32 random bytes, hex, mode 0600, created once. If it is missing, create
+  it atomically. If it cannot be created or read, disable the cache for this run with a warning;
+  never fail the command.
+- Content: `{session_id, nonce, request_id, created}`.
+- Write after every successful POST; delete on logout and on auth/session errors
+  (`sr_client.py:162-182`).
+- Atomic write: temp file in the same directory, mode 0600, rename over.
+- No TTL. The server drives expiry; an invalid session triggers re-login.
+- No file locking. Concurrent CLI runs are allowed to race; the last writer wins and the next
+  request re-logins if the session is stale. This mirrors the oracle.
+
+The daemon never uses this cache.
+
+## 13. Errors
+
+```rust
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("authentication failed: {0}")]
+    Authentication(String),
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+    #[error("access restricted: {0}")]
+    AccessRestriction(String),
+    #[error("maximum session count reached")]
+    MaximumSessionCount,
+    #[error("login retry required: {0}")]
+    LoginRetry(String),
+    #[error("invalid session: {0}")]
+    InvalidSession(String),
+    #[error("unknown path: {0}")]
+    UnknownPath(String),
+    #[error("non-writable parameter: {0}")]
+    NonWritableParameter(String),
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    #[error("unsupported host: {0}")]
+    UnsupportedHost(String),
+    #[error("connection failed: {0}")]
+    Connection(String),
+    #[error("login timed out")]
+    LoginTimeout,
+    #[error("not supported in REST mode: {0}")]
+    NotSupportedInRest(&'static str),
+    #[error("transport: {0}")]
+    Transport(#[from] TransportError),
+    #[error("protocol: {0}")]
+    Protocol(String),
+}
+```
+
+- `Authentication` is a kind of `Unauthorized`. Rust has no inheritance; provide
+  `fn is_unauthorized(&self) -> bool` that covers both. This preserves the oracle's
+  catch-equivalence (`exceptions.py:30`).
+- Mapping is description-string based, split across two stages exactly as the oracle:
+  request-level and action-level (`action_error_exception_handler.py:41-94`). Do not key on
+  numeric codes for the python oracle; numeric codes belong to the saltrouter compatibility
+  mode.
+- No `unwrap`/`expect` in production. A poisoned lock is mapped to `Protocol("lock poisoned")`,
+  not a panic.
+
+## 14. Logging and redaction
+
+- Daemon: `tracing`. Default `info`; `RUST_LOG` overrides. Fields: cycle outcome, step, failure
+  count, cooldown, reboot reason, socket path. Never: password, auth key, cnonce, session id,
+  cookie value.
+- macOS writes to the plist's log files (0600). Linux writes to journald.
+- CLI: no `tracing` (the runbook bans it for the bespoke output). Errors are the JSON envelope.
+- The library's `Debug` implementations redact. `WanStatus` and models carry no secrets, but
+  `ClientConfig` and `Session` do.
+
+## 15. Testing strategy
+
+### 15.1 Layers
+
+| Layer | Tool | What it proves |
+|---|---|---|
+| Pure unit | `rstest` | Digests, decamelize, redaction, policy decision, config validation |
+| Component | `mockall` + `tokio::test` | Envelope shape, retry policy, error mapping, session transitions |
+| Contract | frozen fixtures | Response parsing, model mapping, error map |
+| Integration | fake modem (`axum` on loopback) | Login, get/set, REST, `get_logs` second GET |
+| Daemon | paused time + mock probes | Ladder branches, cooldown, cap, no-overlap |
+| Control plane | real UDS + `reqwest` | Endpoints, validation, permissions, stop/unlink |
+| CLI | `assert_cmd` + fixtures | Output renderers, exit codes, config precedence |
+| Proof | Kani | Pure leaf logic (below) |
+| Operator-only | manual script | Live reboot acceptance (not CI) |
+
+### 15.2 Kani harnesses
+
+Kani runs on pure functions only. Suggested set:
+
+1. `auth::hex_len`: MD5 output is 32 hex chars, SHA512 is 128, for arbitrary input; no panic.
+2. `auth::md5_nonce_shape`: the composed string is well-formed for all nonces in range.
+3. `quote::xpath`: the safe set is preserved, other bytes are percent-encoded, output is valid
+   ASCII.
+4. `decamelize`: never panics; already-snake keys are unchanged; no key becomes empty.
+5. `policy::decide`: total over all inputs; a reboot is never returned while cooling down or at
+   the cap; the counter stays within `0..=threshold`.
+6. `policy::window`: pruning never panics; the window length is bounded by
+   `max_reboots_per_day + 1`.
+7. `config::validate`: rejects zero/negative interval, timeout and threshold; accepts defaults.
+
+Kani needs nightly and a separate CI job; it does not gate the normal test job.
+
+### 15.3 Coverage and CI gates
+
+- `cargo nextest run -P unit` and `-P integration`.
+- `cargo llvm-cov nextest --fail-under-lines 90 --fail-under-regions 90`.
+- `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo deny`,
+  `cargo machete`, `cargo hack --rust-version`.
+- A live SHA512 smoke test is operator-run, not CI.
+- Byte-exact golden tests only where the three conditions hold; otherwise shape assertions.
+
+### 15.4 Reboot is always mocked in agent-run tests
+
+| Test | Mock behaviour | Assertion |
+|---|---|---|
+| `reboot_envelope` | returns the login/reboot fixture | one POST, action `reboot`, xpath `Device`, `source: GUI` |
+| `reboot_policy_connector_only` | connector error twice, then success | retried; a `ServerDisconnected` is not retried |
+| `daemon_reboot_after_threshold` | mock client records `reboot` | called exactly once at N failures |
+| `daemon_no_reboot_on_link_down` | link probe down | `reboot` never called |
+| `daemon_cooldown` | time advanced | no second reboot inside cooldown |
+| `daemon_cap` | 12 recorded reboots | 13th refused |
+| `control_reboot_requires_confirm` | mock client | 400 without `confirm`, 202 with it |
+
+No automated test opens a connection to the real modem. Integration tests bind `127.0.0.1:0`. The
+live reboot procedure lives in `CI-AND-RELEASE.md` and is marked operator-only.
+
+### 15.5 Fixtures
+
+The 11 committed fixtures (`fixtures/python-sagemcom-api/`) cover login success/auth
+error/invalid session/retry error, xpath value/invalid path/unknown path/mixed errors, device
+info, device info partial, and hosts. `PortMapping` and `SpeedTestResult` have no fixture; they
+need synthesized fixtures recorded in `PARITY.md`.
+
+### 15.6 Fake modem
+
+An `axum` server on loopback:
+
+- `POST /cgi/json-req`: parse the form, decode `req`, dispatch on the first action method,
+  return a fixture; record the request for assertions.
+- `POST /api/v1/login`, `POST /api/v1/logout`, `GET /api/v1/device`, `GET /api/v1/home`,
+  `GET /api/v1/hosts`, `POST /api/v1/device/reboot`: minimal JSON.
+- A TCP listener for the daemon's step-2 probe.
+- Configurable failure modes: connection refused, timeout, 500, invalid JSON, non-UTF-8 bytes.
+
+## 16. Migration and incrementality
+
+### 16.1 Epic order
+
+| Epic | Content | Exit gate |
+|---|---|---|
+| A. API foundation | workspace, transport, auth, envelope, errors, fixtures | All four auth methods pass fixtures; envelope is wire-exact |
+| B. Typed API | models, typed methods, REST, `get_wan_status`, retries | Fixtures + fake modem; 90/90 coverage |
+| C. CLI skeleton | clap root, output, config, cache, login/logout, `get` | Output and exit-code parity on read paths |
+| D. CLI parity | all 70 leaves + 10 groups, `batch`, `commands`, `paths` | Parity matrix signed off; 61 untested oracle paths have synthesized cases |
+| E. Daemon core | config, ladder, probes, policy, logging | Ladder unit tests; fake modem; no reboot in tests |
+| F. Control plane | axum UDS, endpoints, CLI `daemon` group | Socket integration test; permissions test |
+| G. Packaging | plist/systemd templates, install/uninstall, release CI | Operator install on macOS ARM and Linux |
+| H. Cutover | side-by-side run, operator acceptance | Python can be removed |
+
+Each epic is one PR series on a `topic/*` branch, squash-merged. Tests come first.
+
+### 16.2 Incremental cuts
+
+- **API first.** The CLI cannot start until login, getValue and models work.
+- **Read-only CLI first.** `status`, `wan`, `info`, `hosts`, `get` prove the stack before any
+  write path.
+- **Writes behind `--yes`.** `set`/`add`/`delete`/`batch` land after read parity.
+- **Daemon after CLI.** It reuses a proven client and config loader.
+- **Control plane last in the daemon.** The watchdog works standalone before the CLI can drive
+  it.
+
+### 16.3 Coexistence and rollback
+
+- The Rust CLI installs as `sagemcom`; the Python tool stays as `saltrouter`. They do not share
+  a session cache or config file.
+- The Rust CLI accepts `SALTROUTER_*` environment names during migration, then deprecates them.
+- Rollback is uninstall: stop and remove the service, delete the binaries. No data migration, no
+  destructive change. The modem is untouched.
+
+## 17. Open questions
+
+| # | Question | Owner | Blocks |
+|---|---|---|---|
+| 1 | Does the target firmware accept the REST `/api/v1` login and cookie flow? | Interop | REST parity rows |
+| 2 | Exact `WanStatus` xpath set (`IP_DATA` and fields) | Interop | Daemon step 3 |
+| 3 | `pyhumps` acronym output for `SNMP`, `CLID`, `gui_firmware_version`, `guiapi_version` | API | Legacy model field names |
+| 4 | saltrouter transport redirect and timeout details (timeout default is 30 s, `sr_client.py:147`) | API/CLI | `None` policy parity |
+| 5 | `gui_xpaths.json` provenance | Licensing | `paths` bundling |
+| 6 | Does the pinned axum version serve a `UnixListener` directly? | Daemon | Control-plane implementation shape |
+| 7 | macOS peer-credential API (`getpeereid` via `UCred`) availability | Daemon | Optional hardening |
+| 8 | Byte-exact float formatting: which surfaces really match Python? | CLI | Tier downgrades in `PARITY.md` |
+| 9 | UTC timestamp formatting without `chrono` | Daemon | `/v1/status` body |
+| 10 | Should a successful probe shorten a cooldown? (Current design: no.) | Architect | None; recorded |
+
+Items 1–5 are inherited from the plan and `source-inventory.md`. Items 6–10 are implementation
+decisions this design made explicit so they are not rediscovered mid-epic.

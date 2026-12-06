@@ -1,0 +1,26 @@
+---
+title: "Figure 4 - Legacy login and encryption probe"
+---
+sequenceDiagram
+    autonumber
+    participant U as Caller (CLI or daemon)
+    participant C as sagemcom-api client
+    participant M as Modem /cgi/json-req
+
+    Note over C: ApiMode AUTO starts legacy-first.<br/>enums.py:20-22
+    U->>C: login(user, password)
+    C->>C: choose method: MD5, then MD5_NONCE, then SHA512
+    C->>C: build cnonce = randrange(0, 500000)<br/>client.py:151-153
+    C->>C: auth-key = H(credential:request-id:cnonce:JSON:/cgi/json-req)<br/>client.py:193-197
+    C->>M: POST form req = compact JSON envelope<br/>client.py:299-310
+    M-->>C: reply with error, session id, server nonce
+    alt login accepted
+        C->>C: store session-id, nonce, request-id
+        C-->>U: Session
+    else login retry error
+        C->>C: stop probing to avoid extending a lockout
+        C-->>U: LoginRetryError
+    else authentication error
+        C-->>U: AuthenticationException
+    end
+    Note over C,M: AUTO may fall back to REST /api/v1 after legacy fails.<br/>client.py:612-629
