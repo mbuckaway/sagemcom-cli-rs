@@ -464,7 +464,8 @@ field" rule (`01-RE1-request-pipeline.md` RT23) wins over the earlier `pub` sket
 - `XMO_INVALID_SESSION_ERR` resets id/nonce/request-id and raises `InvalidSession`. The auth
   retry layer then re-logs in.
 - Methods that are legacy-only raise `NotImplemented` in REST mode (`client.py:587-592`).
-  Rust returns `ApiError::NotSupportedInRest`.
+  `ApiError::NotSupportedInRest` is the intended Rust equivalent; it lands with the REST typed
+  methods (RE2).
 
 The daemon uses a private in-memory session and re-logins on `InvalidSession`. It never reads or
 writes the CLI cache.
@@ -493,6 +494,8 @@ pub enum RetryPolicy {
   the action; retrying could reboot twice (`client.py:246-251`).
 - `ConnectorOnly` retries only when the connection could not be opened. A timeout after send is
   treated as "unknown outcome" and returned to the caller.
+- The loop takes `&dyn Clock`; `TokioClock` sleeps on the tokio timer in production and a paused
+  clock in tests makes the attempt table instant. This clock is the only seam the retry test needs.
 - Auth/session layer: on `Authentication`, `LoginRetryError`, `LoginTimeout` or
   `InvalidSession`, re-login once and retry the call (`client.py:653-663`, max two attempts).
   This layer wraps the transport policy, so a call can be: login → retry → re-login → retry.
@@ -887,7 +890,7 @@ Mapping from `ApiError`:
 - `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` → 3.
 - `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
   `AccessRestriction` → 4.
-- `Connection`, `LoginTimeout`, `Transport` → 5.
+- `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
 - Clap usage errors → 2.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
@@ -967,44 +970,68 @@ The daemon never uses this cache.
 pub enum ApiError {
     #[error("authentication failed: {0}")]
     Authentication(String),
-    #[error("unauthorized: {0}")]
-    Unauthorized(String),
     #[error("access restricted: {0}")]
     AccessRestriction(String),
+    #[error("non-writable parameter: {0}")]
+    NonWritableParameter(String),
+    #[error("unknown path: {0}")]
+    UnknownPath(String),
     #[error("maximum session count reached")]
     MaximumSessionCount,
     #[error("login retry required: {0}")]
     LoginRetry(String),
     #[error("invalid session: {0}")]
     InvalidSession(String),
-    #[error("unknown path: {0}")]
-    UnknownPath(String),
-    #[error("non-writable parameter: {0}")]
-    NonWritableParameter(String),
-    #[error("bad request: {0}")]
-    BadRequest(String),
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
     #[error("unsupported host: {0}")]
     UnsupportedHost(String),
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    #[error("unknown: {0}")]
+    Unknown(String),
     #[error("connection failed: {0}")]
     Connection(String),
+    #[error("request timed out")]
+    Timeout,
     #[error("login timed out")]
     LoginTimeout,
-    #[error("not supported in REST mode: {0}")]
-    NotSupportedInRest(&'static str),
-    #[error("transport: {0}")]
-    Transport(#[from] TransportError),
-    #[error("protocol: {0}")]
+    #[error("tls error: {0}")]
+    Tls(String),
+    #[error("protocol error: {0}")]
     Protocol(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("connection failed: {0}")]
+    Connect(String),             // never reached the wire
+    #[error("request failed after send: {0}")]
+    Io(String),                  // sent; the exchange then failed
+    #[error("request timed out")]
+    Timeout,
+    #[error("tls error: {0}")]
+    Tls(String),
 }
 ```
 
-- `Authentication` is a kind of `Unauthorized`. Rust has no inheritance; provide
-  `fn is_unauthorized(&self) -> bool` that covers both. This preserves the oracle's
-  catch-equivalence (`exceptions.py:30`).
+- `LoginTimeout` is the login-specific timeout. Connect and OS failures stay `Connection`: the
+  oracle's `LoginConnectionException` branch is unreachable in the ported flow.
+- `TransportError` splits `Connect` (never sent), `Io` (sent, exchange failed), `Timeout` and `Tls`.
+  `from_transport` maps `Connect`/`Io` to `Connection` and `Timeout`/`Tls` one-to-one. The retry
+  loop treats `Connect` as retryable, `Io` only under `Full`, and `Timeout`/`Tls` never.
+- `Authentication` is a kind of `Unauthorized`. Rust has no inheritance; `is_unauthorized()` covers
+  `Authentication` and `Unauthorized`, preserving the oracle's catch-equivalence
+  (`exceptions.py:30`).
+- `is_relogin_trigger()` covers `Authentication`, `LoginRetry`, `LoginTimeout` and `InvalidSession`,
+  the oracle's re-login tuple (`client.py:653-663`). Connection, timeout, TLS, unknown-path and
+  plain `Unauthorized` errors propagate without a re-login.
 - Mapping is description-string based, split across two stages exactly as the oracle:
   request-level and action-level (`action_error_exception_handler.py:41-94`). Do not key on
   numeric codes for the python oracle; numeric codes belong to the saltrouter compatibility
   mode.
+- `NotSupportedInRest` is not a variant yet: rejecting legacy-only methods in REST mode lands with
+  the REST typed methods (RE2).
 - No `unwrap`/`expect` in production. A poisoned lock is mapped to `Protocol("lock poisoned")`,
   not a panic.
 
