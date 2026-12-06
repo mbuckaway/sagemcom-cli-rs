@@ -49,7 +49,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 
 | Epic | Status | Branch / PR | Dependencies green? |
 |---|---|---|---|
-| `RE0` | `in-progress` | PR pending (`topic/re0-walking-skeleton`) | `yes` (no dependency) |
+| `RE0` | `in-progress` | [#10](https://github.com/mbuckaway/sagemcom-cli-rs/pull/10) (`topic/re0-walking-skeleton`, green) | `yes` (no dependency) |
 | `RE1` | `pending` | — | `no` (`RE0`) |
 | `RE2` | `pending` | — | `no` (`RE1`) |
 | `RE3` | `pending` | — | `no` (`RE1`, `RE2`) |
