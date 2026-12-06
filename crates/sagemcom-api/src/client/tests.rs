@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use super::{Client, ClientConfig, NonceSource, RandNonceSource, endpoint};
+use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
 use crate::errors::ApiError;
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
@@ -395,6 +395,27 @@ async fn api_tolerant_of_non_utf8_reply() {
     assert_eq!(result, Ok(()));
     assert_eq!(client.session.id, 7);
     assert_eq!(client.session.nonce, "ab\u{fffd}cd");
+}
+
+#[test]
+fn lossy_utf8_decode() {
+    // Arrange — an invalid UTF-8 byte inside one JSON string value.
+    let mut body = br#"{"reply":{"error":{"description":"XMO_REQUEST_NO_ERR"},"actions":[{"callbacks":[{"parameters":{"value":"UP"#.to_vec();
+    body.push(0xFF);
+    body.extend_from_slice(br#""}}]}]}}"#);
+
+    // Act
+    let decoded = decode_reply(&body);
+
+    // Assert
+    let value = decoded.expect("a lossy body still parses as JSON");
+    assert!(value.to_string().contains('\u{fffd}'));
+    assert_eq!(
+        value
+            .pointer("/reply/actions/0/callbacks/0/parameters/value")
+            .and_then(Value::as_str),
+        Some("UP\u{fffd}")
+    );
 }
 
 #[tokio::test]

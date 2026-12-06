@@ -3,7 +3,8 @@
 use super::{
     ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_PATH_ERR,
     XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR, XMO_NON_WRITABLE_PARAMETER_ERR,
-    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_transport,
+    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_rest_status,
+    from_transport,
 };
 use crate::transport::TransportError;
 
@@ -131,6 +132,47 @@ fn from_legacy_status_500_is_unknown() {
 
     // Assert
     assert_eq!(error, ApiError::Unknown("http status 500".to_owned()));
+}
+
+#[test]
+fn transport_status_map() {
+    // Arrange — 400, 404 and two other non-200 statuses.
+    let statuses = [400_u16, 404, 401, 500];
+
+    // Act
+    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_legacy_status).collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::BadRequest("http status 400".to_owned()),
+            ApiError::UnsupportedHost("http status 404".to_owned()),
+            ApiError::Unknown("http status 401".to_owned()),
+            ApiError::Unknown("http status 500".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn rest_status_map() {
+    // Arrange — 401, 403, 404, 400 and another non-200 status.
+    let statuses = [401_u16, 403, 404, 400, 500];
+
+    // Act
+    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_rest_status).collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::Unauthorized("http status 401".to_owned()),
+            ApiError::Unauthorized("http status 403".to_owned()),
+            ApiError::UnsupportedHost("http status 404".to_owned()),
+            ApiError::BadRequest("http status 400".to_owned()),
+            ApiError::Unknown("http status 500".to_owned()),
+        ]
+    );
 }
 
 #[test]

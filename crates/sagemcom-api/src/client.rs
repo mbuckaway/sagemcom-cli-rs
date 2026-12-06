@@ -245,11 +245,11 @@ fn endpoint(host: &str) -> String {
 }
 
 /// Decode the reply body the way the oracle does.
-fn decode_reply(body: &[u8]) -> Result<Value, ApiError> {
-    match std::str::from_utf8(body) {
-        Ok(text) => parse_reply(text),
-        Err(_) => parse_reply(&String::from_utf8_lossy(body)),
-    }
+///
+/// Some firmware emits valid JSON around non-UTF-8 bytes, so the body is
+/// decoded with replacement characters (`client.py:270-272`).
+pub(crate) fn decode_reply(body: &[u8]) -> Result<Value, ApiError> {
+    parse_reply(&String::from_utf8_lossy(body))
 }
 
 /// Parse one JSON reply.

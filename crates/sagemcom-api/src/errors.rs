@@ -101,18 +101,45 @@ impl<T> From<std::sync::PoisonError<T>> for ApiError {
     }
 }
 
+/// Select the status table that belongs to one API generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusMode {
+    /// Use the legacy CGI status map (`client.py:256-264`).
+    Legacy,
+    /// Use the REST status map (`client.py:385-402`).
+    Rest,
+}
+
+/// Map a non-success HTTP status through the shared status table.
+///
+/// REST treats 401 and 403 as `Unauthorized`, while the legacy CGI endpoint
+/// reports them as `Unknown` (`client.py:256-264,385-402`).
+#[must_use]
+fn from_status(status: u16, mode: StatusMode) -> ApiError {
+    match (mode, status) {
+        (StatusMode::Rest, 401 | 403) => ApiError::Unauthorized(format!("http status {status}")),
+        (_, 400) => ApiError::BadRequest(format!("http status {status}")),
+        (_, 404) => ApiError::UnsupportedHost(format!("http status {status}")),
+        _ => ApiError::Unknown(format!("http status {status}")),
+    }
+}
+
 /// Map a legacy HTTP status to its oracle error (`client.py:256-264`).
 ///
 /// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
-/// other than 400 and 404 to `UnknownException`. REST 401 belongs to a later
-/// task.
+/// other than 400 and 404 to `UnknownException`.
 #[must_use]
 pub fn from_legacy_status(status: u16) -> ApiError {
-    match status {
-        400 => ApiError::BadRequest(format!("http status {status}")),
-        404 => ApiError::UnsupportedHost(format!("http status {status}")),
-        _ => ApiError::Unknown(format!("http status {status}")),
-    }
+    from_status(status, StatusMode::Legacy)
+}
+
+/// Map a REST HTTP status to its oracle error (`client.py:385-402`).
+///
+/// REST 200 and 204 are successes and never reach this function. A REST 401
+/// or 403 is `Unauthorized`, unlike the legacy map.
+#[must_use]
+pub fn from_rest_status(status: u16) -> ApiError {
+    from_status(status, StatusMode::Rest)
 }
 
 /// Map an error description to its typed variant.
