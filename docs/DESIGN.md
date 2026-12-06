@@ -404,7 +404,7 @@ Let `H` be MD5 or SHA512, lowercase hex.
 |---|---|---|---|---|
 | `MD5` | `md5(password)` | `md5(user:server_nonce:pass_hash)` | `md5(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
 | `SHA512` | `sha512(password)` | `sha512(user:server_nonce:pass_hash)` | `sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
-| `MD5_NONCE` | `md5(password)` | `md5(user::pass_hash)` | `md5(credential:0:cnonce:JSON:/cgi/json-req)` | current cnonce, 0..=499999 |
+| `MD5_NONCE` | `md5(password)` | `md5(md5(user::md5(password)):0:cnonce:JSON:/cgi/json-req)` | same value as the credential (the two are equal) | current cnonce, 0..=499999 |
 | `NONE` | password | no hash | no hash | 0..=499999 |
 
 Sources: `enums.py:10-13`; `client.py:151-197`; MD5_NONCE `client.py:159-170`.
@@ -415,6 +415,8 @@ Implementation notes:
 - `MD5_NONCE` uses the **same** `_current_nonce` as the envelope cnonce. The `UINT_MAX` branch
   runs only if the nonce is `None` (`client.py:165`), which the Rust flow never does. The `0` in
   its auth-key input is a hard-coded field (`f = 0`, `client.py:159-170`), not the request id.
+  Because `__generate_hash` ignores its input for this method, the credential and the auth key
+  are the same string.
 - `NONE` returns the input unchanged (`client.py:189`).
 - The probe iterates MD5 → MD5_NONCE → SHA512 (the enum order minus NONE). It stops on
   `LoginRetryErrorException`, because more attempts extend a lockout (`client.py:594-640`).

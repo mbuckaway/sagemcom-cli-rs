@@ -290,7 +290,7 @@ login/logout and cookie map (`client.rs`, `session.rs`), AUTO (`client.rs`), fak
 - [ ] The cookie test asserts both accept and reject cases.
 - [ ] No REST test needs hardware; the REST `BLOCKING:` is recorded, not silently closed.
 
-Status line: `2026-12-06 — RE2 in progress on topic/re2-auth-and-rest; RT28 not started; REST scope amended mock-only.`
+Status line: `2026-12-06 — RT28–RT34 complete; RE2 PR pending (unit 276 / integration 29; results recorded in the PR).`
 
 ## 12 Open questions & risks
 

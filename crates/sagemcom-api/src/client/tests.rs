@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: MIT
 
+//! Unit tests for the `client` module.
+//!
+//! The REST/AUTO request-pipeline contract suite lives in this module:
+//!
+//! - `rest_contract_endpoint_shapes` pins the six `/api/v1` shapes through the
+//!   `Transport` seam: `POST /login`, `POST /logout`, `GET /device`,
+//!   `GET /home`, `GET /hosts`, `POST /device/reboot`.
+//! - The cookie tests pin accept-on-login, replay on the next request, clear
+//!   on logout and rejection in legacy mode.
+//! - The `auto_*` tests pin the `ApiMode::AUTO` branches: legacy first; REST
+//!   fallback on `UnsupportedHost` or on `Unknown`/`BadRequest` text carrying
+//!   "service unavailable" or "<html"; no fallback on authentication; legacy
+//!   state restored when the REST login also fails.
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1775,7 +1789,7 @@ async fn rest_mode_rejects_legacy_read() {
     reason = "the six endpoint shapes are asserted in one table"
 )]
 #[tokio::test]
-async fn rest_endpoint_shapes() {
+async fn rest_contract_endpoint_shapes() {
     // Arrange — one 204 reply per endpoint.
     let transport = RecordingTransport::new(vec![
         response(204, &[], b""),
