@@ -18,7 +18,7 @@ pub use client::{Client, ClientConfig, NonceSource, RandNonceSource};
 pub use errors::{
     ApiError, from_error_description, from_legacy_status, from_rest_status, from_transport,
 };
-pub use session::Session;
+pub use session::{ApiMode, CookieMap, Session};
 pub use transport::{
     BoxFuture, HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError,
 };

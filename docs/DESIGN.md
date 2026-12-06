@@ -431,13 +431,20 @@ Secret handling:
 
 ```rust
 pub struct Session {
-    pub id: i32,            // 0 before login, -1 after logout
-    pub nonce: String,      // legacy server nonce
-    pub request_id: u32,
-    pub mode: ApiMode,      // the active mode
-    pub cookies: CookieMap, // REST only
+    id: i32,            // 0 before login, -1 after logout
+    nonce: String,      // legacy server nonce
+    request_id: i64,    // -1 before the first request; resets to -1
+    mode: ApiMode,      // the active mode
+    cookies: CookieMap, // REST only
 }
+
+// Accessors: id(), nonce(), request_id(), mode(), cookies().
+// Transitions: store_login(id, nonce), set_mode(mode), reset_after_logout(),
+// reset_after_invalid_session(), accept_cookie(name, value).
 ```
+
+The fields are private and the transitions are methods; the RE1 task sheet's "no public mutable
+field" rule (`01-RE1-request-pipeline.md` RT23) wins over the earlier `pub` sketch.
 
 - The client owns its session for its lifetime. The oracle's borrowed-session constructor
   (`client.py:75-102`) has no public equivalent, so ownership has no visible behaviour to port.

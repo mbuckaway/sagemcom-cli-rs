@@ -187,9 +187,9 @@ async fn api_login_sha512() {
 
     // Assert
     assert_eq!(result, Ok(()));
-    assert_eq!(client.session.id, 12_345);
-    assert_eq!(client.session.nonce, "abcdef1234567890");
-    assert_eq!(client.session.request_id, 0);
+    assert_eq!(client.session.id(), 12_345);
+    assert_eq!(client.session.nonce(), "abcdef1234567890");
+    assert_eq!(client.session.request_id(), 0);
     let requests = sent_requests(&recorder);
     assert_eq!(requests.len(), 1);
     let body = request_body(requests.first().expect("one request"));
@@ -277,18 +277,17 @@ async fn api_logout_legacy() {
     let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);
     let recorder = transport.recorder();
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
-    client.session.id = 12_345;
-    client.session.nonce = "abcdef1234567890".to_owned();
-    client.session.request_id = 3;
+    client.session.store_login(12_345, "abcdef1234567890");
+    let _ = client.session.next_request_id();
 
     // Act
     let result = client.logout().await;
 
     // Assert
     assert_eq!(result, Ok(()));
-    assert_eq!(client.session.id, -1);
-    assert_eq!(client.session.nonce, "");
-    assert_eq!(client.session.request_id, -1);
+    assert_eq!(client.session.id(), -1);
+    assert_eq!(client.session.nonce(), "");
+    assert_eq!(client.session.request_id(), -1);
     let requests = sent_requests(&recorder);
     let body = request_body(requests.first().expect("one request"));
     assert_eq!(body.get("priority").and_then(Value::as_bool), Some(false));
@@ -361,9 +360,9 @@ async fn api_invalid_session_resets() {
             "XMO_INVALID_SESSION_ERR".to_owned()
         ))
     );
-    assert_eq!(client.session.id, 0);
-    assert_eq!(client.session.nonce, "");
-    assert_eq!(client.session.request_id, -1);
+    assert_eq!(client.session.id(), 0);
+    assert_eq!(client.session.nonce(), "");
+    assert_eq!(client.session.request_id(), -1);
 }
 
 #[tokio::test]
@@ -393,8 +392,8 @@ async fn api_tolerant_of_non_utf8_reply() {
 
     // Assert
     assert_eq!(result, Ok(()));
-    assert_eq!(client.session.id, 7);
-    assert_eq!(client.session.nonce, "ab\u{fffd}cd");
+    assert_eq!(client.session.id(), 7);
+    assert_eq!(client.session.nonce(), "ab\u{fffd}cd");
 }
 
 #[test]
@@ -804,9 +803,8 @@ async fn api_logout_does_not_reset_on_failure() {
     // Arrange
     let transport = RecordingTransport::new(vec![status_response(400)]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
-    client.session.id = 12_345;
-    client.session.nonce = "abcdef1234567890".to_owned();
-    client.session.request_id = 3;
+    client.session.store_login(12_345, "abcdef1234567890");
+    let _ = client.session.next_request_id();
 
     // Act
     let result = client.logout().await;
@@ -816,9 +814,9 @@ async fn api_logout_does_not_reset_on_failure() {
         result,
         Err(ApiError::BadRequest("http status 400".to_owned()))
     );
-    assert_eq!(client.session.id, 12_345);
-    assert_eq!(client.session.nonce, "abcdef1234567890");
-    assert_eq!(client.session.request_id, 4);
+    assert_eq!(client.session.id(), 12_345);
+    assert_eq!(client.session.nonce(), "abcdef1234567890");
+    assert_eq!(client.session.request_id(), 1);
 }
 
 #[test]

@@ -130,9 +130,7 @@ impl<T: Transport> Client<T> {
             .ok_or_else(|| ApiError::Unauthorized("login reply has no nonce".to_owned()))?;
         let id = i32::try_from(id)
             .map_err(|_| ApiError::Unauthorized("session id is out of range".to_owned()))?;
-        self.session.id = id;
-        self.session.nonce.clear();
-        self.session.nonce.push_str(nonce);
+        self.session.store_login(id, nonce);
         Ok(())
     }
 
@@ -217,12 +215,12 @@ impl<T: Transport> Client<T> {
         let request_id = self.session.next_request_id();
         let cnonce = self.nonce.next();
         let password_hash = sha512_hex(&self.config.password);
-        let credential = credential_sha512(&self.config.user, &self.session.nonce, &password_hash);
+        let credential = credential_sha512(&self.config.user, self.session.nonce(), &password_hash);
         let auth_key = auth_key_sha512(&credential, request_id, cnonce);
         Envelope {
             request: EnvelopeBody::new(
                 request_id,
-                self.session.id,
+                self.session.id(),
                 priority,
                 actions,
                 cnonce,
