@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
 use crate::auth::{self, API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
 use crate::errors::{ApiError, from_legacy_status, from_transport};
+use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::Session;
 use crate::transport::{HttpRequest, Transport};
 
@@ -64,6 +65,8 @@ struct SendOptions {
     priority: bool,
     /// Skip action errors for a path that does not exist.
     ignore_unknown_paths: bool,
+    /// Select how the transport failure is retried.
+    policy: RetryPolicy,
 }
 
 /// Hold one legacy API session.
@@ -72,6 +75,7 @@ pub struct Client<T: Transport> {
     config: ClientConfig,
     session: Session,
     nonce: Box<dyn NonceSource>,
+    clock: TokioClock,
 }
 
 impl<T: Transport> fmt::Debug for Client<T> {
@@ -92,6 +96,7 @@ impl<T: Transport> Client<T> {
             config,
             session: Session::default(),
             nonce: Box::new(nonce),
+            clock: TokioClock,
         }
     }
 
@@ -117,6 +122,7 @@ impl<T: Transport> Client<T> {
                 SendOptions {
                     priority: !self.config.saltrouter_compat,
                     ignore_unknown_paths: false,
+                    policy: RetryPolicy::Full,
                 },
             )
             .await
@@ -152,6 +158,7 @@ impl<T: Transport> Client<T> {
             SendOptions {
                 priority: false,
                 ignore_unknown_paths: false,
+                policy: RetryPolicy::Full,
             },
         )
         .await?;
@@ -178,6 +185,7 @@ impl<T: Transport> Client<T> {
                 SendOptions {
                     priority: false,
                     ignore_unknown_paths: false,
+                    policy: RetryPolicy::Full,
                 },
             )
             .await?;
@@ -201,11 +209,11 @@ impl<T: Transport> Client<T> {
                 .to_form()
                 .map_err(|error| ApiError::Protocol(error.to_string()))?,
         };
-        let response = self
-            .transport
-            .execute(request)
-            .await
-            .map_err(|error| from_transport(&error))?;
+        let response = retry::run(options.policy, &self.clock, || {
+            self.transport.execute(request.clone())
+        })
+        .await
+        .map_err(|error| from_transport(&error))?;
         if response.status != 200 {
             return Err(from_legacy_status(response.status));
         }

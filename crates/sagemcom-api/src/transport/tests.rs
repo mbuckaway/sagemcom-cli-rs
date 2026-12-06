@@ -7,7 +7,9 @@ use reqwest::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError};
+use super::{
+    HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError, classify_error,
+};
 
 const JSON_REQ: &str = r#"{"a":"b c"}"#;
 const JSON_REQ_ENCODED: &str = "%7B%22a%22%3A%22b+c%22%7D";
@@ -199,8 +201,32 @@ async fn test_transport_maps_refused_connection()
     let result = transport.execute(request).await;
 
     // Assert
-    assert!(matches!(result, Err(TransportError::Connection(_))));
+    assert!(matches!(result, Err(TransportError::Connect(_))));
     Ok(())
+}
+
+#[test]
+fn classify_error_table() {
+    // Arrange: timeout wins over connect, because the timing cause is the
+    // one the caller can act on.
+
+    // Act and Assert
+    assert_eq!(
+        classify_error(true, true, "timed out while connecting"),
+        TransportError::Timeout
+    );
+    assert_eq!(
+        classify_error(true, false, "timed out"),
+        TransportError::Timeout
+    );
+    assert_eq!(
+        classify_error(false, true, "connection refused"),
+        TransportError::Connect("connection refused".to_owned())
+    );
+    assert_eq!(
+        classify_error(false, false, "connection reset by peer"),
+        TransportError::Io("connection reset by peer".to_owned())
+    );
 }
 
 #[tokio::test]

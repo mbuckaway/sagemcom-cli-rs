@@ -87,6 +87,13 @@ fn error_action(description: &str) -> Value {
     json!({"error": {"description": description}})
 }
 
+fn req_body(request: &HttpRequest) -> Option<&str> {
+    request
+        .form
+        .iter()
+        .find_map(|(name, value)| (name == "req").then_some(value.as_str()))
+}
+
 fn non_utf8_login_reply() -> Vec<u8> {
     let mut body = br#"{"reply":{"error":{"description":"XMO_REQUEST_NO_ERR"},"actions":[{"error":{"description":"XMO_NO_ERR"},"callbacks":[{"parameters":{"id":7,"nonce":"ab"#.to_vec();
     body.push(0xFF);
@@ -723,11 +730,12 @@ async fn api_request_level_login_retry_maps() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn api_connection_error_maps() {
-    // Arrange
+    // Arrange: `Full` retries a connector failure, so the queue holds one
+    // failure per attempt.
     let transport =
-        RecordingTransport::new(vec![Err(TransportError::Connection("refused".to_owned()))]);
+        RecordingTransport::new(vec![Err(TransportError::Connect("refused".to_owned())); 5]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
 
     // Act
@@ -735,6 +743,40 @@ async fn api_connection_error_maps() {
 
     // Assert
     assert_eq!(result, Err(ApiError::Connection("refused".to_owned())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_envelope_resent() {
+    // Arrange: `get_value_by_xpath` uses `Full`, so two connector failures
+    // make three attempts that must carry the same envelope bytes.
+    let transport = RecordingTransport::new(vec![
+        Err(TransportError::Connect("refused".to_owned())),
+        Err(TransportError::Connect("refused".to_owned())),
+        ok_response(reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![no_err_action(json!({"value": "UP"}))],
+        )),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/WiFi/Status").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 3);
+    let first = requests
+        .first()
+        .and_then(req_body)
+        .expect("the first attempt records a req field");
+    assert!(
+        requests
+            .iter()
+            .all(|request| req_body(request) == Some(first)),
+        "every attempt must resend the same envelope bytes"
+    );
 }
 
 #[tokio::test]

@@ -178,13 +178,28 @@ fn rest_status_map() {
 #[test]
 fn from_transport_connection() {
     // Arrange
-    let transport_error = TransportError::Connection("refused".to_owned());
+    let transport_error = TransportError::Connect("refused".to_owned());
 
     // Act
     let error = from_transport(&transport_error);
 
     // Assert
     assert_eq!(error, ApiError::Connection("refused".to_owned()));
+}
+
+#[test]
+fn from_transport_io_also_maps_to_connection() {
+    // Arrange
+    let transport_error = TransportError::Io("connection reset by peer".to_owned());
+
+    // Act
+    let error = from_transport(&transport_error);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Connection("connection reset by peer".to_owned())
+    );
 }
 
 #[test]

@@ -46,11 +46,14 @@ pub struct HttpResponse {
 }
 
 /// Report a transport failure.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TransportError {
-    /// Report that the connection failed.
+    /// Report that the request never reached the wire.
     #[error("connection failed: {0}")]
-    Connection(String),
+    Connect(String),
+    /// Report that the request was sent but the exchange failed.
+    #[error("request failed after send: {0}")]
+    Io(String),
     /// Report that the request exceeded the total timeout.
     #[error("request timed out")]
     Timeout,
@@ -233,10 +236,23 @@ impl TransportSettings {
 
 /// Map a `reqwest` error to a transport error.
 fn map_reqwest_error(error: &reqwest::Error) -> TransportError {
-    if error.is_timeout() {
-        return TransportError::Timeout;
+    classify_error(error.is_timeout(), error.is_connect(), &error.to_string())
+}
+
+/// Classify one request failure without constructing a `reqwest::Error`.
+///
+/// The timeout wins over the connect flag. A connect failure covers a refused
+/// port and a TLS handshake failure (`reqwest::Error::is_connect`). Every other
+/// failure happened after the request reached the wire, so it is
+/// [`TransportError::Io`].
+pub(crate) fn classify_error(is_timeout: bool, is_connect: bool, message: &str) -> TransportError {
+    if is_timeout {
+        TransportError::Timeout
+    } else if is_connect {
+        TransportError::Connect(message.to_owned())
+    } else {
+        TransportError::Io(message.to_owned())
     }
-    TransportError::Connection(error.to_string())
 }
 
 /// Encode the form fields as `application/x-www-form-urlencoded`.

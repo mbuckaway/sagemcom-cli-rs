@@ -164,7 +164,9 @@ pub fn from_error_description(description: &str) -> ApiError {
 #[must_use]
 pub fn from_transport(error: &TransportError) -> ApiError {
     match error {
-        TransportError::Connection(message) => ApiError::Connection(message.clone()),
+        TransportError::Connect(message) | TransportError::Io(message) => {
+            ApiError::Connection(message.clone())
+        }
         TransportError::Timeout => ApiError::Timeout,
         TransportError::Tls(message) => ApiError::Tls(message.clone()),
     }
