@@ -350,3 +350,98 @@ fn test_xpath_percent_encoding_uses_oracle_safe_set() {
     // Assert
     assert_eq!(action.xpath, Some(expected.to_owned()));
 }
+
+/// Hold the request-pipeline contract suite (`PARITY.md` §2.2-§2.3, §3.2).
+///
+/// The suite pins the legacy envelope as the wire contract; the module tests
+/// keep the per-unit behaviour. There is one envelope golden here and no copy
+/// of the error, session or retry tables.
+mod contract {
+    use super::*;
+
+    #[test]
+    fn legacy_envelope_contract() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Arrange — one read action, a real session id and cnonce, and an auth key.
+        let envelope = Envelope {
+            request: EnvelopeBody::new(
+                7,
+                12_345,
+                false,
+                vec![WireAction::get_value("Device/DeviceInfo/ModelName")],
+                42,
+                "deadbeef".to_owned(),
+            ),
+        };
+        let expected = concat!(
+            r#"{"request":{"id":7,"session-id":12345,"priority":false,"actions":["#,
+            r#"{"id":0,"method":"getValue","xpath":"Device/DeviceInfo/ModelName","options":{}}"#,
+            r#"],"cnonce":42,"auth-key":"deadbeef"}}"#
+        );
+
+        // Act
+        let form = envelope.to_form()?;
+
+        // Assert — one `req` field and the exact compact body, with no spaces.
+        assert_eq!(form.len(), 1);
+        let (field, body) = form.first().ok_or("the form holds one field")?;
+        assert_eq!(field, "req");
+        assert_eq!(body, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn session_id_is_integer() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Arrange — a logged-in session id.
+        let envelope = Envelope {
+            request: EnvelopeBody::new(0, 12_345, false, Vec::new(), 0, String::new()),
+        };
+        let form = envelope.to_form()?;
+        let (_, body) = form.first().ok_or("the form holds one field")?;
+        let request: Value = serde_json::from_str(body)?;
+
+        // Act
+        let session_id = request
+            .pointer("/request/session-id")
+            .ok_or("session-id is present")?;
+
+        // Assert — the oracle sends an int (`client.py:302`), never a string.
+        assert_eq!(session_id, &json!(12_345));
+        assert!(session_id.is_number());
+        assert_eq!(session_id.as_str(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_envelope_non_ascii_roundtrip() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    {
+        // Arrange — a non-ASCII user value; the plan proves a decoded round-trip,
+        // not Python's `\uXXXX` escaping (`PARITY.md` §7.4).
+        let user = "usér";
+        let envelope = Envelope {
+            request: EnvelopeBody::new(
+                0,
+                0,
+                true,
+                vec![WireAction::log_in(user, false)],
+                42,
+                "deadbeef".to_owned(),
+            ),
+        };
+        let form = envelope.to_form()?;
+        let (_, body) = form.first().ok_or("the form holds one field")?;
+
+        // Act — the form field decodes as UTF-8 and parses as JSON.
+        let decoded = std::str::from_utf8(body.as_bytes())?;
+        let request: Value = serde_json::from_str(decoded)?;
+
+        // Assert — the literal character survives on both sides of the parse.
+        assert!(decoded.contains(user));
+        assert_eq!(
+            request
+                .pointer("/request/actions/0/parameters/user")
+                .and_then(Value::as_str),
+            Some(user)
+        );
+        Ok(())
+    }
+}
