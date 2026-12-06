@@ -16,6 +16,11 @@ Available now:
   byte/semantic rows for the API and CLI, the fixture capture-and-promotion procedure, and the
   daemon self-spec criterion.
 - [`source-inventory.md`](source-inventory.md) — `file:line` fact base for both oracles.
+- [`CI-AND-RELEASE.md`](CI-AND-RELEASE.md) — the merge gate, the workflow inventory, the
+  tag-triggered release pipeline, daemon packaging, and the operator-only live reboot release gate.
+- [`runbooks/`](runbooks/) — [`daemon-install.md`](runbooks/daemon-install.md) (service install and
+  removal), [`release.md`](runbooks/release.md) (cut and verify a release), and
+  [`live-acceptance.md`](runbooks/live-acceptance.md) (operator-only live reboot test).
 
-Still to come in Phase 2: `PROJECTPLAN.md`, `CI-AND-RELEASE.md`, `runbooks/`,
-`epic-task-sheets/`, `execution-prompts/`, `REVIEW-FINDINGS.md`.
+Still to come in Phase 2: `PROJECTPLAN.md`, `epic-task-sheets/`, `execution-prompts/`,
+`REVIEW-FINDINGS.md`.
