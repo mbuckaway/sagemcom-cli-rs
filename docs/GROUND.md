@@ -10,7 +10,9 @@ Recorded 2026-12-05 by the main session (Migration Lead).
 - Pin table, re-fetch/drift and fixture-capture procedure: `docs/PINS.md`.
 
 ## Target
-- Repo: `mbuckaway/sagemcom-cli-rs` (public; PR-required `main`).
+- Repo: `mbuckaway/sagemcom-cli-rs` — **public** (Phase 0 made it public, superseding the plan's
+  private default, so free-plan branch protection works; PR-required `main`). The decision change is
+  recorded in `docs/REVIEW-FINDINGS.md`.
 - Workspace (planned): `crates/sagemcom-api` (lib), `crates/sagemcom-cli` (bin `sagemcom`),
   `crates/sagemcom-daemon` (bin `sagemcom-daemon`).
 - Platforms: macOS (ARM only) + Linux (ARM and x86).

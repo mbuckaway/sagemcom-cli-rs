@@ -10,17 +10,20 @@ Available now:
   control plane, config schemas, testing, migration.
 - [`architecture/`](architecture/) — Mermaid sources (`.mmd`) and rendered `.svg`/`.png`;
   indexed in `DESIGN.md` §0.
-- [`GROUND.md`](GROUND.md) — ground truth.
-- [`PINS.md`](PINS.md) — oracle pins and fixture-capture procedure.
-- [`PARITY.md`](PARITY.md) — frozen-oracle parity matrix and cutover gate: the pin table, the
-  byte/semantic rows for the API and CLI, the fixture capture-and-promotion procedure, and the
-  daemon self-spec criterion.
+- [`PROJECTPLAN.md`](PROJECTPLAN.md) — 16 epics / 34 phases / 126 tasks (RE0–RE15), WBS-100%,
+  the RFR register, and TDD-worded exits.
+- [`00-README.md`](00-README.md) — epic index + status board.
+- [`epic-task-sheets/`](epic-task-sheets/) — one 12-section sheet per epic.
+- [`execution-prompts/`](execution-prompts/) — one self-contained prompt per epic.
+- [`PARITY.md`](PARITY.md) — frozen-oracle parity matrix and cutover gate (API + CLI + daemon
+  self-spec).
 - [`source-inventory.md`](source-inventory.md) — `file:line` fact base for both oracles.
 - [`CI-AND-RELEASE.md`](CI-AND-RELEASE.md) — the merge gate, the workflow inventory, the
   tag-triggered release pipeline, daemon packaging, and the operator-only live reboot release gate.
-- [`runbooks/`](runbooks/) — [`daemon-install.md`](runbooks/daemon-install.md) (service install and
-  removal), [`release.md`](runbooks/release.md) (cut and verify a release), and
-  [`live-acceptance.md`](runbooks/live-acceptance.md) (operator-only live reboot test).
-
-Still to come in Phase 2: `PROJECTPLAN.md`, `epic-task-sheets/`, `execution-prompts/`,
-`REVIEW-FINDINGS.md`.
+- [`runbooks/`](runbooks/) — [`daemon-install.md`](runbooks/daemon-install.md),
+  [`release.md`](runbooks/release.md), [`live-acceptance.md`](runbooks/live-acceptance.md).
+- [`spikes/`](spikes/) — Phase-0 de-risk record + [`00-index.md`](spikes/00-index.md).
+- [`LICENSING.md`](LICENSING.md) — MIT notices + `gui_xpaths.json` provenance risk.
+- [`REVIEW-FINDINGS.md`](REVIEW-FINDINGS.md) — adversarial-review dispositions.
+- [`GROUND.md`](GROUND.md) — ground truth.
+- [`PINS.md`](PINS.md) — oracle pins and fixture-capture procedure.
