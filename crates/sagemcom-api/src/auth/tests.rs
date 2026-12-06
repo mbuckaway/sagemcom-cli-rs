@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{auth_key_sha512, credential_sha512, sha512_hex};
+use super::{auth_key_sha512, credential_sha512, next_request_id, sha512_hex};
 
 const USER: &str = "admin";
 const PASSWORD: &str = "s3cret";
 const SERVER_NONCE: &str = "1717171717";
 const REQUEST_ID: i64 = 0;
-const CNONCE: u32 = 123_456;
+const CNONCE: u64 = 123_456;
 
 // Expected values for the tuple (sha512(password), credential, auth-key).
 //
@@ -60,4 +60,31 @@ fn test_auth_one_password_byte_changes_every_digest() {
     assert_ne!(baseline, changed);
     assert_ne!(baseline_credential, changed_credential);
     assert_ne!(baseline_auth_key, changed_auth_key);
+}
+
+#[test]
+fn request_id_wrap_saltrouter() {
+    // Arrange — the last two ids of the saltrouter 32-bit range.
+    let limit = i64::from(u32::MAX);
+
+    // Act
+    let last = next_request_id(limit - 1, true);
+    let wrapped = next_request_id(limit, true);
+    let api_next = next_request_id(limit, false);
+
+    // Assert
+    assert_eq!(last, limit);
+    assert_eq!(wrapped, 1);
+    assert_eq!(api_next, limit + 1);
+}
+
+#[test]
+fn request_id_api_saturates() {
+    // Arrange — the API mode has no wrap bound, so it saturates instead.
+
+    // Act
+    let next = next_request_id(i64::MAX, false);
+
+    // Assert
+    assert_eq!(next, i64::MAX);
 }

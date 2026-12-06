@@ -3,7 +3,8 @@
 use super::{
     ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_PATH_ERR,
     XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR, XMO_NON_WRITABLE_PARAMETER_ERR,
-    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_transport,
+    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_rest_status,
+    from_transport,
 };
 use crate::transport::TransportError;
 
@@ -134,15 +135,71 @@ fn from_legacy_status_500_is_unknown() {
 }
 
 #[test]
+fn transport_status_map() {
+    // Arrange — 400, 404 and two other non-200 statuses.
+    let statuses = [400_u16, 404, 401, 500];
+
+    // Act
+    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_legacy_status).collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::BadRequest("http status 400".to_owned()),
+            ApiError::UnsupportedHost("http status 404".to_owned()),
+            ApiError::Unknown("http status 401".to_owned()),
+            ApiError::Unknown("http status 500".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn rest_status_map() {
+    // Arrange — 401, 403, 404, 400 and another non-200 status.
+    let statuses = [401_u16, 403, 404, 400, 500];
+
+    // Act
+    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_rest_status).collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::Unauthorized("http status 401".to_owned()),
+            ApiError::Unauthorized("http status 403".to_owned()),
+            ApiError::UnsupportedHost("http status 404".to_owned()),
+            ApiError::BadRequest("http status 400".to_owned()),
+            ApiError::Unknown("http status 500".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn from_transport_connection() {
     // Arrange
-    let transport_error = TransportError::Connection("refused".to_owned());
+    let transport_error = TransportError::Connect("refused".to_owned());
 
     // Act
     let error = from_transport(&transport_error);
 
     // Assert
     assert_eq!(error, ApiError::Connection("refused".to_owned()));
+}
+
+#[test]
+fn from_transport_io_also_maps_to_connection() {
+    // Arrange
+    let transport_error = TransportError::Io("connection reset by peer".to_owned());
+
+    // Act
+    let error = from_transport(&transport_error);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Connection("connection reset by peer".to_owned())
+    );
 }
 
 #[test]
@@ -167,4 +224,72 @@ fn from_transport_tls() {
 
     // Assert
     assert_eq!(error, ApiError::Tls("bad anchor".to_owned()));
+}
+
+#[test]
+fn error_map_golden() {
+    // Arrange — one row per request-level description, then the fallback
+    let descriptions = [
+        XMO_AUTHENTICATION_ERR,
+        XMO_ACCESS_RESTRICTION_ERR,
+        XMO_MAX_SESSION_COUNT_ERR,
+        XMO_LOGIN_RETRY_ERR,
+        "XMO_SOMETHING_ELSE",
+    ];
+
+    // Act
+    let mapped: Vec<ApiError> = descriptions
+        .iter()
+        .map(|description| from_error_description(description))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::Authentication(XMO_AUTHENTICATION_ERR.to_owned()),
+            ApiError::AccessRestriction(XMO_ACCESS_RESTRICTION_ERR.to_owned()),
+            ApiError::MaximumSessionCount,
+            ApiError::LoginRetry(XMO_LOGIN_RETRY_ERR.to_owned()),
+            ApiError::Unknown("XMO_SOMETHING_ELSE".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn auth_is_unauthorized() {
+    // Arrange
+    let errors = [
+        ApiError::Authentication(XMO_AUTHENTICATION_ERR.to_owned()),
+        ApiError::Unauthorized("no session".to_owned()),
+        ApiError::BadRequest("http status 400".to_owned()),
+        ApiError::UnknownPath(XMO_UNKNOWN_PATH_ERR.to_owned()),
+    ];
+
+    // Act
+    let unauthorized = errors.map(|error| error.is_unauthorized());
+
+    // Assert
+    assert_eq!(unauthorized, [true, true, false, false]);
+}
+
+#[test]
+fn poisoned_lock_maps_to_protocol() {
+    // Arrange
+    let mutex = std::sync::Mutex::new(0_u8);
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = mutex.lock().expect("the first lock succeeds");
+        panic!("poison the lock");
+    }));
+    assert!(poisoned.is_err());
+
+    // Act
+    let error = mutex
+        .lock()
+        .err()
+        .map(ApiError::from)
+        .expect("the lock stays poisoned");
+
+    // Assert
+    assert_eq!(error, ApiError::Protocol("lock poisoned".to_owned()));
 }

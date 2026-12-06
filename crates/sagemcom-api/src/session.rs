@@ -1,16 +1,107 @@
 // SPDX-License-Identifier: MIT
 
-//! Track the legacy session id, server nonce and request id.
+//! Track the legacy session id, server nonce, request id and REST cookies.
 
-/// Hold the legacy session state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use std::fmt;
+
+/// Select the active API family.
+///
+/// `Auto` arrives with its legacy-first fallback in RE2.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ApiMode {
+    /// Use the legacy `/cgi/json-req` endpoint.
+    #[default]
+    Legacy,
+    /// Use the REST `/api/v1` endpoints.
+    Rest,
+}
+
+/// Hold the REST cookies in insertion order.
+///
+/// A later insert of one name replaces its value. `Debug` prints the names
+/// only, because a cookie value is a session credential.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct CookieMap(Vec<(String, String)>);
+
+impl fmt::Debug for CookieMap {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
+impl CookieMap {
+    /// Return the value stored under `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Insert one cookie, replacing the value of an existing name.
+    pub fn insert(&mut self, name: &str, value: &str) {
+        if let Some((_, stored)) = self.0.iter_mut().find(|(stored, _)| stored == name) {
+            stored.clear();
+            stored.push_str(value);
+            return;
+        }
+        self.0.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Return the number of stored cookies.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Return whether no cookie is stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Return one iterator over the stored name/value pairs.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
+/// Hold the session state shared by the legacy and REST paths.
+///
+/// Every field is private; the accessors and the transition methods keep the
+/// state machine in one place. `Debug` prints the id and nonce as `"***"`,
+/// because both are session credentials.
+#[derive(Clone, Eq, PartialEq)]
 pub struct Session {
     /// Set the session id; 0 before login and -1 after legacy logout.
-    pub id: i32,
+    id: i32,
     /// Set the server nonce returned by `logIn`.
-    pub nonce: String,
+    nonce: String,
     /// Set the request id counter; the next id is pre-incremented from -1.
-    pub request_id: i64,
+    request_id: i64,
+    /// Set the active API family.
+    mode: ApiMode,
+    /// Set the REST cookies; a legacy session never stores one.
+    cookies: CookieMap,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("id", &"***")
+            .field("nonce", &"***")
+            .field("request_id", &self.request_id)
+            .field("mode", &self.mode)
+            .field("cookies", &self.cookies)
+            .finish()
+    }
 }
 
 impl Default for Session {
@@ -19,18 +110,70 @@ impl Default for Session {
             id: 0,
             nonce: String::new(),
             request_id: -1,
+            mode: ApiMode::Legacy,
+            cookies: CookieMap::default(),
         }
     }
 }
 
 impl Session {
+    /// Return the session id.
+    #[must_use]
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+
+    /// Return the server nonce.
+    #[must_use]
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
+    /// Return the request id of the last request.
+    #[must_use]
+    pub fn request_id(&self) -> i64 {
+        self.request_id
+    }
+
+    /// Return the active API family.
+    #[must_use]
+    pub fn mode(&self) -> ApiMode {
+        self.mode
+    }
+
+    /// Return the stored REST cookies.
+    #[must_use]
+    pub fn cookies(&self) -> &CookieMap {
+        &self.cookies
+    }
+
+    /// Store the session id and nonce from a successful `logIn` (`client.py:315-360`).
+    pub fn store_login(&mut self, id: i32, nonce: &str) {
+        self.id = id;
+        self.nonce.clear();
+        self.nonce.push_str(nonce);
+    }
+
+    /// Select the API family used by the next request.
+    pub fn set_mode(&mut self, mode: ApiMode) {
+        self.mode = mode;
+    }
+
+    /// Accept one REST cookie; a legacy session ignores it (`client.py:100-127`).
+    pub fn accept_cookie(&mut self, name: &str, value: &str) {
+        if self.mode == ApiMode::Rest {
+            self.cookies.insert(name, value);
+        }
+    }
+
     /// Return the next request id and advance the session.
     ///
-    /// The oracle pre-increments from -1, so the first id is 0 and the
-    /// counter never returns -1 (`client.py:155-157,293`).
+    /// The oracle pre-increments from -1, so the first id is 0 in both modes
+    /// (`client.py:155-157,293`). The saltrouter compat mode wraps back to 1
+    /// after the 32-bit maximum (`sr_client.py:191-194`).
     #[must_use]
-    pub fn next_request_id(&mut self) -> i64 {
-        self.request_id = self.request_id.saturating_add(1);
+    pub fn next_request_id(&mut self, saltrouter: bool) -> i64 {
+        self.request_id = crate::auth::next_request_id(self.request_id, saltrouter);
         self.request_id
     }
 

@@ -21,7 +21,7 @@
 //! | `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` | `authentication` | 3 |
 //! | `AccessRestriction`, `NonWritableParameter`, `UnknownPath`, `UnsupportedHost`, `BadRequest`, `InvalidSession`, `Protocol` | `router` | 4 |
 //! | `Unknown` | `unknown` | 4 |
-//! | `Connection`, `Timeout`, `Tls` | `network` | 5 |
+//! | `Connection`, `Timeout`, `LoginTimeout`, `Tls` | `network` | 5 |
 //!
 //! A command-line usage failure carries `usage`. `InvalidSession` and
 //! `Protocol` are router faults that `DESIGN.md` §12.3 does not list; they map
@@ -66,7 +66,9 @@ fn api_code(error: &ApiError) -> u8 {
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)
         | ApiError::MaximumSessionCount => EXIT_AUTHENTICATION,
-        ApiError::Connection(_) | ApiError::Timeout | ApiError::Tls(_) => EXIT_NETWORK,
+        ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
+            EXIT_NETWORK
+        }
         ApiError::AccessRestriction(_)
         | ApiError::NonWritableParameter(_)
         | ApiError::UnknownPath(_)
@@ -85,7 +87,9 @@ fn api_type(error: &ApiError) -> &'static str {
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)
         | ApiError::MaximumSessionCount => "authentication",
-        ApiError::Connection(_) | ApiError::Timeout | ApiError::Tls(_) => "network",
+        ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
+            "network"
+        }
         ApiError::Unknown(_) => "unknown",
         ApiError::AccessRestriction(_)
         | ApiError::NonWritableParameter(_)

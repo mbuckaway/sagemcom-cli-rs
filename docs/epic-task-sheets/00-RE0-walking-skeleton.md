@@ -7,7 +7,7 @@
 | Milestone | `M0`, `M1` |
 | Size | M (20 tasks) |
 | Owner role(s) | Migration Lead; `tdd-rust-writer`; `config-writer`; `shell-code-writer`; operator |
-| Status | `pending` |
+| Status | `merged` |
 | Topic branch | `topic/re0-walking-skeleton` |
 | Plan refs | `PROJECTPLAN.md` §1.2, §2.1, §3 RE0, §4 RE0, §4.0, §5.1, §5.6, §7; `PARITY.md` §3.1–§3.2, §5.4; `DESIGN.md` §1–§3, §15.6; `ARCHITECTURE.md` §5, §7.1 |
 
@@ -273,10 +273,12 @@ in tests or probes.
   - Red: replay `login_success`, `xpath_value` and `api_logout_legacy` fixtures in failing unit tests.
   - Green: implement the three methods.
   - Refactor: move the single-key unwrap behind one helper.
-  - Validate: a 401 reply maps to `Authentication`.
-- **Acceptance:** a unit test replays `login_success`, `xpath_value` and `api_logout_legacy`; a 401
-  reply maps to `Authentication`; `login` sends one `logIn` action with `priority: true`
-  (`client.py:555-642,575-585`).
+  - Validate: a legacy 401 maps to `ApiError::Unknown` (exit 4).
+- **Acceptance:** a unit test replays `login_success`, `xpath_value` and `api_logout_legacy`; a
+  legacy 401 maps to `ApiError::Unknown` / exit 4 — oracle-faithful, every non-200 status except 400
+  and 404 (`client.py:254-266`); `login` sends one `logIn` action with `priority: true`
+  (`client.py:555-642,575-585`). Note: an earlier draft of this sheet said a legacy 401 maps to
+  `Authentication`; that was wrong — `crates/sagemcom-api/src/errors.rs:88-94` is correct.
 - **RFR-trace:** `RFR-1`, `RFR-3` — rows `login`, `logout`, `get_value_by_xpath` (§3.1).
 - **Agent:** `tdd-rust-writer`.
 
@@ -333,9 +335,10 @@ in tests or probes.
   - Green: wire the CLI to the client until it passes.
   - Refactor: none beyond what the test forces.
   - Validate: perturb one envelope byte; the test must fail.
-- **Acceptance:** the test is in the gate and named `walking_skeleton_get_roundtrip`; it makes no
-  non-loopback connection; it fails if the envelope or digest drifts; it asserts one `logIn` and one
-  `getValue`.
+- **Acceptance:** the test is run and recorded from `cargo nextest run -P functional` in the PR — it
+  is not in the CI merge gate, which runs the `unit` profile only — and is named
+  `walking_skeleton_get_roundtrip`; it makes no non-loopback connection; it fails if the envelope or
+  digest drifts; it asserts one `logIn` and one `getValue`.
 - **RFR-trace:** `RFR-3`, `RFR-31` — rows `get_value_by_xpath`, `login`, `-o json`.
 - **Agent:** `tdd-rust-writer`.
 
@@ -407,7 +410,7 @@ Fixture sourcing: the 11 files under `fixtures/python-sagemcom-api/`. RT07's man
 synthesized fixture is labelled `oracle: false` / `kind: "synthesized"` and cannot flip a row to
 `match`.
 
-Required negative/error matrix for this epic: 401 → `Authentication` (exit 3); refused connection →
+Required negative/error matrix for this epic: legacy 401 → `Unknown` (exit 4); refused connection →
 transport error (exit 5); clap usage → 2; non-UTF-8 body survives decoding; missing `cli.toml` with
 flags present is not an error; a broken envelope fails `walking_skeleton_get_roundtrip`.
 
@@ -481,7 +484,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -562,8 +565,9 @@ and is not a CI input.
 - [ ] `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo nextest run` and
       coverage ≥90% line/branch all exit 0.
 - [ ] All three crate manifests resolve; `cargo metadata` lists exactly three members.
-- [ ] `walking_skeleton_get_roundtrip` is in the gate and green.
-- [ ] The CLI prints compact JSON plus one newline and maps a 401 to exit 3.
+- [ ] `walking_skeleton_get_roundtrip` is run and recorded from `cargo nextest run -P functional` in
+      the PR (the CI merge gate is the `unit` profile only) and is green.
+- [ ] The CLI prints compact JSON plus one newline and maps a legacy 401 to exit 4.
 
 `RE0.P2` Exit:
 
@@ -572,7 +576,7 @@ and is not a CI input.
 - [ ] The walking-skeleton fixtures remain the only CI input.
 - [ ] The live-read `BLOCKING:` row is recorded as cleared for M4.
 
-Status line: `2026-12-06 — RE0 pending; no task started; gate not yet created.`
+Status line: `2026-12-06 — RE0 merged as PR #10 (squash a6443af); walking skeleton and operator live-read baseline done.`
 
 ## 12 Open questions & risks
 
@@ -598,3 +602,22 @@ Status line: `2026-12-06 — RE0 pending; no task started; gate not yet created.
   send-nothing; the rule is restated in the PR template.
 - `R-14` fixture drift after a pin change — mitigation: RT07's manifest and verifier; a changed pin is
   a re-baseline, never a silent bump.
+
+## Post-merge record (supersedes the counts above)
+
+Recorded at `1c96b12` (the `topic/re1-request-pipeline` head, 2026-12-06), plus this PR's
+documentation-only edits. The counts captured at `de57ec6` in `docs/spikes/walking-skeleton.md` —
+164 `-P unit` / 24 `-P functional` tests, 93.52% lines / 95.00% branches — are superseded by the
+observations below.
+
+| Command | Observed |
+|---|---|
+| `cargo nextest list -P unit --locked` | 185 tests |
+| `cargo nextest list -P functional --locked` | 25 tests |
+| `cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90` | 185 tests passed; 94.77% lines |
+| `cargo +nightly-2026-11-05 llvm-cov report --branch --json --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json` | wrote `target/llvm-cov.json` |
+| `jq '.data[0].totals \| {lines: .lines.percent, branches: .branches.percent, branch_count: .branches.count}' target/llvm-cov.json` | `94.77401129943502` / `97.61904761904762` / 42 branches |
+
+The gate (`--fail-under-lines 90` plus the 90/90 branch assert) passes at these numbers. `cargo audit`
+is written without `--locked`: cargo-audit 0.23.0 rejects the flag with
+`error: unexpected argument '--locked' found`.

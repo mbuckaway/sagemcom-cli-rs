@@ -299,13 +299,17 @@ covered by a fixture test with a `Set-Cookie` on an IP literal.
 
 | Field | python-sagemcom-api | saltrouter-cli | Rust |
 |---|---|---|---|
-| `request_id` first value | 0 (starts at -1, pre-increments) `client.py:98,155-157,293` | 0 (starts at 0, post-increments) `sr_client.py:191-198` | `u32` starting at 0, increment after send |
-| `request_id` wrap | Python int, no wrap | wraps to 1 at `UINT_MAX` `sr_client.py:193` | `wrapping_add(1)`, 0 mapped to 1 in saltrouter mode |
-| `cnonce` | `randrange(0, 500000)` = 0..=499999 `client.py:151-153` | `randint(0, UINT_MAX)` = 0..=4294967295 `sr_client.py:195` | mode-dependent |
+| `request_id` first value | 0 (starts at -1, pre-increments) `client.py:98,155-157,293` | 0 (starts at 0, post-increments) `sr_client.py:191-198` | `i64` starting at -1, pre-incremented; the first id is 0 in both modes |
+| `request_id` wrap | Python int, no wrap | wraps to 1 at `UINT_MAX` `sr_client.py:193` | `saturating_add(1)` in API mode; saltrouter mode returns `1` when the next value would exceed `u32::MAX` |
+| `cnonce` | `randrange(0, 500000)` = 0..=499999 `client.py:151-153` | `randint(0, UINT_MAX)` = 0..=4294967295 `sr_client.py:195` | `u64`, mode-dependent upper bound from `auth::nonce_upper` |
 | `session-id` | int, 0 before login, -1 after logout `client.py:97,583` | int, 0 before login | `i32` |
 
 The API crate defaults to the python-sagemcom-api ranges. `ClientConfig::saltrouter_compat`
-switches the cnonce range, the `persistent` flag, the error model and the default retry policy.
+switches the cnonce range, the request-id wrap, the `logIn` priority and `persistent` flags, the
+error model and the default retry policy.
+
+This `i64` request id and the saltrouter wrap rule supersede the earlier `u32` sketch: the wire
+value stays integral and API mode never wraps.
 
 ## 5. Serialization, models and parity tiers
 
@@ -431,13 +435,20 @@ Secret handling:
 
 ```rust
 pub struct Session {
-    pub id: i32,            // 0 before login, -1 after logout
-    pub nonce: String,      // legacy server nonce
-    pub request_id: u32,
-    pub mode: ApiMode,      // the active mode
-    pub cookies: CookieMap, // REST only
+    id: i32,            // 0 before login, -1 after logout
+    nonce: String,      // legacy server nonce
+    request_id: i64,    // -1 before the first request; resets to -1
+    mode: ApiMode,      // the active mode
+    cookies: CookieMap, // REST only
 }
+
+// Accessors: id(), nonce(), request_id(), mode(), cookies().
+// Transitions: store_login(id, nonce), set_mode(mode), reset_after_logout(),
+// reset_after_invalid_session(), accept_cookie(name, value).
 ```
+
+The fields are private and the transitions are methods; the RE1 task sheet's "no public mutable
+field" rule (`01-RE1-request-pipeline.md` RT23) wins over the earlier `pub` sketch.
 
 - The client owns its session for its lifetime. The oracle's borrowed-session constructor
   (`client.py:75-102`) has no public equivalent, so ownership has no visible behaviour to port.
@@ -453,7 +464,8 @@ pub struct Session {
 - `XMO_INVALID_SESSION_ERR` resets id/nonce/request-id and raises `InvalidSession`. The auth
   retry layer then re-logs in.
 - Methods that are legacy-only raise `NotImplemented` in REST mode (`client.py:587-592`).
-  Rust returns `ApiError::NotSupportedInRest`.
+  `ApiError::NotSupportedInRest` is the intended Rust equivalent; it lands with the REST typed
+  methods (RE2).
 
 The daemon uses a private in-memory session and re-logins on `InvalidSession`. It never reads or
 writes the CLI cache.
@@ -482,6 +494,8 @@ pub enum RetryPolicy {
   the action; retrying could reboot twice (`client.py:246-251`).
 - `ConnectorOnly` retries only when the connection could not be opened. A timeout after send is
   treated as "unknown outcome" and returned to the caller.
+- The loop takes `&dyn Clock`; `TokioClock` sleeps on the tokio timer in production and a paused
+  clock in tests makes the attempt table instant. This clock is the only seam the retry test needs.
 - Auth/session layer: on `Authentication`, `LoginRetryError`, `LoginTimeout` or
   `InvalidSession`, re-login once and retry the call (`client.py:653-663`, max two attempts).
   This layer wraps the transport policy, so a call can be: login → retry → re-login → retry.
@@ -876,7 +890,7 @@ Mapping from `ApiError`:
 - `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` → 3.
 - `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
   `AccessRestriction` → 4.
-- `Connection`, `LoginTimeout`, `Transport` → 5.
+- `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
 - Clap usage errors → 2.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
@@ -956,44 +970,68 @@ The daemon never uses this cache.
 pub enum ApiError {
     #[error("authentication failed: {0}")]
     Authentication(String),
-    #[error("unauthorized: {0}")]
-    Unauthorized(String),
     #[error("access restricted: {0}")]
     AccessRestriction(String),
+    #[error("non-writable parameter: {0}")]
+    NonWritableParameter(String),
+    #[error("unknown path: {0}")]
+    UnknownPath(String),
     #[error("maximum session count reached")]
     MaximumSessionCount,
     #[error("login retry required: {0}")]
     LoginRetry(String),
     #[error("invalid session: {0}")]
     InvalidSession(String),
-    #[error("unknown path: {0}")]
-    UnknownPath(String),
-    #[error("non-writable parameter: {0}")]
-    NonWritableParameter(String),
-    #[error("bad request: {0}")]
-    BadRequest(String),
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
     #[error("unsupported host: {0}")]
     UnsupportedHost(String),
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    #[error("unknown: {0}")]
+    Unknown(String),
     #[error("connection failed: {0}")]
     Connection(String),
+    #[error("request timed out")]
+    Timeout,
     #[error("login timed out")]
     LoginTimeout,
-    #[error("not supported in REST mode: {0}")]
-    NotSupportedInRest(&'static str),
-    #[error("transport: {0}")]
-    Transport(#[from] TransportError),
-    #[error("protocol: {0}")]
+    #[error("tls error: {0}")]
+    Tls(String),
+    #[error("protocol error: {0}")]
     Protocol(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("connection failed: {0}")]
+    Connect(String),             // never reached the wire
+    #[error("request failed after send: {0}")]
+    Io(String),                  // sent; the exchange then failed
+    #[error("request timed out")]
+    Timeout,
+    #[error("tls error: {0}")]
+    Tls(String),
 }
 ```
 
-- `Authentication` is a kind of `Unauthorized`. Rust has no inheritance; provide
-  `fn is_unauthorized(&self) -> bool` that covers both. This preserves the oracle's
-  catch-equivalence (`exceptions.py:30`).
+- `LoginTimeout` is the login-specific timeout. Connect and OS failures stay `Connection`: the
+  oracle's `LoginConnectionException` branch is unreachable in the ported flow.
+- `TransportError` splits `Connect` (never sent), `Io` (sent, exchange failed), `Timeout` and `Tls`.
+  `from_transport` maps `Connect`/`Io` to `Connection` and `Timeout`/`Tls` one-to-one. The retry
+  loop treats `Connect` as retryable, `Io` only under `Full`, and `Timeout`/`Tls` never.
+- `Authentication` is a kind of `Unauthorized`. Rust has no inheritance; `is_unauthorized()` covers
+  `Authentication` and `Unauthorized`, preserving the oracle's catch-equivalence
+  (`exceptions.py:30`).
+- `is_relogin_trigger()` covers `Authentication`, `LoginRetry`, `LoginTimeout` and `InvalidSession`,
+  the oracle's re-login tuple (`client.py:653-663`). Connection, timeout, TLS, unknown-path and
+  plain `Unauthorized` errors propagate without a re-login.
 - Mapping is description-string based, split across two stages exactly as the oracle:
   request-level and action-level (`action_error_exception_handler.py:41-94`). Do not key on
   numeric codes for the python oracle; numeric codes belong to the saltrouter compatibility
   mode.
+- `NotSupportedInRest` is not a variant yet: rejecting legacy-only methods in REST mode lands with
+  the REST typed methods (RE2).
 - No `unwrap`/`expect` in production. A poisoned lock is mapped to `Protocol("lock poisoned")`,
   not a panic.
 

@@ -100,7 +100,7 @@ task it gates, never resolved by guessing):
 - `BLOCKING: gui_xpaths.json provenance is unresolved — clear the licensing assessment or make paths a named exclusion.` RT05 decides; gates RT77's bundle step.
 - `BLOCKING: pyhumps acronym mapping is unverified — pin SNMP/CLID/gui_firmware_version/guiapi_version with a uv run before locking serde.` RT03 decides; gates RT39/RT40 field names.
 - `BLOCKING: the live reboot acceptance test has not been executed — the operator must record the §5.5 transcript; no agent may run it.` Gates RT52/RT89/RT107 and M9 cutover.
-- `BLOCKING: operator availability and credentials for the live read baseline — the operator must supply a reachable modem, a rotated test password, and a non-secret getValue target.` Gates RE0.P2 (RT18) only; the walking skeleton is mocked and does not depend on it.
+- `BLOCKING: operator availability and credentials for the live read baseline — the operator must supply a reachable modem, a rotated test password, and a non-secret getValue target.` **Cleared 2026-12-06** — the operator ran the live read; the redacted transcript is committed at `docs/captures/live-read-20261206T160458.txt`. Gates RE0.P2 (RT18) only; the walking skeleton remains mocked and independent of it.
 
 **Change control.** A scope change updates this plan and the owning spec in the same PR. Required
 work is never parked as "later", `TODO` or `TBD`; an unsettled question is `OPEN:` with options and

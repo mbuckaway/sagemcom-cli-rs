@@ -8,8 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    Envelope, EnvelopeBody, HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError,
-    WireAction,
+    HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError, classify_error,
 };
 
 const JSON_REQ: &str = r#"{"a":"b c"}"#;
@@ -202,8 +201,57 @@ async fn test_transport_maps_refused_connection()
     let result = transport.execute(request).await;
 
     // Assert
-    assert!(matches!(result, Err(TransportError::Connection(_))));
+    assert!(matches!(result, Err(TransportError::Connect(_))));
     Ok(())
+}
+
+#[test]
+fn http_request_debug_redacts_form() {
+    // Arrange — the form field carries the serialized envelope, which holds
+    // the session id and the auth key.
+    let request = HttpRequest {
+        method: Method::POST,
+        url: "http://192.168.1.1/cgi/json-req".to_owned(),
+        form: vec![(
+            "req".to_owned(),
+            r#"{"request":{"session-id":12345,"auth-key":"deadbeef"}}"#.to_owned(),
+        )],
+    };
+
+    // Act
+    let rendered = format!("{request:?}");
+
+    // Assert
+    assert!(!rendered.contains("session-id"));
+    assert!(!rendered.contains("12345"));
+    assert!(!rendered.contains("auth-key"));
+    assert!(!rendered.contains("deadbeef"));
+    assert!(rendered.contains("POST"));
+    assert!(rendered.contains("http://192.168.1.1/cgi/json-req"));
+}
+
+#[test]
+fn classify_error_table() {
+    // Arrange: timeout wins over connect, because the timing cause is the
+    // one the caller can act on.
+
+    // Act and Assert
+    assert_eq!(
+        classify_error(true, true, "timed out while connecting"),
+        TransportError::Timeout
+    );
+    assert_eq!(
+        classify_error(true, false, "timed out"),
+        TransportError::Timeout
+    );
+    assert_eq!(
+        classify_error(false, true, "connection refused"),
+        TransportError::Connect("connection refused".to_owned())
+    );
+    assert_eq!(
+        classify_error(false, false, "connection reset by peer"),
+        TransportError::Io("connection reset by peer".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -415,29 +463,6 @@ fn test_reqwest_transport_with_malformed_ca_cert_returns_tls_error()
     Ok(())
 }
 
-#[test]
-fn test_envelope_debug_redacts_auth_key() {
-    // Arrange
-    let envelope = Envelope {
-        request: EnvelopeBody {
-            id: 3,
-            session_id: 7,
-            priority: false,
-            actions: vec![WireAction::log_out()],
-            cnonce: 42,
-            auth_key: AUTH_KEY.to_owned(),
-        },
-    };
-
-    // Act
-    let rendered = format!("{envelope:?}");
-
-    // Assert
-    assert!(!rendered.contains(AUTH_KEY));
-    assert!(rendered.contains(r#"auth_key: "***""#));
-    assert!(rendered.contains("cnonce: 42"));
-}
-
 #[tokio::test]
 async fn test_transport_with_insecure_sends_request()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -493,151 +518,4 @@ fn test_reqwest_transport_with_insecure_reports_verification_disabled() -> Resul
     // Assert
     assert!(accepts_invalid);
     Ok(())
-}
-
-const LOGIN_ACTION_JSON: &str = r#"{"id":0,"method":"logIn","parameters":{"user":"admin","persistent":true,"session-options":{"nss":[{"name":"gtw","uri":"http://sagemcom.com/gateway-data"}],"language":"ident","context-flags":{"get-content-name":true,"local-time":true},"capability-depth":2,"capability-flags":{"name":true,"default-value":false,"restriction":true,"description":false},"time-format":"ISO_8601","write-only-string":"_XMO_WRITE_ONLY_","undefined-write-only-string":"_XMO_UNDEFINED_WRITE_ONLY_"}}}"#;
-
-const AUTH_KEY: &str = "test-auth-key";
-
-#[test]
-fn test_wire_envelope_compact_matches_oracle()
--> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Arrange
-    let envelope = Envelope {
-        request: EnvelopeBody {
-            id: 0,
-            session_id: 0,
-            priority: true,
-            actions: vec![WireAction::log_in("admin")],
-            cnonce: 123_456,
-            auth_key: AUTH_KEY.to_owned(),
-        },
-    };
-    let expected = [
-        r#"{"request":{"id":0,"session-id":0,"priority":true,"actions":["#,
-        LOGIN_ACTION_JSON,
-        r#"],"cnonce":123456,"auth-key":"test-auth-key"}}"#,
-    ]
-    .concat();
-
-    // Act
-    let form = envelope.to_form()?;
-
-    // Assert
-    assert_eq!(form, vec![("req".to_owned(), expected)]);
-    Ok(())
-}
-
-#[test]
-fn test_wire_login_action_matches_oracle() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Arrange
-    let action = WireAction::log_in("admin");
-
-    // Act
-    let serialized = serde_json::to_string(&action)?;
-
-    // Assert
-    assert_eq!(serialized, LOGIN_ACTION_JSON);
-    let value: serde_json::Value = serde_json::from_str(&serialized)?;
-    assert_eq!(value["parameters"]["user"], serde_json::json!("admin"));
-    assert_eq!(value["parameters"]["persistent"], serde_json::json!(true));
-    let session_options = value["parameters"]["session-options"]
-        .as_object()
-        .ok_or("session-options is an object")?;
-    let keys = session_options
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        keys,
-        [
-            "nss",
-            "language",
-            "context-flags",
-            "capability-depth",
-            "capability-flags",
-            "time-format",
-            "write-only-string",
-            "undefined-write-only-string",
-        ]
-    );
-    assert_eq!(
-        value["parameters"]["session-options"]["capability-flags"],
-        serde_json::json!({
-            "name": true,
-            "default-value": false,
-            "restriction": true,
-            "description": false,
-        })
-    );
-    assert_eq!(
-        value["parameters"]["session-options"]["context-flags"],
-        serde_json::json!({"get-content-name": true, "local-time": true})
-    );
-    Ok(())
-}
-
-#[test]
-fn test_wire_logout_action_is_minimal() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Arrange
-    let action = WireAction::log_out();
-
-    // Act
-    let serialized = serde_json::to_string(&action)?;
-
-    // Assert
-    assert_eq!(serialized, r#"{"id":0,"method":"logOut"}"#);
-    Ok(())
-}
-
-#[test]
-fn test_wire_get_value_action_has_options() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
-{
-    // Arrange
-    let action = WireAction::get_value("Device/DeviceInfo/SerialNumber");
-
-    // Act
-    let serialized = serde_json::to_string(&action)?;
-
-    // Assert
-    assert_eq!(
-        serialized,
-        r#"{"id":0,"method":"getValue","xpath":"Device/DeviceInfo/SerialNumber","options":{}}"#
-    );
-    let value: serde_json::Value = serde_json::from_str(&serialized)?;
-    assert_eq!(value.get("parameters"), None);
-    Ok(())
-}
-
-#[test]
-fn test_wire_action_ids_are_baked_at_construction()
--> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Arrange
-    let login = WireAction::log_in("admin");
-    let logout = WireAction::log_out();
-    let value = WireAction::get_value("/x");
-    let before = (login.id, logout.id, value.id);
-
-    // Act
-    serde_json::to_string(&login)?;
-    serde_json::to_string(&logout)?;
-    serde_json::to_string(&value)?;
-
-    // Assert
-    assert_eq!(before, (0, 0, 0));
-    assert_eq!((login.id, logout.id, value.id), (0, 0, 0));
-    Ok(())
-}
-
-#[test]
-fn test_xpath_percent_encoding_uses_oracle_safe_set() {
-    // Arrange
-    let path = r#"/a-b_c.d~e[f]'g@h"i j€k?l&m"#;
-    let expected = r#"/a-b_c.d~e[f]'g@h"i%20j%E2%82%ACk%3Fl%26m"#;
-
-    // Act
-    let action = WireAction::get_value(path);
-
-    // Assert
-    assert_eq!(action.xpath, Some(expected.to_owned()));
 }

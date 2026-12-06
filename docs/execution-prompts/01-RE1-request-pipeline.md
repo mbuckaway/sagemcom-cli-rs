@@ -58,8 +58,10 @@ Deliver, in order:
    table test per description; `is_unauthorized()` true for `Authentication`; poisoned lock →
    `Protocol`, not a panic.
 2. **RT21** — action-level map and `ignore_unknown_paths` suppression. Traces `RFR-23`, `RFR-26`.
-   Acceptance: the mixed fixture suppresses one `UnknownPath` and raises one
-   `NonWritableParameter`; non-path errors are never suppressed.
+   Acceptance: the mixed fixture (`xpaths_mixed_errors.json`: one `XMO_NO_ERR` action, one
+   `XMO_UNKNOWN_PATH_ERR` action, no `XMO_NON_WRITABLE_PARAMETER_ERR`) proves the path-error
+   suppression; `NonWritableParameter` is proven with a synthetic reply; the map is gated on
+   `XMO_REQUEST_ACTION_ERR` and skips `XMO_NO_ERR`; non-path errors are never suppressed.
 3. **RT22** — status mapping and lossy decode. Trace `RFR-25`. Acceptance: status table for legacy
    400/404/other and REST 401/403/404/400; invalid UTF-8 keeps the replacement character.
 4. **RT23** — session state machine. Traces `RFR-17`, `RFR-24`. Acceptance: login/logout/reset/REST
@@ -158,7 +160,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -167,7 +169,7 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 cargo nextest run -P integration --locked --no-fail-fast
 ```
 

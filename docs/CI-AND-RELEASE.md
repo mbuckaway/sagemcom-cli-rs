@@ -244,7 +244,7 @@ Rules:
 
 ```sh
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 ```
 
@@ -304,7 +304,9 @@ release gates; `DESIGN.md` §15.3 now states the same schedule (the former confl
 "Release gate" means the pre-tag checklist in `docs/runbooks/release.md` requires the functional and
 integration suites green on the candidate SHA. It does not mean a GitHub Actions job. The owner
 decision is recorded in §13: keep the unit-only merge gate and `DESIGN.md` §15.3 now agrees; a later
-integration job would be a new job plus this table — not a silent edit.
+integration job would be a new job plus this table — not a silent edit. The `integration` and
+`functional` nextest profiles are run locally and recorded in the PR body; the CI merge gate remains
+the `unit` profile plus `coverage`.
 
 ---
 
@@ -900,7 +902,7 @@ jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent 
   target/llvm-cov.json
 
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 

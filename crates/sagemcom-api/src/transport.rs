@@ -2,14 +2,13 @@
 
 //! Provide the HTTP transport seam and its reqwest implementation.
 
+use std::fmt;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-use serde::Serialize;
 
 /// Name the boxed future that the [`Transport`] trait returns.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -28,7 +27,10 @@ pub trait Transport: Send + Sync {
 }
 
 /// Describe one HTTP request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the method and URL and redacts the form values, because the
+/// serialized envelope carries the session id and the auth key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     /// Set the request method.
     pub method: reqwest::Method,
@@ -36,6 +38,17 @@ pub struct HttpRequest {
     pub url: String,
     /// Set the form fields sent as `application/x-www-form-urlencoded`.
     pub form: Vec<(String, String)>,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("form", &"***")
+            .finish()
+    }
 }
 
 /// Describe one HTTP response.
@@ -47,138 +60,15 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-/// Hold the legacy request envelope.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Envelope {
-    /// Set the request body.
-    pub request: EnvelopeBody,
-}
-
-/// Hold the legacy request body in wire order.
-#[derive(Clone, PartialEq, Serialize)]
-pub struct EnvelopeBody {
-    /// Set the request id.
-    pub id: i64,
-    /// Set the session id; the wire key is `session-id`.
-    #[serde(rename = "session-id")]
-    pub session_id: i32,
-    /// Set the priority flag; `logIn` sends `true`.
-    pub priority: bool,
-    /// Set the ordered action list.
-    pub actions: Vec<WireAction>,
-    /// Set the client nonce.
-    pub cnonce: u32,
-    /// Set the auth key; the wire key is `auth-key`.
-    #[serde(rename = "auth-key")]
-    pub auth_key: String,
-}
-
-impl std::fmt::Debug for EnvelopeBody {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("EnvelopeBody")
-            .field("id", &self.id)
-            .field("session_id", &self.session_id)
-            .field("priority", &self.priority)
-            .field("actions", &self.actions)
-            .field("cnonce", &self.cnonce)
-            .field("auth_key", &"***")
-            .finish()
-    }
-}
-
-/// Hold one legacy action in wire order.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct WireAction {
-    /// Set the action id; RE0 bakes `0` at construction.
-    pub id: u64,
-    /// Set the action method, such as `logIn`.
-    pub method: String,
-    /// Set the percent-encoded xpath of a read.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub xpath: Option<String>,
-    /// Set the parameters of an action that takes them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
-    /// Set the options of a read; an empty object is sent as `{}`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<serde_json::Value>,
-}
-
-impl Envelope {
-    /// Serialize the envelope as the single `req` form field.
-    ///
-    /// # Errors
-    ///
-    /// Return [`serde_json::Error`] when the envelope cannot be serialized.
-    pub fn to_form(&self) -> Result<Vec<(String, String)>, serde_json::Error> {
-        let json = serde_json::to_string(self)?;
-        Ok(vec![("req".to_owned(), json)])
-    }
-}
-
-impl WireAction {
-    /// Build the oracle `logIn` action (`client.py:315-345`).
-    #[must_use]
-    pub fn log_in(user: &str) -> Self {
-        Self {
-            id: 0,
-            method: "logIn".to_owned(),
-            xpath: None,
-            parameters: Some(serde_json::json!({
-                "user": user,
-                "persistent": true,
-                "session-options": {
-                    "nss": [{"name": "gtw", "uri": "http://sagemcom.com/gateway-data"}],
-                    "language": "ident",
-                    "context-flags": {"get-content-name": true, "local-time": true},
-                    "capability-depth": 2,
-                    "capability-flags": {
-                        "name": true,
-                        "default-value": false,
-                        "restriction": true,
-                        "description": false
-                    },
-                    "time-format": "ISO_8601",
-                    "write-only-string": "_XMO_WRITE_ONLY_",
-                    "undefined-write-only-string": "_XMO_UNDEFINED_WRITE_ONLY_"
-                }
-            })),
-            options: None,
-        }
-    }
-
-    /// Build the oracle `logOut` action (`client.py:580-582`).
-    #[must_use]
-    pub fn log_out() -> Self {
-        Self {
-            id: 0,
-            method: "logOut".to_owned(),
-            xpath: None,
-            parameters: None,
-            options: None,
-        }
-    }
-
-    /// Build the oracle `getValue` action (`client.py:676-684`).
-    #[must_use]
-    pub fn get_value(xpath: &str) -> Self {
-        Self {
-            id: 0,
-            method: "getValue".to_owned(),
-            xpath: Some(percent_encode_xpath(xpath)),
-            parameters: None,
-            options: Some(serde_json::Value::Object(serde_json::Map::new())),
-        }
-    }
-}
-
 /// Report a transport failure.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TransportError {
-    /// Report that the connection failed.
+    /// Report that the request never reached the wire.
     #[error("connection failed: {0}")]
-    Connection(String),
+    Connect(String),
+    /// Report that the request was sent but the exchange failed.
+    #[error("request failed after send: {0}")]
+    Io(String),
     /// Report that the request exceeded the total timeout.
     #[error("request timed out")]
     Timeout,
@@ -361,10 +251,23 @@ impl TransportSettings {
 
 /// Map a `reqwest` error to a transport error.
 fn map_reqwest_error(error: &reqwest::Error) -> TransportError {
-    if error.is_timeout() {
-        return TransportError::Timeout;
+    classify_error(error.is_timeout(), error.is_connect(), &error.to_string())
+}
+
+/// Classify one request failure without constructing a `reqwest::Error`.
+///
+/// The timeout wins over the connect flag. A connect failure covers a refused
+/// port and a TLS handshake failure (`reqwest::Error::is_connect`). Every other
+/// failure happened after the request reached the wire, so it is
+/// [`TransportError::Io`].
+pub(crate) fn classify_error(is_timeout: bool, is_connect: bool, message: &str) -> TransportError {
+    if is_timeout {
+        TransportError::Timeout
+    } else if is_connect {
+        TransportError::Connect(message.to_owned())
+    } else {
+        TransportError::Io(message.to_owned())
     }
-    TransportError::Connection(error.to_string())
 }
 
 /// Encode the form fields as `application/x-www-form-urlencoded`.
@@ -400,32 +303,6 @@ fn hex_digit(nibble: u8) -> char {
         0..=9 => char::from(b'0' + nibble),
         _ => char::from(b'A' + (nibble - 10)),
     }
-}
-
-/// Percent-encode an xpath with the oracle safe set (`client.py:678`).
-fn percent_encode_xpath(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if is_xpath_safe(byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(hex_digit(byte >> 4));
-            encoded.push(hex_digit(byte & 0x0f));
-        }
-    }
-    encoded
-}
-
-/// Return whether the byte stays unencoded in an xpath.
-///
-/// The set is `urllib.parse.quote` with the oracle safe characters `/=[]'@"`.
-fn is_xpath_safe(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'-' | b'_' | b'.' | b'~' | b'/' | b'=' | b'[' | b']' | b'\'' | b'@' | b'"'
-        )
 }
 
 /// Set the 15 s total request timeout from the oracle (`const.py:5`).

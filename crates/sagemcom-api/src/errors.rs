@@ -71,6 +71,9 @@ pub enum ApiError {
     /// Report that the request exceeded the total timeout.
     #[error("request timed out")]
     Timeout,
+    /// Report that the login request timed out (`client.py:350-357`).
+    #[error("login timed out")]
+    LoginTimeout,
     /// Report a failed TLS setup.
     #[error("tls error: {0}")]
     Tls(String),
@@ -79,18 +82,89 @@ pub enum ApiError {
     Protocol(String),
 }
 
+impl ApiError {
+    /// Return whether the error rejects the caller's credentials or session.
+    ///
+    /// The oracle makes `AuthenticationException` a subclass of
+    /// `UnauthorizedException` (`exceptions.py:30`); Rust has no inheritance,
+    /// so this predicate covers both variants.
+    #[must_use]
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Authentication(_) | Self::Unauthorized(_))
+    }
+
+    /// Return whether a failed call must re-login and retry once.
+    ///
+    /// The oracle's auth layer retries `AuthenticationException`,
+    /// `LoginRetryErrorException`, `LoginTimeoutException` and
+    /// `InvalidSessionException` (`client.py:653-663`). A connection failure,
+    /// a timeout, a TLS failure, an unknown path and a plain `Unauthorized`
+    /// are not in that tuple, so they propagate without a re-login.
+    #[must_use]
+    pub fn is_relogin_trigger(&self) -> bool {
+        matches!(
+            self,
+            Self::Authentication(_)
+                | Self::LoginRetry(_)
+                | Self::LoginTimeout
+                | Self::InvalidSession(_)
+        )
+    }
+}
+
+/// Map a poisoned lock to a protocol error, because a panic held the lock.
+impl<T> From<std::sync::PoisonError<T>> for ApiError {
+    fn from(_: std::sync::PoisonError<T>) -> Self {
+        Self::Protocol("lock poisoned".to_owned())
+    }
+}
+
+/// Select the status table that belongs to one API generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusMode {
+    /// Use the legacy CGI status map (`client.py:256-264`).
+    Legacy,
+    /// Use the REST status map (`client.py:385-402`).
+    Rest,
+}
+
+/// Map a non-success HTTP status through the shared status table.
+///
+/// REST treats 401 and 403 as `Unauthorized`, while the legacy CGI endpoint
+/// reports them as `Unknown` (`client.py:256-264,385-402`).
+#[must_use]
+fn from_status(status: u16, mode: StatusMode) -> ApiError {
+    match (mode, status) {
+        (StatusMode::Rest, 401 | 403) => ApiError::Unauthorized(format!("http status {status}")),
+        (_, 400) => ApiError::BadRequest(format!("http status {status}")),
+        (_, 404) => ApiError::UnsupportedHost(format!("http status {status}")),
+        _ => ApiError::Unknown(format!("http status {status}")),
+    }
+}
+
 /// Map a legacy HTTP status to its oracle error (`client.py:256-264`).
 ///
 /// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
-/// other than 400 and 404 to `UnknownException`. REST 401 belongs to a later
-/// task.
+/// other than 400 and 404 to `UnknownException`.
 #[must_use]
 pub fn from_legacy_status(status: u16) -> ApiError {
-    match status {
-        400 => ApiError::BadRequest(format!("http status {status}")),
-        404 => ApiError::UnsupportedHost(format!("http status {status}")),
-        _ => ApiError::Unknown(format!("http status {status}")),
-    }
+    from_status(status, StatusMode::Legacy)
+}
+
+/// Map a REST HTTP status to its oracle error (`client.py:385-402`).
+///
+/// REST 200 and 204 are successes and never reach this function. A REST 401
+/// or 403 is `Unauthorized`, unlike the legacy map.
+#[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the REST request path that calls this map arrives with RE2"
+    )
+)]
+pub(crate) fn from_rest_status(status: u16) -> ApiError {
+    from_status(status, StatusMode::Rest)
 }
 
 /// Map an error description to its typed variant.
@@ -115,7 +189,9 @@ pub fn from_error_description(description: &str) -> ApiError {
 #[must_use]
 pub fn from_transport(error: &TransportError) -> ApiError {
     match error {
-        TransportError::Connection(message) => ApiError::Connection(message.clone()),
+        TransportError::Connect(message) | TransportError::Io(message) => {
+            ApiError::Connection(message.clone())
+        }
         TransportError::Timeout => ApiError::Timeout,
         TransportError::Tls(message) => ApiError::Tls(message.clone()),
     }

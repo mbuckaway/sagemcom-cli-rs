@@ -185,3 +185,11 @@ lines and branches.
 
 The live read against the operator's modem is RT18 and remains operator-only. No agent runs the live
 mode. The redacted transcript lands under `docs/captures/` from the operator.
+
+## 9 Post-merge note (2026-12-06)
+
+The counts above were measured at `de57ec6`, before the RE0 squash. On merged `main`
+(`1c96b12` + the RE1 docs-only branch) the same commands observe **185 unit tests** and
+**25 functional tests**, and the unit coverage gate reports **94.77% lines / 97.62% branches**
+(42 branches). The `functional` profile selects the same `kind(test)` set as `integration`
+(`.config/nextest.toml`); both are local profiles, not part of the CI merge gate.
