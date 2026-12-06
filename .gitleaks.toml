@@ -1,0 +1,4 @@
+title = "sagemcom-cli-rs"
+
+[extend]
+useDefault = true
