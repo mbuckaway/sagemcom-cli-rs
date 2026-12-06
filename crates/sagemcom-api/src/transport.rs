@@ -2,6 +2,7 @@
 
 //! Provide the HTTP transport seam and its reqwest implementation.
 
+use std::fmt;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -26,7 +27,10 @@ pub trait Transport: Send + Sync {
 }
 
 /// Describe one HTTP request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the method and URL and redacts the form values, because the
+/// serialized envelope carries the session id and the auth key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     /// Set the request method.
     pub method: reqwest::Method,
@@ -34,6 +38,17 @@ pub struct HttpRequest {
     pub url: String,
     /// Set the form fields sent as `application/x-www-form-urlencoded`.
     pub form: Vec<(String, String)>,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("form", &"***")
+            .finish()
+    }
 }
 
 /// Describe one HTTP response.

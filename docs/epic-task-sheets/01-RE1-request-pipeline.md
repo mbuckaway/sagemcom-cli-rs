@@ -316,7 +316,7 @@ compatibility policy in `auth.rs` (RT24), `retry.rs` (RT25–RT26), the contract
 - [ ] The reboot-shaped test asserts exactly one send.
 - [ ] `PARITY.md` §3.2 retry rows are promotable (test in the gate, green, same PR).
 
-Status line: `2026-12-06 — RT20–RT27 complete; RE1 PR pending (unit 227 / integration 29; 95.55% lines / 97.06% branches).`
+Status line: `2026-12-06 — RT20–RT27 complete; RE1 PR pending (unit 235 / integration 29; 95.96% lines / 97.06% branches).`
 
 ## 12 Open questions & risks
 

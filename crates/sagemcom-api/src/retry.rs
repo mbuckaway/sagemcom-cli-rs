@@ -15,7 +15,14 @@ use crate::transport::{BoxFuture, TransportError};
 /// never reached the wire. `None` matches the saltrouter client
 /// (`sr_client.py:191-211`): one attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RetryPolicy {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the REST and saltrouter caller of `ConnectorOnly` and `None` arrives with RE2"
+    )
+)]
+pub(crate) enum RetryPolicy {
     /// Retry a connector failure, an I/O failure, and a server disconnect.
     Full,
     /// Retry only a failure to open the connection.
@@ -49,14 +56,14 @@ impl RetryPolicy {
 ///
 /// The trait injects the clock, so a unit test runs the whole backoff without
 /// waiting. [`TokioClock`] is the production implementation.
-pub trait Clock: Send + Sync {
+pub(crate) trait Clock: Send + Sync {
     /// Wait for `delay`.
     fn sleep(&self, delay: Duration) -> BoxFuture<'_, ()>;
 }
 
 /// Sleep on the tokio timer.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct TokioClock;
+pub(crate) struct TokioClock;
 
 impl Clock for TokioClock {
     fn sleep(&self, delay: Duration) -> BoxFuture<'_, ()> {

@@ -77,3 +77,14 @@ fn request_id_wrap_saltrouter() {
     assert_eq!(wrapped, 1);
     assert_eq!(api_next, limit + 1);
 }
+
+#[test]
+fn request_id_api_saturates() {
+    // Arrange — the API mode has no wrap bound, so it saturates instead.
+
+    // Act
+    let next = next_request_id(i64::MAX, false);
+
+    // Assert
+    assert_eq!(next, i64::MAX);
+}

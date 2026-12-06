@@ -206,6 +206,31 @@ async fn test_transport_maps_refused_connection()
 }
 
 #[test]
+fn http_request_debug_redacts_form() {
+    // Arrange — the form field carries the serialized envelope, which holds
+    // the session id and the auth key.
+    let request = HttpRequest {
+        method: Method::POST,
+        url: "http://192.168.1.1/cgi/json-req".to_owned(),
+        form: vec![(
+            "req".to_owned(),
+            r#"{"request":{"session-id":12345,"auth-key":"deadbeef"}}"#.to_owned(),
+        )],
+    };
+
+    // Act
+    let rendered = format!("{request:?}");
+
+    // Assert
+    assert!(!rendered.contains("session-id"));
+    assert!(!rendered.contains("12345"));
+    assert!(!rendered.contains("auth-key"));
+    assert!(!rendered.contains("deadbeef"));
+    assert!(rendered.contains("POST"));
+    assert!(rendered.contains("http://192.168.1.1/cgi/json-req"));
+}
+
+#[test]
 fn classify_error_table() {
     // Arrange: timeout wins over connect, because the timing cause is the
     // one the caller can act on.

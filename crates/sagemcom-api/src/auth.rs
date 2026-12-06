@@ -7,6 +7,12 @@ use sha2::{Digest, Sha512};
 /// Set the legacy JSON request endpoint (`const.py:3`).
 pub const API_ENDPOINT: &str = "/cgi/json-req";
 
+/// Set the API client nonce upper bound, which is exclusive (`client.py:151-153`).
+const API_NONCE_UPPER: u64 = 500_000;
+
+/// Set the saltrouter client nonce upper bound, which is exclusive (`sr_client.py:195`).
+const SALTROUTER_NONCE_UPPER: u64 = 4_294_967_296;
+
 /// Return the exclusive upper bound of the client nonce.
 ///
 /// The API draws `randrange(0, 500000)` (`client.py:151-153`); the saltrouter
@@ -14,9 +20,9 @@ pub const API_ENDPOINT: &str = "/cgi/json-req";
 #[must_use]
 pub fn nonce_upper(saltrouter: bool) -> u64 {
     if saltrouter {
-        u64::from(u32::MAX) + 1
+        SALTROUTER_NONCE_UPPER
     } else {
-        500_000
+        API_NONCE_UPPER
     }
 }
 

@@ -156,7 +156,14 @@ pub fn from_legacy_status(status: u16) -> ApiError {
 /// REST 200 and 204 are successes and never reach this function. A REST 401
 /// or 403 is `Unauthorized`, unlike the legacy map.
 #[must_use]
-pub fn from_rest_status(status: u16) -> ApiError {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the REST request path that calls this map arrives with RE2"
+    )
+)]
+pub(crate) fn from_rest_status(status: u16) -> ApiError {
     from_status(status, StatusMode::Rest)
 }
 

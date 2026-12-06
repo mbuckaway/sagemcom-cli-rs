@@ -217,7 +217,10 @@ fn error_description(reply: &Value) -> Result<&str, ApiError> {
 /// Raise for a request-level error, otherwise for the first failed action.
 ///
 /// A request-level error wins before any action is inspected and is never
-/// suppressed (`action_error_exception_handler.py:51-55,64-65`).
+/// suppressed (`action_error_exception_handler.py:51-55,64-65`). A request
+/// description that is neither a request-level error nor
+/// `XMO_REQUEST_ACTION_ERR` returns `Ok`, matching the oracle
+/// (`action_error_exception_handler.py:52-53`).
 fn throw_if_error(
     reply: &Value,
     request_description: &str,

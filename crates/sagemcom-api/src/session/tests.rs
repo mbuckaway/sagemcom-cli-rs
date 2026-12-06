@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ApiMode, Session};
+use super::{ApiMode, CookieMap, Session};
 
 const NONCE: &str = "abcdef1234567890";
 
@@ -174,4 +174,36 @@ fn request_id_first_zero() {
     // Assert
     assert_eq!(api_first, 0);
     assert_eq!(saltrouter_first, 0);
+}
+
+#[test]
+fn session_debug_redacts_credentials() {
+    // Arrange
+    let mut session = Session::default();
+    session.store_login(12_345, NONCE);
+
+    // Act
+    let rendered = format!("{session:?}");
+
+    // Assert
+    assert!(!rendered.contains("12345"));
+    assert!(!rendered.contains(NONCE));
+    assert!(rendered.contains("***"));
+    assert!(rendered.contains("request_id"));
+    assert!(rendered.contains("cookies"));
+}
+
+#[test]
+fn cookie_map_is_empty() {
+    // Arrange — an empty map and one holding a single cookie.
+    let empty = CookieMap::default();
+    let mut one = CookieMap::default();
+    one.insert("sess", "abc");
+
+    // Act and Assert
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+    assert!(!one.is_empty());
+    assert_eq!(one.len(), 1);
+    assert_eq!(one.get("sess"), Some("abc"));
 }

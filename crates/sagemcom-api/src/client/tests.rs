@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
-use crate::auth::nonce_upper;
+use crate::auth::{auth_key_sha512, credential_sha512, nonce_upper, sha512_hex};
 use crate::errors::ApiError;
 use crate::retry::{self, Clock, RetryPolicy};
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
@@ -17,6 +17,8 @@ use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, Transpor
 const USER: &str = "admin";
 const PASSWORD: &str = "s3cret";
 const NONCE: u64 = 123_456;
+/// Set the server nonce in the `login_success.json` fixture.
+const SERVER_NONCE: &str = "abcdef1234567890";
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -237,7 +239,7 @@ async fn api_login_sha512() {
     // Assert
     assert_eq!(result, Ok(()));
     assert_eq!(client.session.id(), 12_345);
-    assert_eq!(client.session.nonce(), "abcdef1234567890");
+    assert_eq!(client.session.nonce(), SERVER_NONCE);
     assert_eq!(client.session.request_id(), 0);
     let requests = sent_requests(&recorder);
     assert_eq!(requests.len(), 1);
@@ -258,11 +260,74 @@ async fn api_login_sha512() {
             .and_then(Value::as_str),
         Some(USER)
     );
+    // Recompute the auth key from the configured credentials, the pre-login
+    // server nonce, and the request id plus cnonce that reached the wire. The
+    // login envelope is signed before the reply's nonce is stored, so the
+    // credential hashes the empty string (`client.py:172-173,193-196`).
+    let request_id = body
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let cnonce = body
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(cnonce, NONCE);
+    let password_hash = sha512_hex(PASSWORD);
+    let credential = credential_sha512(USER, "", &password_hash);
+    let expected_auth_key = auth_key_sha512(&credential, request_id, cnonce);
     let auth_key = body
         .get("auth-key")
         .and_then(Value::as_str)
         .expect("auth key is a string");
+    assert_eq!(auth_key, expected_auth_key);
     assert_eq!(auth_key.len(), 128);
+}
+
+#[tokio::test]
+async fn api_login_sha512_auth_key_value() {
+    // Arrange — the login reply establishes the server nonce, so the read that
+    // follows signs its credential with it.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321]),
+    );
+
+    // Act
+    client.login().await.expect("login succeeds");
+    client
+        .get_value_by_xpath("Device/WiFi/Radios/Radio[@uid='1']/Status")
+        .await
+        .expect("read succeeds");
+
+    // Assert
+    assert_eq!(client.session.nonce(), SERVER_NONCE);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    let body = request_body(requests.get(1).expect("the read is the second request"));
+    let request_id = body
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let cnonce = body
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(request_id, 1);
+    assert_eq!(cnonce, 654_321);
+    let password_hash = sha512_hex(PASSWORD);
+    let credential = credential_sha512(USER, SERVER_NONCE, &password_hash);
+    let expected_auth_key = auth_key_sha512(&credential, request_id, cnonce);
+    assert_eq!(
+        body.get("auth-key").and_then(Value::as_str),
+        Some(expected_auth_key.as_str())
+    );
 }
 
 #[tokio::test]
@@ -1246,4 +1311,50 @@ async fn reboot_shaped_transport_error_is_sent_once() {
     assert!(outcome.is_err());
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(clock.delays(), Vec::<Duration>::new());
+}
+
+#[tokio::test]
+async fn relogin_failure_propagates() {
+    // Arrange — the read returns an invalid session, then the re-login fails
+    // with an authentication error; no second read may follow.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_auth_error.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests
+            .get(1)
+            .and_then(|request| request_body(request).pointer("/actions/0/method"))
+            .and_then(Value::as_str),
+        Some("logIn")
+    );
+}
+
+#[test]
+fn rand_nonce_zero_upper_is_zero() {
+    // Arrange — an empty range is widened to `0..1` by the `.max(1)` branch.
+    let mut source = RandNonceSource;
+
+    // Act and Assert
+    assert_eq!(source.next(0), 0);
+    assert_eq!(source.next(1), 0);
 }

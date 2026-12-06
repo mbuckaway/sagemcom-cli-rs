@@ -109,6 +109,25 @@ fn ignore_unknown_paths_only() {
 }
 
 #[test]
+fn invalid_path_suppressed_only_when_ignoring() {
+    // Arrange — one synthetic action-level `XMO_INVALID_PATH_ERR`
+    let reply = action_error_reply("XMO_INVALID_PATH_ERR");
+    let mut ignoring = Session::default();
+    let mut strict = Session::default();
+
+    // Act
+    let suppressed = check_reply(&reply, &mut ignoring, true);
+    let raised = check_reply(&reply, &mut strict, false);
+
+    // Assert
+    assert_eq!(suppressed, Ok(()));
+    assert_eq!(
+        raised,
+        Err(ApiError::UnknownPath("XMO_INVALID_PATH_ERR".to_owned()))
+    );
+}
+
+#[test]
 fn non_path_action_error_is_never_suppressed() {
     // Arrange
     let reply = action_error_reply("XMO_NON_WRITABLE_PARAMETER_ERR");

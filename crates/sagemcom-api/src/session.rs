@@ -75,8 +75,9 @@ impl CookieMap {
 /// Hold the session state shared by the legacy and REST paths.
 ///
 /// Every field is private; the accessors and the transition methods keep the
-/// state machine in one place.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// state machine in one place. `Debug` prints the id and nonce as `"***"`,
+/// because both are session credentials.
+#[derive(Clone, Eq, PartialEq)]
 pub struct Session {
     /// Set the session id; 0 before login and -1 after legacy logout.
     id: i32,
@@ -88,6 +89,19 @@ pub struct Session {
     mode: ApiMode,
     /// Set the REST cookies; a legacy session never stores one.
     cookies: CookieMap,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("id", &"***")
+            .field("nonce", &"***")
+            .field("request_id", &self.request_id)
+            .field("mode", &self.mode)
+            .field("cookies", &self.cookies)
+            .finish()
+    }
 }
 
 impl Default for Session {
