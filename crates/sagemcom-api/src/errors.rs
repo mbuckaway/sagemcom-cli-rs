@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+
+//! Provide the typed API error and its oracle mappings.
+
+use crate::transport::TransportError;
+
+/// Report a successful request description (`const.py:11`).
+pub(crate) const XMO_REQUEST_NO_ERR: &str = "XMO_REQUEST_NO_ERR";
+/// Report a successful request description that some firmware sends (`client.py:267`).
+pub(crate) const XMO_OK_DESCRIPTION: &str = "Ok";
+/// Report an invalid session (`client.py:279`).
+pub(crate) const XMO_INVALID_SESSION_ERR: &str = "XMO_INVALID_SESSION_ERR";
+/// Report that the request failed and an action carries the cause.
+pub(crate) const XMO_REQUEST_ACTION_ERR: &str = "XMO_REQUEST_ACTION_ERR";
+/// Report that an action succeeded.
+pub(crate) const XMO_NO_ERR: &str = "XMO_NO_ERR";
+/// Report a failed authentication.
+pub(crate) const XMO_AUTHENTICATION_ERR: &str = "XMO_AUTHENTICATION_ERR";
+/// Report an access restriction.
+pub(crate) const XMO_ACCESS_RESTRICTION_ERR: &str = "XMO_ACCESS_RESTRICTION_ERR";
+/// Report a non-writable parameter.
+pub(crate) const XMO_NON_WRITABLE_PARAMETER_ERR: &str = "XMO_NON_WRITABLE_PARAMETER_ERR";
+/// Report an invalid path.
+pub(crate) const XMO_INVALID_PATH_ERR: &str = "XMO_INVALID_PATH_ERR";
+/// Report an unknown path.
+pub(crate) const XMO_UNKNOWN_PATH_ERR: &str = "XMO_UNKNOWN_PATH_ERR";
+/// Report that the maximum session count is reached.
+pub(crate) const XMO_MAX_SESSION_COUNT_ERR: &str = "XMO_MAX_SESSION_COUNT_ERR";
+/// Report that the router locked logins after too many attempts.
+pub(crate) const XMO_LOGIN_RETRY_ERR: &str = "XMO_LOGIN_RETRY_ERR";
+
+/// Report one API failure with a typed variant.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ApiError {
+    /// Report a failed authentication.
+    #[error("authentication failed: {0}")]
+    Authentication(String),
+    /// Report an access restriction on the current user.
+    #[error("access restricted: {0}")]
+    AccessRestriction(String),
+    /// Report a parameter that cannot be written.
+    #[error("non-writable parameter: {0}")]
+    NonWritableParameter(String),
+    /// Report a path that does not exist.
+    #[error("unknown path: {0}")]
+    UnknownPath(String),
+    /// Report that the maximum session count is reached.
+    #[error("maximum session count reached")]
+    MaximumSessionCount,
+    /// Report that the router locked logins after too many attempts.
+    #[error("login retry required: {0}")]
+    LoginRetry(String),
+    /// Report that the router invalidated the session.
+    #[error("invalid session: {0}")]
+    InvalidSession(String),
+    /// Report a missing or rejected session.
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+    /// Report that the host does not expose the legacy API.
+    #[error("unsupported host: {0}")]
+    UnsupportedHost(String),
+    /// Report a request the host rejected.
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    /// Report an unrecognised reply or status.
+    #[error("unknown: {0}")]
+    Unknown(String),
+    /// Report a failed connection.
+    #[error("connection failed: {0}")]
+    Connection(String),
+    /// Report that the request exceeded the total timeout.
+    #[error("request timed out")]
+    Timeout,
+    /// Report a failed TLS setup.
+    #[error("tls error: {0}")]
+    Tls(String),
+    /// Report a reply the client could not decode or understand.
+    #[error("protocol error: {0}")]
+    Protocol(String),
+}
+
+/// Map a legacy HTTP status to its oracle error (`client.py:256-264`).
+///
+/// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
+/// other than 400 and 404 to `UnknownException`. REST 401 belongs to a later
+/// task.
+#[must_use]
+pub fn from_legacy_status(status: u16) -> ApiError {
+    match status {
+        400 => ApiError::BadRequest(format!("http status {status}")),
+        404 => ApiError::UnsupportedHost(format!("http status {status}")),
+        _ => ApiError::Unknown(format!("http status {status}")),
+    }
+}
+
+/// Map an error description to its typed variant.
+///
+/// The map mirrors `action_error_exception_handler.py:74-92` exactly.
+#[must_use]
+pub fn from_error_description(description: &str) -> ApiError {
+    match description {
+        XMO_AUTHENTICATION_ERR => ApiError::Authentication(description.to_owned()),
+        XMO_ACCESS_RESTRICTION_ERR => ApiError::AccessRestriction(description.to_owned()),
+        XMO_NON_WRITABLE_PARAMETER_ERR => ApiError::NonWritableParameter(description.to_owned()),
+        XMO_INVALID_PATH_ERR | XMO_UNKNOWN_PATH_ERR => {
+            ApiError::UnknownPath(description.to_owned())
+        }
+        XMO_MAX_SESSION_COUNT_ERR => ApiError::MaximumSessionCount,
+        XMO_LOGIN_RETRY_ERR => ApiError::LoginRetry(description.to_owned()),
+        _ => ApiError::Unknown(description.to_owned()),
+    }
+}
+
+/// Map a transport failure to its typed variant.
+#[must_use]
+pub fn from_transport(error: &TransportError) -> ApiError {
+    match error {
+        TransportError::Connection(message) => ApiError::Connection(message.clone()),
+        TransportError::Timeout => ApiError::Timeout,
+        TransportError::Tls(message) => ApiError::Tls(message.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
