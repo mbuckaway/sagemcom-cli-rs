@@ -2,13 +2,16 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
 use crate::auth::nonce_upper;
 use crate::errors::ApiError;
+use crate::retry::{self, Clock, RetryPolicy};
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
 const USER: &str = "admin";
@@ -1071,4 +1074,176 @@ async fn cnonce_range_saltrouter() {
     assert_eq!(nonces, vec![Some(0), Some(4_294_967_295)]);
     let upper_bounds = uppers.lock().expect("upper recorder lock").clone();
     assert_eq!(upper_bounds, vec![4_294_967_296, 4_294_967_296]);
+}
+
+/// Record each backoff delay without waiting.
+#[derive(Debug, Default)]
+struct RecordingClock {
+    delays: Mutex<Vec<Duration>>,
+}
+
+impl RecordingClock {
+    fn delays(&self) -> Vec<Duration> {
+        self.delays.lock().expect("recording clock lock").clone()
+    }
+}
+
+impl Clock for RecordingClock {
+    fn sleep(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        self.delays
+            .lock()
+            .expect("recording clock lock")
+            .push(delay);
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn relogin_is_not_a_retry_trigger() {
+    // Arrange — the four oracle exceptions re-login; every other error does not.
+    let triggers = [
+        ApiError::Authentication("XMO_AUTHENTICATION_ERR".to_owned()),
+        ApiError::LoginRetry("XMO_LOGIN_RETRY_ERR".to_owned()),
+        ApiError::LoginTimeout,
+        ApiError::InvalidSession("XMO_INVALID_SESSION_ERR".to_owned()),
+    ];
+    let non_triggers = [
+        ApiError::Connection("connection reset by peer".to_owned()),
+        ApiError::Timeout,
+        ApiError::Tls("bad trust anchor".to_owned()),
+        ApiError::UnknownPath("XMO_UNKNOWN_PATH_ERR".to_owned()),
+        ApiError::Unauthorized("no session".to_owned()),
+    ];
+
+    // Act and Assert
+    assert!(triggers.iter().all(ApiError::is_relogin_trigger));
+    assert!(non_triggers.iter().all(|error| !error.is_relogin_trigger()));
+}
+
+#[tokio::test]
+async fn session_relogin_unit() {
+    // Arrange — invalid session first, then a successful login, then the value.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client
+        .get_value_by_xpath("Device/WiFi/Radios/Radio[@uid='1']/Status")
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let login = request_body(requests.get(1).expect("the second request is the login"));
+    assert_eq!(login.get("id").and_then(Value::as_i64), Some(0));
+    assert_eq!(login.get("session-id").and_then(Value::as_i64), Some(0));
+    assert_eq!(
+        login.pointer("/actions/0/method").and_then(Value::as_str),
+        Some("logIn")
+    );
+    let retried = request_body(
+        requests
+            .get(2)
+            .expect("the third request is the retried read"),
+    );
+    assert_eq!(
+        retried.get("session-id").and_then(Value::as_i64),
+        Some(12_345)
+    );
+}
+
+#[tokio::test]
+async fn relogin_second_failure_propagates() {
+    // Arrange — invalid session, successful login, invalid session again.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("login_invalid_session.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::InvalidSession(
+            "XMO_INVALID_SESSION_ERR".to_owned()
+        ))
+    );
+    assert_eq!(recorder.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn relogin_not_triggered_on_success() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpath_value.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let request = request_body(requests.first().expect("one request"));
+    assert_eq!(
+        request.pointer("/actions/0/method").and_then(Value::as_str),
+        Some("getValue")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reboot_shaped_transport_error_is_sent_once() {
+    // Arrange — a failure after send (`Io`) is never a re-login trigger.
+    let transport = RecordingTransport::new(vec![Err(TransportError::Io("dropped".to_owned())); 5]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert — the read uses `Full`, so the transport resends; none of those
+    // attempts may become a `logIn`.
+    assert_eq!(result, Err(ApiError::Connection("dropped".to_owned())));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests.iter().all(|request| request_body(request)
+            .pointer("/actions/0/method")
+            .and_then(Value::as_str)
+            == Some("getValue")),
+        "an I/O failure must never send a logIn"
+    );
+
+    // A `ConnectorOnly` policy does not resend after an `Io` failure.
+    let clock = RecordingClock::default();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let outcome = retry::run(RetryPolicy::ConnectorOnly, &clock, || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err::<(), TransportError>(TransportError::Io("dropped".to_owned())) })
+    })
+    .await;
+    assert!(outcome.is_err());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(clock.delays(), Vec::<Duration>::new());
 }

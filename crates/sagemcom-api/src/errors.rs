@@ -92,6 +92,24 @@ impl ApiError {
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, Self::Authentication(_) | Self::Unauthorized(_))
     }
+
+    /// Return whether a failed call must re-login and retry once.
+    ///
+    /// The oracle's auth layer retries `AuthenticationException`,
+    /// `LoginRetryErrorException`, `LoginTimeoutException` and
+    /// `InvalidSessionException` (`client.py:653-663`). A connection failure,
+    /// a timeout, a TLS failure, an unknown path and a plain `Unauthorized`
+    /// are not in that tuple, so they propagate without a re-login.
+    #[must_use]
+    pub fn is_relogin_trigger(&self) -> bool {
+        matches!(
+            self,
+            Self::Authentication(_)
+                | Self::LoginRetry(_)
+                | Self::LoginTimeout
+                | Self::InvalidSession(_)
+        )
+    }
 }
 
 /// Map a poisoned lock to a protocol error, because a panic held the lock.

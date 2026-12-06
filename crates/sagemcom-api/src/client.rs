@@ -174,11 +174,30 @@ impl<T: Transport> Client<T> {
     /// strings. The typed decamelize mapping belongs to the model layer, so
     /// this method does not apply it.
     ///
+    /// The oracle's auth layer wraps the plural read (`client.py:653-663`), so
+    /// this method inherits it: when the read fails with a re-login trigger
+    /// (`Authentication`, `LoginRetry`, `LoginTimeout` or `InvalidSession`),
+    /// it logs in once and retries the read once. A second failure propagates
+    /// unchanged, and a successful read never logs in. The layer sits outside
+    /// the transport retry loop.
+    ///
     /// # Errors
     ///
     /// Return [`ApiError`] for an HTTP status, a reply error, a transport
-    /// failure, an undecodable reply, or a reply without the requested value.
+    /// failure, an undecodable reply, a reply without the requested value, or
+    /// a failed re-login.
     pub async fn get_value_by_xpath(&mut self, xpath: &str) -> Result<Value, ApiError> {
+        match self.read_value(xpath).await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.read_value(xpath).await
+            }
+            result => result,
+        }
+    }
+
+    /// Perform one xpath read without the auth re-login layer.
+    async fn read_value(&mut self, xpath: &str) -> Result<Value, ApiError> {
         let reply = self
             .send(
                 vec![WireAction::get_value(xpath)],
