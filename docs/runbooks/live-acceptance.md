@@ -55,7 +55,15 @@ The release workflow cannot run it either; it only checks that the operator reco
       secret is not on a command line.
 - [ ] `~/.config/sagemcom/cli.toml` (and `daemon.toml` for the daemon leg) names the right
       `modem.host`, `modem.user`, `modem.port`.
-- [ ] The modem answers a normal login and a normal read **before** you start.
+- [ ] The modem answers a normal login and a normal read **before** you start. On macOS 15+, grant
+      **Local Network** access to the app that runs the binary (System Settings → Privacy & Security →
+      Local Network). Without it, an Apple-signed `curl` can reach the router while the built binary
+      fails with `EHOSTUNREACH` (`connection failed`); the permission is per app, not per network.
+- [ ] The read paths match the firmware. A Sagemcom F@st 5689 (firmware 2.14.1) has no
+      `Device/DeviceInfo/SerialNumber` leaf and resolves the WAN alias as
+      `Device/IP/Interfaces/Interface[Alias="IP_DATA"]` — the predicate is `[Alias="…"]`, not
+      `[@Alias='…']`. Use `Device/DeviceInfo/ModelName` for the non-secret read and override
+      `--xpath`/`--wan-xpath` on `scripts/capture/live-read.sh` for other firmware.
 - [ ] A ~15 minute window in which a dropped link is acceptable; nobody is on a call or a backup.
 - [ ] You know the previous reboot count and uptime; you will compare, not guess.
 - [ ] You have the release ticket open for the transcript.

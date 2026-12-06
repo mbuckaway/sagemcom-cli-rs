@@ -10,19 +10,28 @@
 #   5. Commit the redacted transcript under docs/captures/.
 #
 # The script logs in (SHA512) and reads the firmware/software XPath, the
-# requested XPath and the WAN XPath. It never prints the password or an auth
-# key. It only reads values; it never issues a reboot or a write. `--dry-run`
-# prints the commands and sends nothing. Agents must not run the live mode;
-# the operator runs it (`PARITY.md` §5.4-§5.7).
+# requested XPath and the WAN XPath. It never prints the password, an auth key,
+# the login user or an IP address in the transcript. It only reads values; it
+# never issues a reboot or a write. `--dry-run` prints the commands and sends
+# nothing. Agents must not run the live mode; the operator runs it
+# (`PARITY.md` §5.4-§5.7).
+#
+# The defaults target a Sagemcom F@st 5689 on firmware 2.14.1. XMO resolves an
+# alias predicate as [Alias="..."] (no @), and the leaf set is firmware-specific
+# (that DeviceInfo has no plain SerialNumber), so override --xpath/--wan-xpath
+# for other firmware.
 #
 # Usage: live-read.sh [options]
 #
 # Options:
 #   --host URL           Set the modem URL (default http://192.168.1.1).
 #   --user NAME          Set the login user (default admin).
-#   --xpath PATH         Set the non-secret read path.
-#   --wan-xpath PATH      Set the WAN path.
-#   --firmware-xpath PATH Set the firmware/software path.
+#   --xpath PATH         Set the non-secret read path
+#                        (default Device/DeviceInfo/ModelName).
+#   --wan-xpath PATH      Set the WAN path
+#                        (default Device/IP/Interfaces/Interface[Alias="IP_DATA"]).
+#   --firmware-xpath PATH Set the firmware/software path
+#                        (default Device/DeviceInfo/SoftwareVersion).
 #   --out PATH           Set the transcript path.
 #   --binary PATH        Set the sagemcom binary.
 #   --dry-run            Print the commands; send nothing.
@@ -43,6 +52,10 @@ readonly REPO_ROOT
 readonly ORACLE_API_PIN='v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1'
 readonly ORACLE_CLI_PIN='2a1303c0e5c1b9fd779a87623be5ab954aae6255'
 readonly DEFAULT_FIRMWARE_XPATH='Device/DeviceInfo/SoftwareVersion'
+# XMO alias predicates are [Alias="..."] (no @); DeviceInfo has no plain
+# SerialNumber leaf on firmware 2.14.1, so read ModelName instead.
+readonly DEFAULT_XPATH='Device/DeviceInfo/ModelName'
+readonly DEFAULT_WAN_XPATH='Device/IP/Interfaces/Interface[Alias="IP_DATA"]'
 
 WORK_DIR=''
 
@@ -81,14 +94,21 @@ agents run --help, --dry-run and --selftest only.
 Options:
   --host URL            Set the modem URL (default http://192.168.1.1).
   --user NAME           Set the login user (default admin).
-  --xpath PATH          Set the non-secret read path.
-  --wan-xpath PATH      Set the WAN path.
-  --firmware-xpath PATH Set the firmware/software path.
+  --xpath PATH          Set the non-secret read path
+                        (default Device/DeviceInfo/ModelName).
+  --wan-xpath PATH      Set the WAN path
+                        (default Device/IP/Interfaces/Interface[Alias="IP_DATA"]).
+  --firmware-xpath PATH Set the firmware/software path
+                        (default Device/DeviceInfo/SoftwareVersion).
   --out PATH            Set the transcript path.
   --binary PATH         Set the sagemcom binary.
   --dry-run             Print the commands; send nothing.
   --selftest            Run the offline redaction and dry-run checks.
   --help                Show this help and exit 0.
+
+Defaults target a Sagemcom F@st 5689 on firmware 2.14.1. XMO resolves an alias
+predicate as [Alias="..."] (no @), and the leaf set is firmware-specific (that
+DeviceInfo has no plain SerialNumber), so use --xpath/--wan-xpath to override.
 
 Environment:
   SAGEMCOM_PASSWORD     Set the login password (or use SAGEMCOM_PW).
@@ -96,17 +116,20 @@ Environment:
 
 The transcript redacts every string value whose key ends with password,
 passphrase, secret, presharedkey, wepkey, pin or token, plus any 128-hex
-auth key. Empty strings and the _XMO_*_WRITE_ONLY_ sentinels stay as-is.
+auth key. It also masks the login user (the user: header and every --user
+argument) as <redacted-user>, every IPv4 address as <redacted-ipv4> and every
+IPv6 address as <redacted-ipv6>. Empty strings and the _XMO_*_WRITE_ONLY_
+sentinels stay as-is.
 EOF
 }
 
 #######################################
-# Redact secret values from one transcript text.
+# Redact secret values and IP addresses from one text.
 # Globals:
 #   SAGEMCOM_PASSWORD
 #   SAGEMCOM_PW
 # Arguments:
-#   Transcript text
+#   Text to redact
 # Outputs:
 #   Writes the redacted text to stdout
 # Returns:
@@ -192,6 +215,107 @@ redact_text() {
     out="${out//"${pw}"/***}"
   fi
 
+  if ! out="$(redact_addresses "${out}")"; then
+    return 1
+  fi
+
+  printf '%s' "${out}"
+}
+
+#######################################
+# Replace every IPv4 and IPv6 address with a typed placeholder.
+# Globals:
+#   None
+# Arguments:
+#   Text
+# Outputs:
+#   Writes the text with <redacted-ipv4>/<redacted-ipv6> to stdout
+# Returns:
+#   0 on success, 1 when sed fails or the mask does not converge
+#######################################
+redact_addresses() {
+  local text="$1"
+  local prev out passes ipv4_expr ipv6_expr
+
+  # Four octets of one to three digits each. A three-part value such as the
+  # firmware version 2.14.1 has no fourth octet, so it never matches.
+  ipv4_expr='s/(^|[^0-9.])(([0-9]{1,3}\.){3}[0-9]{1,3})([^0-9.]|$)'
+  ipv4_expr="${ipv4_expr}/\\1<redacted-ipv4>\\4/g"
+  # Four or more hex groups, or any "::" form. A clock time (21:01:25) has
+  # only three groups and no "::", so a timestamp never matches. The match
+  # stops at the first non-hex character, so it needs no trailing boundary;
+  # that also keeps the 40-hex oracle pin untouched.
+  ipv6_expr='(^|[^0-9A-Fa-f:])([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){3,}'
+  ipv6_expr="${ipv6_expr}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*::"
+  ipv6_expr="${ipv6_expr}[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*"
+  ipv6_expr="${ipv6_expr}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*::"
+  ipv6_expr="${ipv6_expr}|::[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)"
+  ipv6_expr="s/${ipv6_expr}/\\1<redacted-ipv6>/g"
+
+  # The leading boundary character is consumed, so two addresses separated by
+  # one character ("a,b") need a second pass. Repeat until the text is stable;
+  # the placeholders hold no octets or colons, so the loop always converges.
+  prev="${text}"
+  for ((passes = 0; passes < 16; passes++)); do
+    if ! out="$(printf '%s' "${prev}" \
+      | sed -E -e "${ipv4_expr}" -e "${ipv6_expr}")"; then
+      err 'address redaction failed'
+      return 1
+    fi
+    if [[ "${out}" == "${prev}" ]]; then
+      printf '%s' "${out}"
+      return 0
+    fi
+    prev="${out}"
+  done
+  err 'address redaction did not converge'
+  return 1
+}
+
+#######################################
+# Mask the login user in one transcript text.
+# Arguments:
+#   Text
+# Outputs:
+#   Writes the text with <redacted-user> to stdout
+# Returns:
+#   0 on success, 1 when sed fails
+#######################################
+redact_user() {
+  local text="$1"
+  # The password can equal the user name, so mask the user: header and every
+  # --user argument (quoted or not) as well.
+  if ! printf '%s' "${text}" | sed -E \
+    -e 's/--user[[:space:]]+"[^"]*"/--user <redacted-user>/g' \
+    -e "s/--user[[:space:]]+'[^']*'/--user <redacted-user>/g" \
+    -e 's/--user[[:space:]]+([^[:space:]\\]|\\.)+/--user <redacted-user>/g' \
+    -e 's/^user:[[:space:]]*.*$/user: <redacted-user>/'; then
+    err 'user redaction failed'
+    return 1
+  fi
+}
+
+#######################################
+# Render the final transcript: mask addresses and the login user.
+# Globals:
+#   None
+# Arguments:
+#   Transcript text
+# Outputs:
+#   Writes the redacted transcript to stdout
+# Returns:
+#   0 on success, 1 when a mask fails
+#######################################
+redact_transcript() {
+  local text="$1"
+  local out
+
+  if ! out="$(redact_addresses "${text}")"; then
+    return 1
+  fi
+  if ! out="$(redact_user "${out}")"; then
+    return 1
+  fi
   printf '%s' "${out}"
 }
 
@@ -397,6 +521,10 @@ ${stderr}
 "
   done
 
+  if ! transcript="$(redact_transcript "${transcript}")"; then
+    return 1
+  fi
+
   if ! mkdir -p "$(dirname "${out}")"; then
     err "cannot create the transcript directory for ${out}"
     return 1
@@ -477,7 +605,7 @@ selftest_status() {
 #   0 when every assertion passes, 1 otherwise
 #######################################
 run_selftest() {
-  local tmp_dir status output redacted secret hex128 sample
+  local tmp_dir status output redacted secret hex128 sample pin40
   local failures=0
   local fake
   if ! tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/live-read-test.XXXXXX")"; then
@@ -536,7 +664,23 @@ run_selftest() {
     failures=$((failures + 1))
   fi
   if ! selftest_contains "${output}" \
-    'get Device/DeviceInfo/SerialNumber' '--dry-run prints the xpath'; then
+    'get Device/DeviceInfo/ModelName' '--dry-run prints the xpath'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_contains "${output}" \
+    'Device/IP/Interfaces/Interface' '--dry-run prints the WAN xpath'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_contains "${output}" 'IP_DATA' \
+    '--dry-run prints the WAN alias'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_not_contains "${output}" '[@Alias=' \
+    '--dry-run drops the @Alias predicate'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_not_contains "${output}" 'Device/DeviceInfo/SerialNumber' \
+    '--dry-run drops the SerialNumber default'; then
     failures=$((failures + 1))
   fi
 
@@ -580,6 +724,7 @@ run_selftest() {
 
   secret='selftest-secret-value'
   hex128="$(printf 'a%.0s' {1..128})"
+  pin40="${ORACLE_API_PIN##* }"
   sample='{"password":"'"${secret}"'","PassPhrase":"x","pin":"4321"'
   sample="${sample}"',"auth-key":"'"${hex128}"'","empty":""'
   sample="${sample}"',"wo":"_XMO_WRITE_ONLY_"'
@@ -646,6 +791,96 @@ token=_XMO_UNDEFINED_WRITE_ONLY_"
     fi
   fi
 
+  # Addresses and the login user: a device whose password equals the user name
+  # must not leak either, and a WAN payload carries public addresses.
+  sample='{"IPv4Addresses":[{"IPAddress":"192.168.1.10"}'
+  sample="${sample}"',"IPGateway":"192.168.2.1"}'
+  sample="${sample}"',"IPv6Addresses":[{"IPAddress":"2001:db8::1"}'
+  sample="${sample}"',{"IPAddress":"fe80::1"}]}'
+  sample="${sample}
+user: admin
+host: http://192.168.1.1
+command: sagemcom --host http://192.168.1.1 --user admin get X
+run (UTC): 2026-12-06T21:01:25Z
+lifetime: 2026-12-12T15:34:19-0500
+version: 2.14.1
+pin: v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1"
+  redacted=''
+  if ! redacted="$(SAGEMCOM_PASSWORD='' SAGEMCOM_PW='' \
+    redact_transcript "${sample}")"; then
+    printf 'FAIL: transcript redaction function\n' >&2
+    failures=$((failures + 1))
+  else
+    if ! selftest_contains "${redacted}" 'host: http://<redacted-ipv4>' \
+      'transcript masks the host IPv4 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" '192.168.1.10' \
+      'transcript removes an IPv4 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '<redacted-ipv6>' \
+      'transcript masks an IPv6 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" '2001:db8::1' \
+      'transcript removes a global IPv6 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" 'fe80::1' \
+      'transcript removes a link-local IPv6 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" 'user: <redacted-user>' \
+      'transcript masks the user header'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" 'user: admin' \
+      'transcript removes the user header value'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '--user <redacted-user>' \
+      'transcript masks the --user argument'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" '--user admin' \
+      'transcript removes the --user value'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '2026-12-06T21:01:25Z' \
+      'transcript keeps the UTC timestamp'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '15:34:19' \
+      'transcript keeps a clock time'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" 'version: 2.14.1' \
+      'transcript keeps the version'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" "${pin40}" \
+      'transcript keeps the 40-hex oracle pin'; then
+      failures=$((failures + 1))
+    fi
+  fi
+
+  redacted=''
+  if ! redacted="$(SAGEMCOM_PASSWORD='' SAGEMCOM_PW='' redact_text \
+    '"IPAddress":"10.133.18.145","IPGateway":"10.133.0.1"')"; then
+    printf 'FAIL: value address redaction function\n' >&2
+    failures=$((failures + 1))
+  else
+    if ! selftest_contains "${redacted}" '<redacted-ipv4>' \
+      'value redaction masks an IPv4 address'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" '10.133.18.145' \
+      'value redaction removes an IPv4 address'; then
+      failures=$((failures + 1))
+    fi
+  fi
+
   rm -rf "${tmp_dir}"
   if (( failures != 0 )); then
     err "selftest: ${failures} assertion(s) failed"
@@ -665,8 +900,8 @@ token=_XMO_UNDEFINED_WRITE_ONLY_"
 main() {
   local host='http://192.168.1.1'
   local user='admin'
-  local xpath='Device/DeviceInfo/SerialNumber'
-  local wan_xpath="Device/IP/Interfaces/Interface[@Alias='IP_DATA']"
+  local xpath="${DEFAULT_XPATH}"
+  local wan_xpath="${DEFAULT_WAN_XPATH}"
   local firmware_xpath="${DEFAULT_FIRMWARE_XPATH}"
   local out=''
   local binary=''
