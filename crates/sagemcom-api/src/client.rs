@@ -7,10 +7,10 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
-use crate::auth::{self, API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
+use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_transport};
 use crate::retry::{self, RetryPolicy, TokioClock};
-use crate::session::Session;
+use crate::session::{ApiMode, Session};
 use crate::transport::{HttpRequest, Transport};
 
 /// Hold the connection settings of one client.
@@ -24,6 +24,8 @@ pub struct ClientConfig {
     /// Switch the saltrouter compat policies: the cnonce range, the request
     /// id wrap, the `logIn` priority and its persistent flag.
     pub saltrouter_compat: bool,
+    /// Select the digest used to sign each request.
+    pub authentication_method: EncryptionMethod,
 }
 
 impl fmt::Debug for ClientConfig {
@@ -34,6 +36,7 @@ impl fmt::Debug for ClientConfig {
             .field("user", &self.user)
             .field("password", &"<redacted>")
             .field("saltrouter_compat", &self.saltrouter_compat)
+            .field("authentication_method", &self.authentication_method)
             .finish()
     }
 }
@@ -76,6 +79,8 @@ pub struct Client<T: Transport> {
     session: Session,
     nonce: Box<dyn NonceSource>,
     clock: TokioClock,
+    /// Select the digest used to sign each request; the probe updates it.
+    authentication_method: EncryptionMethod,
 }
 
 impl<T: Transport> fmt::Debug for Client<T> {
@@ -91,16 +96,33 @@ impl<T: Transport> fmt::Debug for Client<T> {
 impl<T: Transport> Client<T> {
     /// Build one client around a transport and a nonce source.
     pub fn new(transport: T, config: ClientConfig, nonce: impl NonceSource + 'static) -> Self {
+        let authentication_method = config.authentication_method;
         Self {
             transport,
             config,
             session: Session::default(),
             nonce: Box::new(nonce),
             clock: TokioClock,
+            authentication_method,
         }
     }
 
     /// Log in with the legacy `logIn` action.
+    ///
+    /// This delegates to the private legacy login while the REST and AUTO
+    /// paths are still landing (`client.py:544-573`).
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::LoginTimeout`] when the login request times out.
+    /// Return [`ApiError`] for an HTTP status, a reply error, any other
+    /// transport failure, an undecodable reply, or a reply without a session
+    /// id or nonce.
+    pub async fn login(&mut self) -> Result<(), ApiError> {
+        self.legacy_login().await
+    }
+
+    /// Send one legacy `logIn` and store the session it returns.
     ///
     /// The request id, nonce and auth key are regenerated for this request.
     /// On success the session id and server nonce come from the first callback
@@ -112,7 +134,7 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError`] for an HTTP status, a reply error, any other
     /// transport failure, an undecodable reply, or a reply without a session
     /// id or nonce.
-    pub async fn login(&mut self) -> Result<(), ApiError> {
+    async fn legacy_login(&mut self) -> Result<(), ApiError> {
         let reply = self
             .send(
                 vec![WireAction::log_in(
@@ -142,6 +164,41 @@ impl<T: Transport> Client<T> {
             .map_err(|_| ApiError::Unauthorized("session id is out of range".to_owned()))?;
         self.session.store_login(id, nonce);
         Ok(())
+    }
+
+    /// Probe the firmware for the encryption method it accepts.
+    ///
+    /// The oracle walks `MD5`, `MD5_NONCE` and `SHA512` in order, never
+    /// `NONE`, and stops at the first successful `logIn` (`client.py:594-640`).
+    /// REST firmware always answers `NONE` without a request. A lockout reply
+    /// stops the probe because extending it is harmful; any other failure
+    /// propagates unchanged. The successful probe's session is then cleared so
+    /// the caller logs in again with the detected method.
+    ///
+    /// # Errors
+    ///
+    /// Return the first [`ApiError`] that is neither an authentication failure
+    /// nor a login timeout.
+    pub async fn detect_encryption_method(&mut self) -> Result<Option<EncryptionMethod>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Ok(Some(EncryptionMethod::None));
+        }
+        for method in [
+            EncryptionMethod::Md5,
+            EncryptionMethod::Md5Nonce,
+            EncryptionMethod::Sha512,
+        ] {
+            self.authentication_method = method;
+            match self.legacy_login().await {
+                Ok(()) => {
+                    self.session.reset_after_login_probe();
+                    return Ok(Some(method));
+                }
+                Err(ApiError::Authentication(_) | ApiError::LoginTimeout) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     /// Log out with the legacy `logOut` action.
@@ -247,9 +304,14 @@ impl<T: Transport> Client<T> {
         let cnonce = self
             .nonce
             .next(auth::nonce_upper(self.config.saltrouter_compat));
-        let password_hash = sha512_hex(&self.config.password);
-        let credential = credential_sha512(&self.config.user, self.session.nonce(), &password_hash);
-        let auth_key = auth_key_sha512(&credential, request_id, cnonce);
+        let auth_key = auth::auth_key(
+            self.authentication_method,
+            &self.config.user,
+            &self.config.password,
+            self.session.nonce(),
+            request_id,
+            cnonce,
+        );
         Envelope {
             request: EnvelopeBody::new(
                 request_id,

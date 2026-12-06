@@ -9,9 +9,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
-use crate::auth::{auth_key_sha512, credential_sha512, nonce_upper, sha512_hex};
+use crate::auth::{
+    EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
+};
 use crate::errors::ApiError;
 use crate::retry::{self, Clock, RetryPolicy};
+use crate::session::ApiMode;
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
 const USER: &str = "admin";
@@ -33,6 +36,7 @@ fn config() -> ClientConfig {
         user: USER.to_owned(),
         password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
+        authentication_method: EncryptionMethod::Sha512,
     }
 }
 
@@ -1357,4 +1361,154 @@ fn rand_nonce_zero_upper_is_zero() {
     // Act and Assert
     assert_eq!(source.next(0), 0);
     assert_eq!(source.next(1), 0);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_order() {
+    // Arrange — MD5 is rejected, MD5_NONCE succeeds, and each attempt draws
+    // its own cnonce.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — the probe stops at the second method after exactly two requests.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    let body = request_body(requests.get(1).expect("the second probe request"));
+    let request_id = body
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let cnonce = body
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(cnonce, 222);
+    // The failed MD5 attempt never stored a server nonce, so the MD5_NONCE
+    // formula signs with the empty nonce it ignores anyway.
+    let expected = auth_key(
+        EncryptionMethod::Md5Nonce,
+        USER,
+        CREDENTIAL,
+        "",
+        request_id,
+        cnonce,
+    );
+    assert_eq!(
+        body.get("auth-key").and_then(Value::as_str),
+        Some(expected.as_str())
+    );
+}
+
+#[tokio::test]
+async fn api_encryption_lockout_stops() {
+    // Arrange — a login lockout must stop the probe immediately.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_retry_error.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::LoginRetry("XMO_LOGIN_RETRY_ERR".to_owned()))
+    );
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_resets_session() {
+    // Arrange — the second method succeeds and leaves a logged-in session.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — the probe clears the login it used to detect the method.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    assert_eq!(client.session.id(), 0);
+    assert_eq!(client.session.nonce(), "");
+    assert_eq!(client.session.request_id(), -1);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_rest_returns_none() {
+    // Arrange — REST firmware always uses the NONE passthrough.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+    client.session.set_mode(ApiMode::Rest);
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — detection makes no request in REST mode.
+    assert_eq!(result, Ok(Some(EncryptionMethod::None)));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_no_match_returns_none() {
+    // Arrange — every legacy method is rejected.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — three methods probed, no method matched.
+    assert_eq!(result, Ok(None));
+    assert_eq!(recorder.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn api_encryption_probe_timeout_continues() {
+    // Arrange — a login timeout means "try the next method", not "stop".
+    let transport = RecordingTransport::new(vec![
+        Err(TransportError::Timeout),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    assert_eq!(recorder.requests().len(), 2);
 }

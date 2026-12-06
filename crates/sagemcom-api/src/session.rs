@@ -190,6 +190,17 @@ impl Session {
         self.nonce.clear();
         self.request_id = -1;
     }
+
+    /// Clear the login used to probe the encryption method (`client.py:618-622`).
+    ///
+    /// A successful probe logs in only to learn which method the firmware
+    /// accepts, so the probe's session id, server nonce and request counter are
+    /// discarded before the caller issues its real login.
+    pub fn reset_after_login_probe(&mut self) {
+        self.id = 0;
+        self.nonce.clear();
+        self.request_id = -1;
+    }
 }
 
 #[cfg(test)]
