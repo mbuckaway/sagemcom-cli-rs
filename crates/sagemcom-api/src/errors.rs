@@ -71,12 +71,34 @@ pub enum ApiError {
     /// Report that the request exceeded the total timeout.
     #[error("request timed out")]
     Timeout,
+    /// Report that the login request timed out (`client.py:350-357`).
+    #[error("login timed out")]
+    LoginTimeout,
     /// Report a failed TLS setup.
     #[error("tls error: {0}")]
     Tls(String),
     /// Report a reply the client could not decode or understand.
     #[error("protocol error: {0}")]
     Protocol(String),
+}
+
+impl ApiError {
+    /// Return whether the error rejects the caller's credentials or session.
+    ///
+    /// The oracle makes `AuthenticationException` a subclass of
+    /// `UnauthorizedException` (`exceptions.py:30`); Rust has no inheritance,
+    /// so this predicate covers both variants.
+    #[must_use]
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Authentication(_) | Self::Unauthorized(_))
+    }
+}
+
+/// Map a poisoned lock to a protocol error, because a panic held the lock.
+impl<T> From<std::sync::PoisonError<T>> for ApiError {
+    fn from(_: std::sync::PoisonError<T>) -> Self {
+        Self::Protocol("lock poisoned".to_owned())
+    }
 }
 
 /// Map a legacy HTTP status to its oracle error (`client.py:256-264`).

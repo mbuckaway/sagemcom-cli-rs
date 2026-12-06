@@ -4,6 +4,7 @@
 
 //! Provide a typed async client for the Sagemcom F@st modem web API.
 
+mod action;
 // Keep `auth` public: the CLI test harness imports `sagemcom_api::auth::…`.
 pub mod auth;
 mod client;

@@ -168,3 +168,71 @@ fn from_transport_tls() {
     // Assert
     assert_eq!(error, ApiError::Tls("bad anchor".to_owned()));
 }
+
+#[test]
+fn error_map_golden() {
+    // Arrange — one row per request-level description, then the fallback
+    let descriptions = [
+        XMO_AUTHENTICATION_ERR,
+        XMO_ACCESS_RESTRICTION_ERR,
+        XMO_MAX_SESSION_COUNT_ERR,
+        XMO_LOGIN_RETRY_ERR,
+        "XMO_SOMETHING_ELSE",
+    ];
+
+    // Act
+    let mapped: Vec<ApiError> = descriptions
+        .iter()
+        .map(|description| from_error_description(description))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::Authentication(XMO_AUTHENTICATION_ERR.to_owned()),
+            ApiError::AccessRestriction(XMO_ACCESS_RESTRICTION_ERR.to_owned()),
+            ApiError::MaximumSessionCount,
+            ApiError::LoginRetry(XMO_LOGIN_RETRY_ERR.to_owned()),
+            ApiError::Unknown("XMO_SOMETHING_ELSE".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn auth_is_unauthorized() {
+    // Arrange
+    let errors = [
+        ApiError::Authentication(XMO_AUTHENTICATION_ERR.to_owned()),
+        ApiError::Unauthorized("no session".to_owned()),
+        ApiError::BadRequest("http status 400".to_owned()),
+        ApiError::UnknownPath(XMO_UNKNOWN_PATH_ERR.to_owned()),
+    ];
+
+    // Act
+    let unauthorized = errors.map(|error| error.is_unauthorized());
+
+    // Assert
+    assert_eq!(unauthorized, [true, true, false, false]);
+}
+
+#[test]
+fn poisoned_lock_maps_to_protocol() {
+    // Arrange
+    let mutex = std::sync::Mutex::new(0_u8);
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = mutex.lock().expect("the first lock succeeds");
+        panic!("poison the lock");
+    }));
+    assert!(poisoned.is_err());
+
+    // Act
+    let error = mutex
+        .lock()
+        .err()
+        .map(ApiError::from)
+        .expect("the lock stays poisoned");
+
+    // Assert
+    assert_eq!(error, ApiError::Protocol("lock poisoned".to_owned()));
+}

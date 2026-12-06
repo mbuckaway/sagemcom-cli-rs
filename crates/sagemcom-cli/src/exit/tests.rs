@@ -184,6 +184,18 @@ fn test_exit_codes_timeout_is_five() {
 }
 
 #[test]
+fn test_exit_codes_login_timeout_is_five() {
+    // Arrange
+    let error = CliError::Api(ApiError::LoginTimeout);
+
+    // Act
+    let code = exit_code(&error);
+
+    // Assert
+    assert_eq!(code, 5);
+}
+
+#[test]
 fn test_exit_codes_tls_is_five() {
     // Arrange
     let error = CliError::Api(ApiError::Tls("invalid pem".to_owned()));
@@ -273,6 +285,18 @@ fn test_error_type_connection_is_network() {
 fn test_error_type_timeout_is_network() {
     // Arrange
     let error = CliError::Api(ApiError::Timeout);
+
+    // Act
+    let kind = error_type(&error);
+
+    // Assert
+    assert_eq!(kind, "network");
+}
+
+#[test]
+fn test_error_type_login_timeout_is_network() {
+    // Arrange
+    let error = CliError::Api(ApiError::LoginTimeout);
 
     // Act
     let kind = error_type(&error);

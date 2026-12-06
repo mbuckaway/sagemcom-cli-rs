@@ -679,7 +679,7 @@ async fn api_connection_error_maps() {
 }
 
 #[tokio::test]
-async fn api_transport_timeout_maps() {
+async fn login_timeout_map() {
     // Arrange
     let transport = RecordingTransport::new(vec![Err(TransportError::Timeout)]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
@@ -688,7 +688,7 @@ async fn api_transport_timeout_maps() {
     let result = client.login().await;
 
     // Assert
-    assert_eq!(result, Err(ApiError::Timeout));
+    assert_eq!(result, Err(ApiError::LoginTimeout));
 }
 
 #[tokio::test]

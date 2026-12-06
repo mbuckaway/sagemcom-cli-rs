@@ -6,13 +6,9 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::action;
 use crate::auth::{API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
-use crate::errors::{
-    ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_SESSION_ERR,
-    XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR, XMO_NO_ERR, XMO_OK_DESCRIPTION,
-    XMO_REQUEST_ACTION_ERR, XMO_REQUEST_NO_ERR, from_error_description, from_legacy_status,
-    from_transport,
-};
+use crate::errors::{ApiError, from_legacy_status, from_transport};
 use crate::session::Session;
 use crate::transport::{Envelope, EnvelopeBody, HttpRequest, Transport, WireAction};
 
@@ -97,12 +93,18 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// Return [`ApiError`] for an HTTP status, a reply error, a transport
-    /// failure, an undecodable reply, or a reply without a session id or nonce.
+    /// Return [`ApiError::LoginTimeout`] when the login request times out.
+    /// Return [`ApiError`] for an HTTP status, a reply error, any other
+    /// transport failure, an undecodable reply, or a reply without a session
+    /// id or nonce.
     pub async fn login(&mut self) -> Result<(), ApiError> {
         let reply = self
             .send(vec![WireAction::log_in(&self.config.user)], true)
-            .await?;
+            .await
+            .map_err(|error| match error {
+                ApiError::Timeout => ApiError::LoginTimeout,
+                other => other,
+            })?;
         let id = reply
             .pointer("/reply/actions/0/callbacks/0/parameters/id")
             .and_then(Value::as_i64)
@@ -172,7 +174,7 @@ impl<T: Transport> Client<T> {
             return Err(from_legacy_status(response.status));
         }
         let reply = decode_reply(&response.body)?;
-        check_reply(&reply, &mut self.session)?;
+        action::check_reply(&reply, &mut self.session)?;
         Ok(reply)
     }
 
@@ -219,63 +221,6 @@ fn decode_reply(body: &[u8]) -> Result<Value, ApiError> {
 /// Parse one JSON reply.
 fn parse_reply(text: &str) -> Result<Value, ApiError> {
     serde_json::from_str(text).map_err(|error| ApiError::Protocol(error.to_string()))
-}
-
-/// Apply the `__send` and `throw_if_error` stages in oracle order.
-fn check_reply(reply: &Value, session: &mut Session) -> Result<(), ApiError> {
-    let description = error_description(reply)?;
-    if description == XMO_REQUEST_NO_ERR || description == XMO_OK_DESCRIPTION {
-        return Ok(());
-    }
-    if description == XMO_INVALID_SESSION_ERR {
-        session.reset_after_invalid_session();
-        return Err(ApiError::InvalidSession(description.to_owned()));
-    }
-    throw_if_error(reply, description)
-}
-
-/// Return the request-level error description.
-fn error_description(reply: &Value) -> Result<&str, ApiError> {
-    reply
-        .pointer("/reply/error/description")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::Protocol("reply.error.description is missing".to_owned()))
-}
-
-/// Raise for a request-level error, otherwise for the first failed action.
-fn throw_if_error(reply: &Value, request_description: &str) -> Result<(), ApiError> {
-    if is_request_error(request_description) {
-        return Err(from_error_description(request_description));
-    }
-    if request_description != XMO_REQUEST_ACTION_ERR {
-        return Ok(());
-    }
-    let actions = reply
-        .pointer("/reply/actions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ApiError::Protocol("reply.actions is missing".to_owned()))?;
-    for action in actions {
-        let description = action
-            .pointer("/error/description")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ApiError::Protocol("action.error.description is missing".to_owned()))?;
-        if description == XMO_NO_ERR {
-            continue;
-        }
-        return Err(from_error_description(description));
-    }
-    Ok(())
-}
-
-/// Return whether a request-level description fails the whole request.
-fn is_request_error(description: &str) -> bool {
-    matches!(
-        description,
-        XMO_AUTHENTICATION_ERR
-            | XMO_ACCESS_RESTRICTION_ERR
-            | XMO_MAX_SESSION_COUNT_ERR
-            | XMO_LOGIN_RETRY_ERR
-    )
 }
 
 #[cfg(test)]
