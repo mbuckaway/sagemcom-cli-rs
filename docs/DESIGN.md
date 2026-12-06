@@ -305,8 +305,9 @@ covered by a fixture test with a `Set-Cookie` on an IP literal.
 | `session-id` | int, 0 before login, -1 after logout `client.py:97,583` | int, 0 before login | `i32` |
 
 The API crate defaults to the python-sagemcom-api ranges. `ClientConfig::saltrouter_compat`
-switches the cnonce range, the request-id wrap, the `logIn` priority and `persistent` flags, the
-error model and the default retry policy.
+switches exactly three behaviours: the `logIn` fields (`priority: false`, `persistent: "true"`),
+the request-id wrap, and the cnonce range. The error model and the default retry policy are
+unchanged.
 
 This `i64` request id and the saltrouter wrap rule supersede the earlier `u32` sketch: the wire
 value stays integral and API mode never wraps.
