@@ -1,0 +1,785 @@
+#!/bin/bash
+#
+# Capture one redacted live-read transcript from a Sagemcom modem.
+#
+# Operator procedure:
+#   1. Build the CLI: `cargo build --locked` or `cargo build --release`.
+#   2. Put a rotated test password in SAGEMCOM_PASSWORD (or SAGEMCOM_PW).
+#   3. Keep the default non-secret XPath, or pass another non-secret one.
+#   4. Run this script from the repo root.
+#   5. Commit the redacted transcript under docs/captures/.
+#
+# The script logs in (SHA512) and reads the firmware/software XPath, the
+# requested XPath and the WAN XPath. It never prints the password or an auth
+# key. It only reads values; it never issues a reboot or a write. `--dry-run`
+# prints the commands and sends nothing. Agents must not run the live mode;
+# the operator runs it (`PARITY.md` §5.4-§5.7).
+#
+# Usage: live-read.sh [options]
+#
+# Options:
+#   --host URL           Set the modem URL (default http://192.168.1.1).
+#   --user NAME          Set the login user (default admin).
+#   --xpath PATH         Set the non-secret read path.
+#   --wan-xpath PATH      Set the WAN path.
+#   --firmware-xpath PATH Set the firmware/software path.
+#   --out PATH           Set the transcript path.
+#   --binary PATH        Set the sagemcom binary.
+#   --dry-run            Print the commands; send nothing.
+#   --selftest           Run the offline redaction and dry-run checks.
+#   --help               Show this help and exit 0.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+readonly SCRIPT_NAME
+SCRIPT_PATH="${SCRIPT_DIR}/${SCRIPT_NAME}"
+readonly SCRIPT_PATH
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+readonly REPO_ROOT
+
+readonly ORACLE_API_PIN='v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1'
+readonly ORACLE_CLI_PIN='2a1303c0e5c1b9fd779a87623be5ab954aae6255'
+readonly DEFAULT_FIRMWARE_XPATH='Device/DeviceInfo/SoftwareVersion'
+
+WORK_DIR=''
+
+#######################################
+# Print an error message to stderr.
+# Arguments:
+#   Error message
+# Outputs:
+#   Writes the message to stderr
+#######################################
+err() {
+  printf 'ERROR: %s\n' "$*" >&2
+}
+
+#######################################
+# Remove the temporary workspace on exit.
+#######################################
+cleanup() {
+  if [[ -n "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}" || true
+  fi
+}
+
+trap cleanup EXIT
+
+#######################################
+# Print the usage text to stdout.
+#######################################
+usage() {
+  cat <<EOF
+Usage: ${SCRIPT_NAME} [options]
+
+Capture one redacted live-read transcript. The operator runs the live mode;
+agents run --help, --dry-run and --selftest only.
+
+Options:
+  --host URL            Set the modem URL (default http://192.168.1.1).
+  --user NAME           Set the login user (default admin).
+  --xpath PATH          Set the non-secret read path.
+  --wan-xpath PATH      Set the WAN path.
+  --firmware-xpath PATH Set the firmware/software path.
+  --out PATH            Set the transcript path.
+  --binary PATH         Set the sagemcom binary.
+  --dry-run             Print the commands; send nothing.
+  --selftest            Run the offline redaction and dry-run checks.
+  --help                Show this help and exit 0.
+
+Environment:
+  SAGEMCOM_PASSWORD     Set the login password (or use SAGEMCOM_PW).
+                        The live mode refuses to run without one.
+
+The transcript redacts every string value whose key ends with password,
+passphrase, secret, presharedkey, wepkey, pin or token, plus any 128-hex
+auth key. Empty strings and the _XMO_*_WRITE_ONLY_ sentinels stay as-is.
+EOF
+}
+
+#######################################
+# Redact secret values from one transcript text.
+# Globals:
+#   SAGEMCOM_PASSWORD
+#   SAGEMCOM_PW
+# Arguments:
+#   Transcript text
+# Outputs:
+#   Writes the redacted text to stdout
+# Returns:
+#   0 on success, 1 when sed fails
+#######################################
+redact_text() {
+  local text="$1"
+  local suffix protect_wo restore_wo protect_uo restore_uo redact_expr out
+  local plain_key plain_protect_wo plain_restore_wo
+  local plain_protect_uo plain_restore_uo plain_redact
+  local pw
+
+  suffix='[Pp][Aa][Ss][Ss]([Ww][Oo][Rr][Dd]|[Pp][Hh][Rr][Aa][Ss][Ee])'
+  suffix="${suffix}|[Ss][Ee][Cc][Rr][Ee][Tt]"
+  suffix="${suffix}|[Pp][Rr][Ee][Ss][Hh][Aa][Rr][Ee][Dd][Kk][Ee][Yy]"
+  suffix="${suffix}|[Ww][Ee][Pp][Kk][Ee][Yy]"
+  suffix="${suffix}|[Pp][Ii][Nn]"
+  suffix="${suffix}|[Tt][Oo][Kk][Ee][Nn]"
+  plain_key='[^=[:space:]"]*'
+
+  protect_wo='s/"([^"]*)"([[:space:]]*:[[:space:]]*)"_XMO_WRITE_ONLY_"'
+  protect_wo="${protect_wo}/\"\\1_LIVE_READ_XMO_EXEMPT_\"\\2"
+  protect_wo="${protect_wo}\"__LIVE_READ_WRITE_ONLY__\"/g"
+  restore_wo='s/"([^"]*)_LIVE_READ_XMO_EXEMPT_"'
+  restore_wo="${restore_wo}([[:space:]]*:[[:space:]]*)"
+  restore_wo="${restore_wo}\"__LIVE_READ_WRITE_ONLY__\"/\"\\1\"\\2"
+  restore_wo="${restore_wo}\"_XMO_WRITE_ONLY_\"/g"
+
+  protect_uo='s/"([^"]*)"([[:space:]]*:[[:space:]]*)'
+  protect_uo="${protect_uo}\"_XMO_UNDEFINED_WRITE_ONLY_\""
+  protect_uo="${protect_uo}/\"\\1_LIVE_READ_UNDEFINED_EXEMPT_\"\\2"
+  protect_uo="${protect_uo}\"__LIVE_READ_UNDEFINED_WRITE_ONLY__\"/g"
+  restore_uo='s/"([^"]*)_LIVE_READ_UNDEFINED_EXEMPT_"'
+  restore_uo="${restore_uo}([[:space:]]*:[[:space:]]*)"
+  restore_uo="${restore_uo}\"__LIVE_READ_UNDEFINED_WRITE_ONLY__\""
+  restore_uo="${restore_uo}/\"\\1\"\\2\"_XMO_UNDEFINED_WRITE_ONLY_\"/g"
+
+  redact_expr='s/"([^"]*('
+  redact_expr="${redact_expr}${suffix}"
+  redact_expr="${redact_expr}))\"([[:space:]]*:[[:space:]]*)\"[^\"]+\""
+  redact_expr="${redact_expr}/\"\\1\"\\4\"***\"/g"
+
+  plain_protect_wo="s/(${plain_key}(${suffix}))"
+  plain_protect_wo="${plain_protect_wo}=_XMO_WRITE_ONLY_"
+  plain_protect_wo="${plain_protect_wo}/\\1_LIVE_READ_PLAIN_EXEMPT_"
+  plain_protect_wo="${plain_protect_wo}=__LIVE_READ_PLAIN_WRITE_ONLY__/g"
+  plain_restore_wo="s/(${plain_key})"
+  plain_restore_wo="${plain_restore_wo}_LIVE_READ_PLAIN_EXEMPT_"
+  plain_restore_wo="${plain_restore_wo}=__LIVE_READ_PLAIN_WRITE_ONLY__"
+  plain_restore_wo="${plain_restore_wo}/\\1=_XMO_WRITE_ONLY_/g"
+
+  plain_protect_uo="s/(${plain_key}(${suffix}))"
+  plain_protect_uo="${plain_protect_uo}=_XMO_UNDEFINED_WRITE_ONLY_"
+  plain_protect_uo="${plain_protect_uo}/\\1_LIVE_READ_PLAIN_UNDEFINED_EXEMPT_"
+  plain_protect_uo="${plain_protect_uo}=__LR_PLAIN_UO__/g"
+  plain_restore_uo="s/(${plain_key})"
+  plain_restore_uo="${plain_restore_uo}_LIVE_READ_PLAIN_UNDEFINED_EXEMPT_"
+  plain_restore_uo="${plain_restore_uo}=__LR_PLAIN_UO__"
+  plain_restore_uo="${plain_restore_uo}/\\1=_XMO_UNDEFINED_WRITE_ONLY_/g"
+
+  plain_redact="s/(${plain_key}(${suffix}))"
+  plain_redact="${plain_redact}=([^[:space:]\"&]+)/\\1=***/g"
+
+  if ! out="$(printf '%s' "${text}" \
+    | sed -E -e "${protect_wo}" -e "${protect_uo}" \
+        -e "${plain_protect_wo}" -e "${plain_protect_uo}" \
+        -e "${redact_expr}" -e "${plain_redact}" \
+        -e "${restore_wo}" -e "${restore_uo}" \
+        -e "${plain_restore_wo}" -e "${plain_restore_uo}")"; then
+    err 'redaction failed'
+    return 1
+  fi
+
+  if ! out="$(printf '%s' "${out}" \
+    | sed -E 's/(^|[^0-9A-Fa-f])([0-9A-Fa-f]{128})([^0-9A-Fa-f]|$)/\1***\3/g')"
+  then
+    err 'auth-key redaction failed'
+    return 1
+  fi
+
+  pw="${SAGEMCOM_PASSWORD:-${SAGEMCOM_PW:-}}"
+  if [[ -n "${pw}" ]]; then
+    out="${out//"${pw}"/***}"
+  fi
+
+  printf '%s' "${out}"
+}
+
+#######################################
+# Print one command with a redacted password.
+# Arguments:
+#   Label, then the command and its arguments
+# Outputs:
+#   Writes the formatted command to stdout
+#######################################
+print_command() {
+  local label="$1"
+  local arg
+  shift
+  printf '[dry-run] %s\n' "${label}"
+  printf '  SAGEMCOM_PASSWORD=<redacted>'
+  for arg in "$@"; do
+    printf ' %q' "${arg}"
+  done
+  printf '\n'
+}
+
+#######################################
+# Format one command without the password.
+# Arguments:
+#   Command and its arguments
+# Outputs:
+#   Writes the formatted command to stdout
+#######################################
+format_command() {
+  local arg
+  printf '%s' "$1"
+  shift
+  for arg in "$@"; do
+    printf ' %q' "${arg}"
+  done
+}
+
+#######################################
+# Return the binary to print in dry-run.
+# Outputs:
+#   Writes the chosen binary path to stdout
+#######################################
+display_binary() {
+  local candidate
+  if [[ -n "${1}" ]]; then
+    printf '%s' "${1}"
+    return 0
+  fi
+  for candidate in "${REPO_ROOT}/target/debug/sagemcom" \
+                   "${REPO_ROOT}/target/release/sagemcom"; do
+    if [[ -x "${candidate}" ]]; then
+      printf '%s' "${candidate}"
+      return 0
+    fi
+  done
+  if command -v sagemcom >/dev/null 2>&1; then
+    command -v sagemcom
+    return 0
+  fi
+  printf '%s' 'target/debug/sagemcom'
+}
+
+#######################################
+# Resolve and check the binary for the live mode.
+# Arguments:
+#   The --binary value, or the empty string
+# Outputs:
+#   Writes the executable path to stdout
+# Returns:
+#   0 on success, 1 when no executable exists
+#######################################
+resolve_binary() {
+  local given="$1"
+  local candidate
+  if [[ -n "${given}" ]]; then
+    if [[ "${given}" == */* ]]; then
+      if [[ ! -x "${given}" ]]; then
+        err "binary is not executable: ${given}"
+        return 1
+      fi
+      printf '%s' "${given}"
+      return 0
+    fi
+    if ! command -v "${given}" >/dev/null 2>&1; then
+      err "binary not found on PATH: ${given}"
+      return 1
+    fi
+    command -v "${given}"
+    return 0
+  fi
+  for candidate in "${REPO_ROOT}/target/debug/sagemcom" \
+                   "${REPO_ROOT}/target/release/sagemcom"; do
+    if [[ -x "${candidate}" ]]; then
+      printf '%s' "${candidate}"
+      return 0
+    fi
+  done
+  if command -v sagemcom >/dev/null 2>&1; then
+    command -v sagemcom
+    return 0
+  fi
+  err 'no sagemcom binary; build target/debug/sagemcom or set --binary'
+  return 1
+}
+
+#######################################
+# Print the commands for a dry run.
+# Globals:
+#   host, user, xpath, wan_xpath, firmware_xpath, out
+# Arguments:
+#   Binary path to print
+# Outputs:
+#   Writes the commands to stdout; sends nothing
+#######################################
+show_dry_run() {
+  local bin="$1"
+  printf 'dry-run: no network call; the binary is not invoked\n'
+  print_command 'step 1: login (SHA512) + firmware/software read' \
+    "${bin}" --host "${host}" --user "${user}" get "${firmware_xpath}"
+  print_command 'step 2: login (SHA512) + requested xpath read' \
+    "${bin}" --host "${host}" --user "${user}" get "${xpath}"
+  print_command 'step 3: login (SHA512) + WAN xpath read' \
+    "${bin}" --host "${host}" --user "${user}" get "${wan_xpath}"
+  printf 'dry-run: transcript would be written to %s\n' "${out}"
+}
+
+#######################################
+# Run the three live reads and write the transcript.
+# Globals:
+#   host, user, xpath, wan_xpath, firmware_xpath, out, WORK_DIR
+# Arguments:
+#   Binary path, password
+# Returns:
+#   0 when every step succeeds, 1 otherwise
+#######################################
+run_live() {
+  local bin="$1"
+  local pw="$2"
+  local transcript status i overall
+  local out_file err_file stdout stderr cmd_text
+  local -a labels=()
+  local -a xpaths=()
+
+  labels=('firmware/software version' 'requested xpath' 'WAN xpath')
+  xpaths=("${firmware_xpath}" "${xpath}" "${wan_xpath}")
+
+  if ! WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/live-read.XXXXXX")"; then
+    err 'cannot create a temporary directory'
+    return 1
+  fi
+
+  transcript="live-read transcript - sagemcom-cli-rs
+oracle pins (docs/PINS.md):
+  python-sagemcom-api ${ORACLE_API_PIN}
+  saltrouter-cli ${ORACLE_CLI_PIN}
+run (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)
+host: ${host}
+user: ${user}
+binary: ${bin}
+note: each step runs logIn (SHA512) then getValue.
+"
+  overall=0
+  for i in 0 1 2; do
+    out_file="${WORK_DIR}/out.${i}"
+    err_file="${WORK_DIR}/err.${i}"
+    status=0
+    if SAGEMCOM_PASSWORD="${pw}" "${bin}" --host "${host}" \
+      --user "${user}" get "${xpaths[$i]}" \
+      >"${out_file}" 2>"${err_file}"; then
+      status=0
+    else
+      status=$?
+    fi
+    if (( status != 0 )); then
+      overall=1
+    fi
+    if ! stdout="$(<"${out_file}")"; then
+      err "cannot read the stdout of step $((i + 1))"
+      return 1
+    fi
+    if ! stderr="$(<"${err_file}")"; then
+      err "cannot read the stderr of step $((i + 1))"
+      return 1
+    fi
+    if ! stdout="$(redact_text "${stdout}")"; then
+      return 1
+    fi
+    if ! stderr="$(redact_text "${stderr}")"; then
+      return 1
+    fi
+    cmd_text="$(format_command "${bin}" --host "${host}" \
+      --user "${user}" get "${xpaths[$i]}")"
+    transcript="${transcript}
+step $((i + 1)): ${labels[$i]}
+xpath: ${xpaths[$i]}
+command: SAGEMCOM_PASSWORD=<redacted> ${cmd_text}
+exit status: ${status}
+stdout:
+${stdout}
+stderr:
+${stderr}
+"
+  done
+
+  if ! mkdir -p "$(dirname "${out}")"; then
+    err "cannot create the transcript directory for ${out}"
+    return 1
+  fi
+  if ! printf '%s\n' "${transcript}" > "${out}"; then
+    err "cannot write the transcript: ${out}"
+    return 1
+  fi
+  if (( overall != 0 )); then
+    err "one or more reads failed; transcript written to ${out}"
+    return 1
+  fi
+  printf 'transcript written to %s\n' "${out}"
+  return 0
+}
+
+#######################################
+# Check that one text contains one needle.
+# Arguments:
+#   Text, needle, label
+# Returns:
+#   0 on success, 1 on failure
+#######################################
+selftest_contains() {
+  local text="$1"
+  local needle="$2"
+  local label="$3"
+  if [[ "${text}" == *"${needle}"* ]]; then
+    printf 'ok: %s\n' "${label}"
+    return 0
+  fi
+  printf 'FAIL: %s (missing %s)\n' "${label}" "${needle}" >&2
+  return 1
+}
+
+#######################################
+# Check that one text does not contain one needle.
+# Arguments:
+#   Text, needle, label
+# Returns:
+#   0 on success, 1 on failure
+#######################################
+selftest_not_contains() {
+  local text="$1"
+  local needle="$2"
+  local label="$3"
+  if [[ "${text}" != *"${needle}"* ]]; then
+    printf 'ok: %s\n' "${label}"
+    return 0
+  fi
+  printf 'FAIL: %s\n' "${label}" >&2
+  return 1
+}
+
+#######################################
+# Check that one exit status is zero.
+# Arguments:
+#   Status, label
+# Returns:
+#   0 when the status is zero, 1 otherwise
+#######################################
+selftest_status() {
+  local status="$1"
+  local label="$2"
+  if (( status == 0 )); then
+    printf 'ok: %s\n' "${label}"
+    return 0
+  fi
+  printf 'FAIL: %s (status %s)\n' "${label}" "${status}" >&2
+  return 1
+}
+
+#######################################
+# Run the offline self-test.
+# Globals:
+#   SCRIPT_PATH
+# Returns:
+#   0 when every assertion passes, 1 otherwise
+#######################################
+run_selftest() {
+  local tmp_dir status output redacted secret hex128 sample
+  local failures=0
+  local fake
+  if ! tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/live-read-test.XXXXXX")"; then
+    err 'selftest: cannot create a temporary directory'
+    return 1
+  fi
+  fake="${tmp_dir}/sagemcom-fake"
+  {
+    printf '#!/bin/sh\n'
+    printf 'touch %q\n' "${tmp_dir}/invoked"
+    printf 'exit 9\n'
+  } > "${fake}"
+  chmod +x "${fake}"
+
+  status=0
+  if "${SCRIPT_PATH}" --help >"${tmp_dir}/help.out" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if ! selftest_status "${status}" '--help exits 0'; then
+    failures=$((failures + 1))
+  fi
+  output="$(<"${tmp_dir}/help.out")"
+  if ! selftest_contains "${output}" 'Usage:' '--help prints usage'; then
+    failures=$((failures + 1))
+  fi
+
+  rm -f "${tmp_dir}/invoked" "${tmp_dir}/dry-transcript.txt"
+  status=0
+  if "${SCRIPT_PATH}" --dry-run --binary "${fake}" \
+    --out "${tmp_dir}/dry-transcript.txt" \
+    >"${tmp_dir}/dry.out" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if ! selftest_status "${status}" '--dry-run exits 0'; then
+    failures=$((failures + 1))
+  fi
+  if [[ ! -e "${tmp_dir}/invoked" ]]; then
+    printf 'ok: --dry-run does not invoke the binary\n'
+  else
+    printf 'FAIL: --dry-run invoked the binary\n' >&2
+    failures=$((failures + 1))
+  fi
+  if [[ ! -e "${tmp_dir}/dry-transcript.txt" ]]; then
+    printf 'ok: --dry-run writes no transcript\n'
+  else
+    printf 'FAIL: --dry-run wrote a transcript\n' >&2
+    failures=$((failures + 1))
+  fi
+  output="$(<"${tmp_dir}/dry.out")"
+  if ! selftest_contains "${output}" '<redacted>' \
+    '--dry-run redacts the password'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_contains "${output}" \
+    'get Device/DeviceInfo/SerialNumber' '--dry-run prints the xpath'; then
+    failures=$((failures + 1))
+  fi
+
+  status=0
+  if "${SCRIPT_PATH}" --dry-run --binary /nonexistent/sagemcom \
+    >"${tmp_dir}/missing.out" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if ! selftest_status "${status}" \
+    '--dry-run works with a missing binary'; then
+    failures=$((failures + 1))
+  fi
+
+  rm -f "${tmp_dir}/invoked"
+  status=0
+  if env -u SAGEMCOM_PASSWORD -u SAGEMCOM_PW "${SCRIPT_PATH}" \
+    --binary "${fake}" >"${tmp_dir}/nopw.out" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if (( status == 0 )); then
+    printf 'FAIL: missing password exits non-zero\n' >&2
+    failures=$((failures + 1))
+  else
+    printf 'ok: missing password exits non-zero\n'
+  fi
+  output="$(<"${tmp_dir}/nopw.out")"
+  if ! selftest_contains "${output}" 'SAGEMCOM_PASSWORD' \
+    'missing password names the variable'; then
+    failures=$((failures + 1))
+  fi
+  if [[ ! -e "${tmp_dir}/invoked" ]]; then
+    printf 'ok: missing password does not invoke the binary\n'
+  else
+    printf 'FAIL: missing password invoked the binary\n' >&2
+    failures=$((failures + 1))
+  fi
+
+  secret='selftest-secret-value'
+  hex128="$(printf 'a%.0s' {1..128})"
+  sample='{"password":"'"${secret}"'","PassPhrase":"x","pin":"4321"'
+  sample="${sample}"',"auth-key":"'"${hex128}"'","empty":""'
+  sample="${sample}"',"wo":"_XMO_WRITE_ONLY_"'
+  sample="${sample}"',"uo":"_XMO_UNDEFINED_WRITE_ONLY_"}'
+  sample="${sample}
+password=${secret}
+pin=_XMO_WRITE_ONLY_
+token=_XMO_UNDEFINED_WRITE_ONLY_"
+  redacted=''
+  if ! redacted="$(SAGEMCOM_PASSWORD='' SAGEMCOM_PW='' \
+    redact_text "${sample}")"; then
+    printf 'FAIL: redaction function\n' >&2
+    failures=$((failures + 1))
+  else
+    if ! selftest_contains "${redacted}" '"password":"***"' \
+      'redaction masks password'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" 'password=***' \
+      'redaction masks a password= value'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '"PassPhrase":"***"' \
+      'redaction is case-insensitive'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '"pin":"***"' \
+      'redaction masks pin'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '"auth-key":"***"' \
+      'redaction masks a 128-hex auth key'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '"empty":""' \
+      'redaction keeps an empty value'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" '"_XMO_WRITE_ONLY_"' \
+      'redaction keeps the write-only sentinel'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" \
+      '"_XMO_UNDEFINED_WRITE_ONLY_"' \
+      'redaction keeps the undefined sentinel'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" 'pin=_XMO_WRITE_ONLY_' \
+      'redaction keeps a plain write-only sentinel'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_contains "${redacted}" \
+      'token=_XMO_UNDEFINED_WRITE_ONLY_' \
+      'redaction keeps a plain undefined sentinel'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" "${secret}" \
+      'redaction removes the secret'; then
+      failures=$((failures + 1))
+    fi
+    if ! selftest_not_contains "${redacted}" "${hex128}" \
+      'redaction removes the auth key'; then
+      failures=$((failures + 1))
+    fi
+  fi
+
+  rm -rf "${tmp_dir}"
+  if (( failures != 0 )); then
+    err "selftest: ${failures} assertion(s) failed"
+    return 1
+  fi
+  printf 'selftest: all assertions passed\n'
+  return 0
+}
+
+#######################################
+# Parse the flags and run the chosen mode.
+# Arguments:
+#   Command-line arguments
+# Returns:
+#   0 on success, 1 on a runtime failure, 2 on a usage error
+#######################################
+main() {
+  local host='http://192.168.1.1'
+  local user='admin'
+  local xpath='Device/DeviceInfo/SerialNumber'
+  local wan_xpath="Device/IP/Interfaces/Interface[@Alias='IP_DATA']"
+  local firmware_xpath="${DEFAULT_FIRMWARE_XPATH}"
+  local out=''
+  local binary=''
+  local do_dry_run=false
+  local do_selftest=false
+  local pw bin
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --host)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --host'
+          return 2
+        fi
+        host="$2"
+        shift 2
+        ;;
+      --user)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --user'
+          return 2
+        fi
+        user="$2"
+        shift 2
+        ;;
+      --xpath)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --xpath'
+          return 2
+        fi
+        xpath="$2"
+        shift 2
+        ;;
+      --wan-xpath)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --wan-xpath'
+          return 2
+        fi
+        wan_xpath="$2"
+        shift 2
+        ;;
+      --firmware-xpath)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --firmware-xpath'
+          return 2
+        fi
+        firmware_xpath="$2"
+        shift 2
+        ;;
+      --out)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --out'
+          return 2
+        fi
+        out="$2"
+        shift 2
+        ;;
+      --binary)
+        if [[ $# -lt 2 ]]; then
+          err 'missing value for --binary'
+          return 2
+        fi
+        binary="$2"
+        shift 2
+        ;;
+      --dry-run)
+        do_dry_run=true
+        shift
+        ;;
+      --selftest)
+        do_selftest=true
+        shift
+        ;;
+      --help|-h)
+        usage
+        return 0
+        ;;
+      *)
+        err "unknown option: $1"
+        usage >&2
+        return 2
+        ;;
+    esac
+  done
+
+  if [[ -z "${out}" ]]; then
+    out="docs/captures/live-read-$(date +%Y%m%dT%H%M%S).txt"
+  fi
+
+  if [[ "${do_selftest}" == true ]]; then
+    if ! run_selftest; then
+      return 1
+    fi
+    return 0
+  fi
+
+  if [[ "${do_dry_run}" == true ]]; then
+    show_dry_run "$(display_binary "${binary}")"
+    return 0
+  fi
+
+  pw="${SAGEMCOM_PASSWORD:-${SAGEMCOM_PW:-}}"
+  if [[ -z "${pw}" ]]; then
+    err 'no password: set SAGEMCOM_PASSWORD (or SAGEMCOM_PW); refusing to run'
+    return 1
+  fi
+  if ! bin="$(resolve_binary "${binary}")"; then
+    return 1
+  fi
+  if ! run_live "${bin}" "${pw}"; then
+    return 1
+  fi
+  return 0
+}
+
+main "$@"

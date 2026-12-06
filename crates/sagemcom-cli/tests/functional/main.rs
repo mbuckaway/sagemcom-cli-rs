@@ -124,7 +124,7 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     let mut modem = runtime.block_on(FakeModem::start())?;
     modem.set_login_reply(Fixture::LoginAuthError);
     let url = modem.url();
-    let password = "UltraSecret-Pa55w0rd";
+    let password = "test-password-not-a-secret";
     let mut command = Command::cargo_bin("sagemcom")?;
     command.args([
         "--host",

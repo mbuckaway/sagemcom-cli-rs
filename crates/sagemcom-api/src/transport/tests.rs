@@ -352,7 +352,7 @@ fn test_reqwest_transport_with_insecure_reports_verification_disabled() -> Resul
 
 const LOGIN_ACTION_JSON: &str = r#"{"id":0,"method":"logIn","parameters":{"user":"admin","persistent":true,"session-options":{"nss":[{"name":"gtw","uri":"http://sagemcom.com/gateway-data"}],"language":"ident","context-flags":{"get-content-name":true,"local-time":true},"capability-depth":2,"capability-flags":{"name":true,"default-value":false,"restriction":true,"description":false},"time-format":"ISO_8601","write-only-string":"_XMO_WRITE_ONLY_","undefined-write-only-string":"_XMO_UNDEFINED_WRITE_ONLY_"}}}"#;
 
-const AUTH_KEY: &str = "0123456789abcdef";
+const AUTH_KEY: &str = "test-auth-key";
 
 #[test]
 fn test_wire_envelope_compact_matches_oracle()
@@ -371,7 +371,7 @@ fn test_wire_envelope_compact_matches_oracle()
     let expected = [
         r#"{"request":{"id":0,"session-id":0,"priority":true,"actions":["#,
         LOGIN_ACTION_JSON,
-        r#"],"cnonce":123456,"auth-key":"0123456789abcdef"}}"#,
+        r#"],"cnonce":123456,"auth-key":"test-auth-key"}}"#,
     ]
     .concat();
 
