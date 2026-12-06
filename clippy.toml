@@ -1,0 +1,16 @@
+# Function size and complexity gates from CODINGSTANDARDS-RUST.md.
+too-many-lines-threshold = 50
+too-many-arguments-threshold = 3
+excessive-nesting-threshold = 4
+cognitive-complexity-threshold = 15
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+
+# Only the configuration module reads the environment.
+disallowed-methods = [
+  { path = "std::env::var", reason = "only the configuration module reads the environment" },
+  { path = "std::env::var_os", reason = "only the configuration module reads the environment" },
+]

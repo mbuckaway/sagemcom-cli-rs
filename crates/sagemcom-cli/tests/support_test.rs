@@ -1,0 +1,515 @@
+// SPDX-License-Identifier: MIT
+
+//! Prove the in-process fake modem records requests and each failure mode.
+
+pub mod support;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use support::{FakeModem, Fixture, Mode, REQUEST_PATH};
+
+/// Set the client-side bound for a mode that never replies.
+const TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Hold one raw HTTP reply.
+struct Reply {
+    /// Set the numeric HTTP status.
+    status: u16,
+    /// Hold the raw reply body.
+    body: Vec<u8>,
+}
+
+/// Build one `getValue` envelope with a hand-written action.
+fn get_value_body(xpath: &str) -> String {
+    request_body(&json!({
+        "request": {
+            "id": 7,
+            "session-id": 12345,
+            "priority": false,
+            "actions": [{
+                "id": 0,
+                "method": "getValue",
+                "xpath": xpath,
+                "options": {}
+            }],
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
+/// Build one `logIn` envelope with a hand-written action.
+fn login_body() -> String {
+    request_body(&json!({
+        "request": {
+            "id": 1,
+            "session-id": -1,
+            "priority": true,
+            "actions": [{
+                "id": 0,
+                "method": "logIn",
+                "parameters": {"user": "ad min"}
+            }],
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
+/// Build one `logOut` envelope with a hand-written action.
+fn logout_body() -> String {
+    request_body(&json!({
+        "request": {
+            "id": 2,
+            "session-id": 12345,
+            "priority": false,
+            "actions": [{"id": 0, "method": "logOut"}],
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
+/// Build one envelope with an unrecognised action method.
+fn unknown_body() -> String {
+    request_body(&json!({
+        "request": {
+            "id": 3,
+            "session-id": 12345,
+            "priority": false,
+            "actions": [{"id": 0, "method": "setValue"}],
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
+/// Percent-encode the JSON and wrap it in the single `req` form field.
+fn request_body(envelope: &Value) -> String {
+    format!("req={}", percent_encode(&envelope.to_string()))
+}
+
+/// Percent-encode one form component the way the transport does.
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                encoded.push('%');
+                encoded.push(hex_digit(byte >> 4));
+                encoded.push(hex_digit(byte & 0x0f));
+            }
+        }
+    }
+    encoded
+}
+
+/// Return the upper-case hexadecimal digit for a nibble.
+fn hex_digit(nibble: u8) -> char {
+    match nibble {
+        0..=9 => char::from(b'0' + nibble),
+        _ => char::from(b'A' + (nibble - 10)),
+    }
+}
+
+/// Return the loopback address of a fake modem URL.
+fn address_of(url: &str) -> Result<&str, std::io::Error> {
+    url.strip_prefix("http://")
+        .ok_or_else(|| invalid_data("the URL has no http prefix"))
+}
+
+/// Build one invalid-data I/O error.
+fn invalid_data(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
+
+/// Send one form POST and read the whole reply.
+async fn post(url: &str, body: &str) -> Result<Reply, Box<dyn std::error::Error>> {
+    let address = address_of(url)?;
+    let mut stream = TcpStream::connect(address).await?;
+    let request = format!(
+        "POST {REQUEST_PATH} HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n\
+         {body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    Ok(parse_reply(&raw)?)
+}
+
+/// Split one raw HTTP reply into its status and body.
+fn parse_reply(raw: &[u8]) -> Result<Reply, std::io::Error> {
+    let boundary = b"\r\n\r\n";
+    let position = raw
+        .windows(boundary.len())
+        .position(|window| window == boundary)
+        .ok_or_else(|| invalid_data("the reply has no header boundary"))?;
+    let head = raw
+        .get(..position)
+        .ok_or_else(|| invalid_data("the reply head is missing"))?;
+    let body = raw
+        .get(position + boundary.len()..)
+        .ok_or_else(|| invalid_data("the reply body is missing"))?;
+    let head =
+        std::str::from_utf8(head).map_err(|_| invalid_data("the reply head is not UTF-8"))?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| invalid_data("the reply status is missing"))?;
+    Ok(Reply {
+        status,
+        body: body.to_vec(),
+    })
+}
+
+#[tokio::test]
+async fn test_fake_modem_start_records_get_value_request() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+    let body = get_value_body("Device/WiFi/Radios/Radio%5B%40uid%3D%271%27%5D/Status");
+
+    // Act
+    let reply = post(&url, &body).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), Fixture::XpathValue.body().as_bytes());
+    assert!(modem.url().starts_with("http://127.0.0.1:"));
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded.first().map(|request| request.method.as_str()),
+        Some("getValue")
+    );
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.xpath.as_deref()),
+        Some("Device/WiFi/Radios/Radio[@uid='1']/Status")
+    );
+    assert_eq!(
+        recorded.first().map(|request| request.action_count),
+        Some(1)
+    );
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.request.pointer("/request/id"))
+            .and_then(Value::as_i64),
+        Some(7)
+    );
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.request.pointer("/request/priority"))
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_login_returns_the_login_success_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &login_body()).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::LoginSuccess.body().as_bytes()
+    );
+    assert_eq!(
+        recorded.first().map(|request| request.method.as_str()),
+        Some("logIn")
+    );
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.xpath.as_deref()),
+        None
+    );
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request
+                .request
+                .pointer("/request/actions/0/parameters/user"))
+            .and_then(Value::as_str),
+        Some("ad min")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_logout_returns_the_logged_out_reply()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &logout_body()).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), Fixture::LoggedOut.body().as_bytes());
+    assert_eq!(
+        recorded.first().map(|request| request.method.as_str()),
+        Some("logOut")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_unknown_method_returns_bad_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &unknown_body()).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 400);
+    assert_eq!(
+        recorded.first().map(|request| request.method.as_str()),
+        Some("setValue")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_refused_stops_the_listener() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    let address = address_of(&modem.url())?.to_owned();
+    modem.set_mode(Mode::Refused);
+    tokio::task::yield_now().await;
+
+    // Act
+    let kind = TcpStream::connect(address)
+        .await
+        .err()
+        .map(|error| error.kind());
+
+    // Assert
+    assert_eq!(kind, Some(std::io::ErrorKind::ConnectionRefused));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_fake_modem_timeout_holds_the_request() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_mode(Mode::Timeout);
+    let url = modem.url();
+    let body = get_value_body("Device/WiFi/Status");
+    let mut request = Box::pin(post(&url, &body));
+
+    // Act
+    let early = tokio::time::timeout(TIMEOUT / 2, &mut request).await;
+
+    // Assert
+    assert_eq!(
+        early.err().map(drop),
+        Some(()),
+        "the fake modem replied inside the early window instead of holding the request"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_status500_returns_500() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_mode(Mode::Status500);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/WiFi/Status")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 500);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_invalid_json_returns_not_json() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_mode(Mode::InvalidJson);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/WiFi/Status")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), b"not json");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_non_utf8_returns_a_0xff_byte() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_mode(Mode::NonUtf8);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/WiFi/Status")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains(&0xff));
+    assert!(std::str::from_utf8(&reply.body).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_drop_stops_the_listener() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let address = address_of(&modem.url())?.to_owned();
+
+    // Act
+    drop(modem);
+    tokio::task::yield_now().await;
+
+    // Assert
+    let kind = TcpStream::connect(address)
+        .await
+        .err()
+        .map(|error| error.kind());
+    assert_eq!(kind, Some(std::io::ErrorKind::ConnectionRefused));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_malformed_req_returns_bad_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, "garbage&req=not-json").await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 400);
+    assert_eq!(recorded.len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_refused_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    let address = address_of(&modem.url())?.to_owned();
+    modem.set_mode(Mode::Refused);
+    modem.set_mode(Mode::Refused);
+    tokio::task::yield_now().await;
+
+    // Act
+    let kind = TcpStream::connect(address)
+        .await
+        .err()
+        .map(|error| error.kind());
+
+    // Assert
+    assert_eq!(kind, Some(std::io::ErrorKind::ConnectionRefused));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_lowercase_percent_escape_decodes() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device%2fStatus")).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.xpath.as_deref()),
+        Some("Device/Status")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_invalid_percent_escape_is_preserved()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device%ZZStatus")).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        recorded
+            .first()
+            .and_then(|request| request.xpath.as_deref()),
+        Some("Device%ZZStatus")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_login_auth_error_returns_the_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_login_reply(Fixture::LoginAuthError);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &login_body()).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::LoginAuthError.body().as_bytes()
+    );
+    Ok(())
+}

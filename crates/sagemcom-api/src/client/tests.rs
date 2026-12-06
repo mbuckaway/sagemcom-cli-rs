@@ -1,0 +1,840 @@
+// SPDX-License-Identifier: MIT
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::{Client, ClientConfig, NonceSource, RandNonceSource, endpoint};
+use crate::errors::ApiError;
+use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+const USER: &str = "admin";
+const PASSWORD: &str = "s3cret";
+const NONCE: u32 = 123_456;
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/python-sagemcom-api")
+        .join(name);
+    std::fs::read(&path).expect("fixture is readable")
+}
+
+fn config() -> ClientConfig {
+    ClientConfig {
+        host: "192.168.1.1".to_owned(),
+        user: USER.to_owned(),
+        password: PASSWORD.to_owned(),
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder queue holds a Result so a test can seed a transport failure"
+)]
+fn ok_response(body: Vec<u8>) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse { status: 200, body })
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder queue holds a Result so a test can seed a transport failure"
+)]
+fn status_response(status: u16) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse {
+        status,
+        body: Vec::new(),
+    })
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the call site builds a literal action list that the JSON macro consumes"
+)]
+fn reply(request_description: &str, actions: Vec<Value>) -> Vec<u8> {
+    json!({
+        "reply": {
+            "error": {"description": request_description},
+            "actions": actions,
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the call site builds a literal parameters object"
+)]
+fn no_err_action(parameters: Value) -> Value {
+    json!({
+        "error": {"description": "XMO_NO_ERR"},
+        "callbacks": [{"parameters": parameters}],
+    })
+}
+
+fn error_action(description: &str) -> Value {
+    json!({"error": {"description": description}})
+}
+
+fn non_utf8_login_reply() -> Vec<u8> {
+    let mut body = br#"{"reply":{"error":{"description":"XMO_REQUEST_NO_ERR"},"actions":[{"error":{"description":"XMO_NO_ERR"},"callbacks":[{"parameters":{"id":7,"nonce":"ab"#.to_vec();
+    body.push(0xFF);
+    body.extend_from_slice(br#"cd"}}]}]}}"#);
+    body
+}
+
+#[derive(Default)]
+struct RecorderState {
+    requests: Vec<HttpRequest>,
+    responses: VecDeque<Result<HttpResponse, TransportError>>,
+}
+
+#[derive(Clone, Default)]
+struct Recorder {
+    state: Arc<Mutex<RecorderState>>,
+}
+
+impl Recorder {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.state.lock().expect("recorder lock").requests.clone()
+    }
+}
+
+struct RecordingTransport {
+    recorder: Recorder,
+}
+
+impl RecordingTransport {
+    fn new(responses: Vec<Result<HttpResponse, TransportError>>) -> Self {
+        Self {
+            recorder: Recorder {
+                state: Arc::new(Mutex::new(RecorderState {
+                    requests: Vec::new(),
+                    responses: responses.into(),
+                })),
+            },
+        }
+    }
+
+    fn recorder(&self) -> Recorder {
+        self.recorder.clone()
+    }
+}
+
+impl Transport for RecordingTransport {
+    fn execute(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        let response = {
+            let mut state = self
+                .recorder
+                .state
+                .lock()
+                .expect("recording transport lock");
+            state.requests.push(request);
+            state
+                .responses
+                .pop_front()
+                .expect("recording transport response queue")
+        };
+        Box::pin(async move { response })
+    }
+}
+
+struct SequenceNonceSource {
+    values: VecDeque<u32>,
+}
+
+impl SequenceNonceSource {
+    fn new(values: Vec<u32>) -> Self {
+        Self {
+            values: values.into(),
+        }
+    }
+}
+
+impl NonceSource for SequenceNonceSource {
+    fn next(&mut self) -> u32 {
+        self.values
+            .pop_front()
+            .expect("nonce sequence is exhausted")
+    }
+}
+
+fn decoded_request(request: &HttpRequest) -> Value {
+    let (name, value) = request.form.first().expect("one form field");
+    assert_eq!(name, "req");
+    serde_json::from_str(value).expect("req form field is JSON")
+}
+
+fn sent_requests(recorder: &Recorder) -> Vec<Value> {
+    recorder.requests().iter().map(decoded_request).collect()
+}
+
+fn request_body(request: &Value) -> &Value {
+    request.get("request").expect("request body is present")
+}
+
+#[tokio::test]
+async fn api_login_sha512() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_success.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.session.id, 12_345);
+    assert_eq!(client.session.nonce, "abcdef1234567890");
+    assert_eq!(client.session.request_id, 0);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let body = request_body(requests.first().expect("one request"));
+    assert_eq!(body.get("id").and_then(Value::as_i64), Some(0));
+    assert_eq!(body.get("priority").and_then(Value::as_bool), Some(true));
+    let actions = body
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    assert_eq!(actions.len(), 1);
+    let action = actions.first().expect("one action");
+    assert_eq!(action.get("method").and_then(Value::as_str), Some("logIn"));
+    assert_eq!(
+        action
+            .get("parameters")
+            .and_then(|parameters| parameters.get("user"))
+            .and_then(Value::as_str),
+        Some(USER)
+    );
+    let auth_key = body
+        .get("auth-key")
+        .and_then(Value::as_str)
+        .expect("auth key is a string");
+    assert_eq!(auth_key.len(), 128);
+}
+
+#[tokio::test]
+async fn api_login_auth_error() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_auth_error.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_get_value_roundtrip() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpath_value.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client
+        .get_value_by_xpath("Device/WiFi/Radios/Radio[@uid='1']/Status")
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = sent_requests(&recorder);
+    let body = request_body(requests.first().expect("one request"));
+    assert_eq!(body.get("id").and_then(Value::as_i64), Some(0));
+    assert_eq!(body.get("priority").and_then(Value::as_bool), Some(false));
+    let actions = body
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    assert_eq!(actions.len(), 1);
+    let action = actions.first().expect("one action");
+    assert_eq!(
+        action.get("method").and_then(Value::as_str),
+        Some("getValue")
+    );
+    assert_eq!(
+        action
+            .get("options")
+            .and_then(Value::as_object)
+            .map(serde_json::Map::len),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn api_logout_legacy() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    client.session.id = 12_345;
+    client.session.nonce = "abcdef1234567890".to_owned();
+    client.session.request_id = 3;
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.session.id, -1);
+    assert_eq!(client.session.nonce, "");
+    assert_eq!(client.session.request_id, -1);
+    let requests = sent_requests(&recorder);
+    let body = request_body(requests.first().expect("one request"));
+    assert_eq!(body.get("priority").and_then(Value::as_bool), Some(false));
+    let actions = body
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    assert_eq!(actions, &vec![json!({"id": 0, "method": "logOut"})]);
+}
+
+#[tokio::test]
+async fn api_http_400_maps_to_bad_request() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::BadRequest("http status 400".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_legacy_401_maps_to_unknown() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(401)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::Unknown("http status 401".to_owned())));
+}
+
+#[tokio::test]
+async fn api_http_404_maps_to_unsupported_host() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(404)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnsupportedHost("http status 404".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_invalid_session_resets() {
+    // Arrange
+    let transport =
+        RecordingTransport::new(vec![ok_response(fixture("login_invalid_session.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::InvalidSession(
+            "XMO_INVALID_SESSION_ERR".to_owned()
+        ))
+    );
+    assert_eq!(client.session.id, 0);
+    assert_eq!(client.session.nonce, "");
+    assert_eq!(client.session.request_id, -1);
+}
+
+#[tokio::test]
+async fn api_request_retry_error_maps() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_retry_error.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::LoginRetry("XMO_LOGIN_RETRY_ERR".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_tolerant_of_non_utf8_reply() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(non_utf8_login_reply())]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.session.id, 7);
+    assert_eq!(client.session.nonce, "ab\u{fffd}cd");
+}
+
+#[tokio::test]
+async fn api_request_id_increments() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_value.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    client
+        .get_value_by_xpath("Device/DeviceInfo/SerialNumber")
+        .await
+        .expect("first read succeeds");
+    client
+        .get_value_by_xpath("Device/DeviceInfo/SerialNumber")
+        .await
+        .expect("second read succeeds");
+
+    // Assert
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    let first = request_body(requests.first().expect("first request"));
+    let second = request_body(requests.get(1).expect("second request"));
+    assert_eq!(first.get("id").and_then(Value::as_i64), Some(0));
+    assert_eq!(second.get("id").and_then(Value::as_i64), Some(1));
+    assert_eq!(first.get("cnonce").and_then(Value::as_u64), Some(111));
+    assert_eq!(second.get("cnonce").and_then(Value::as_u64), Some(222));
+}
+
+#[test]
+fn client_config_debug_redacts_password() {
+    // Arrange
+    let config = config();
+
+    // Act
+    let rendered = format!("{config:?}");
+
+    // Assert
+    assert!(!rendered.contains(PASSWORD));
+    assert!(rendered.contains("<redacted>"));
+}
+
+#[tokio::test]
+async fn api_invalid_json_reply_is_protocol() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(b"not json".to_vec())]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn api_missing_error_description_is_protocol() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(
+        json!({"reply": {"error": {}}}).to_string().into_bytes(),
+    )]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol(
+            "reply.error.description is missing".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_missing_actions_is_protocol() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(
+        json!({"reply": {"error": {"description": "XMO_REQUEST_ACTION_ERR"}}})
+            .to_string()
+            .into_bytes(),
+    )]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol("reply.actions is missing".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_missing_action_error_is_protocol() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![json!({})],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol(
+            "action.error.description is missing".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_ok_description_is_success() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "Ok",
+        vec![no_err_action(json!({"value": "UP"}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+}
+
+#[tokio::test]
+async fn api_unknown_request_description_is_not_an_error() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_SOMETHING_ELSE",
+        vec![no_err_action(json!({"value": "UP"}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+}
+
+#[tokio::test]
+async fn api_scan_skips_no_err_actions() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![
+            no_err_action(json!({"id": 1, "nonce": "n"})),
+            error_action("XMO_AUTHENTICATION_ERR"),
+        ],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_all_no_err_actions_is_success() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![no_err_action(json!({"value": "UP"}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+}
+
+#[tokio::test]
+async fn api_request_level_authentication_maps() {
+    // Arrange
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_AUTHENTICATION_ERR", vec![]))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_request_level_access_restriction_maps() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_ACCESS_RESTRICTION_ERR",
+        vec![],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::AccessRestriction(
+            "XMO_ACCESS_RESTRICTION_ERR".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_request_level_max_session_maps() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_MAX_SESSION_COUNT_ERR",
+        vec![],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::MaximumSessionCount));
+}
+
+#[tokio::test]
+async fn api_request_level_login_retry_maps() {
+    // Arrange
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_LOGIN_RETRY_ERR", vec![]))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::LoginRetry("XMO_LOGIN_RETRY_ERR".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_connection_error_maps() {
+    // Arrange
+    let transport =
+        RecordingTransport::new(vec![Err(TransportError::Connection("refused".to_owned()))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::Connection("refused".to_owned())));
+}
+
+#[tokio::test]
+async fn api_transport_timeout_maps() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![Err(TransportError::Timeout)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::Timeout));
+}
+
+#[tokio::test]
+async fn api_login_missing_id_is_unauthorized() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({"nonce": "abc"}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unauthorized(
+            "login reply has no session id".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_login_missing_nonce_is_unauthorized() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({"id": 1}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unauthorized(
+            "login reply has no nonce".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_login_id_out_of_range_is_unauthorized() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({
+            "id": 2_147_483_648_i64,
+            "nonce": "abc",
+        }))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unauthorized(
+            "session id is out of range".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_get_value_missing_value_is_protocol() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol(
+            "reply has no parameters.value".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn api_logout_does_not_reset_on_failure() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    client.session.id = 12_345;
+    client.session.nonce = "abcdef1234567890".to_owned();
+    client.session.request_id = 3;
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::BadRequest("http status 400".to_owned()))
+    );
+    assert_eq!(client.session.id, 12_345);
+    assert_eq!(client.session.nonce, "abcdef1234567890");
+    assert_eq!(client.session.request_id, 4);
+}
+
+#[test]
+fn client_endpoint_accepts_http_scheme() {
+    // Act
+    let url = endpoint("http://192.168.1.1:8080");
+
+    // Assert
+    assert_eq!(url, "http://192.168.1.1:8080/cgi/json-req");
+}
+
+#[test]
+fn client_endpoint_accepts_https_scheme() {
+    // Act
+    let url = endpoint("https://192.168.1.1:8443");
+
+    // Assert
+    assert_eq!(url, "https://192.168.1.1:8443/cgi/json-req");
+}
+
+#[test]
+fn client_endpoint_defaults_to_http() {
+    // Act
+    let url = endpoint("192.168.1.1");
+
+    // Assert
+    assert_eq!(url, "http://192.168.1.1/cgi/json-req");
+}
+
+#[test]
+fn rand_nonce_source_stays_below_upper_limit() {
+    // Arrange
+    let mut source = RandNonceSource;
+
+    // Act
+    let nonce = source.next();
+
+    // Assert
+    assert!(nonce < 500_000);
+}

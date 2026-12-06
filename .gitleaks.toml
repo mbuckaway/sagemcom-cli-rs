@@ -2,3 +2,13 @@ title = "sagemcom-cli-rs"
 
 [extend]
 useDefault = true
+
+# The two oracle pin SHAs are public commit hashes, not secrets. They appear in
+# fixtures/python-sagemcom-api/manifest.json and docs/PARITY.md.
+[[allowlists]]
+description = "Public oracle pin SHAs recorded in the fixture manifest and the parity doc"
+regexTarget = "match"
+regexes = [
+  "3759c4c7c9d17a7d104587655f59173128aa16d1",
+  "2a1303c0e5c1b9fd779a87623be5ab954aae6255",
+]

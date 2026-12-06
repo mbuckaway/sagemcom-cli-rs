@@ -1,0 +1,29 @@
+[package]
+name = "sagemcom-cli"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sagemcom"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+dotenvy = { workspace = true }
+sagemcom-api = { path = "../sagemcom-api", version = "=0.1.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+assert_cmd = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -68,7 +68,8 @@ Rules:
 - One module per named idea. No file exists without a present caller.
 - `lib.rs` declares `#![forbid(unsafe_code)]`. Both binaries do the same.
 - The API crate never imports `clap`, `axum`, `tracing` or XDG helpers.
-- The CLI never imports `axum`, `getifaddrs`, `tokio::signal` or the daemon crate.
+- The CLI never imports `axum` in production code (dev-dependencies for the fake modem are
+  allowed), `getifaddrs`, `tokio::signal` or the daemon crate.
 - The daemon does not import the CLI's command tree. It uses `clap` only for its own `init`,
   `install` and `uninstall` subcommands.
 

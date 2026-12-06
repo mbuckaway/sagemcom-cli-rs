@@ -23,7 +23,7 @@ the oracle pins themselves.
 
 | # | Sheet | Prompt | Epic | Phase(s) | Milestone | Status | Topic branch |
 |---:|---|---|---|---|---|---|---|
-| 00 | [`epic-task-sheets/00-RE0-walking-skeleton.md`](epic-task-sheets/00-RE0-walking-skeleton.md) | [`execution-prompts/00-RE0-walking-skeleton.md`](execution-prompts/00-RE0-walking-skeleton.md) | `RE0` | P0, P1, P2 | M0, M1 | `pending` | `topic/re0-walking-skeleton` |
+| 00 | [`epic-task-sheets/00-RE0-walking-skeleton.md`](epic-task-sheets/00-RE0-walking-skeleton.md) | [`execution-prompts/00-RE0-walking-skeleton.md`](execution-prompts/00-RE0-walking-skeleton.md) | `RE0` | P0, P1, P2 | M0, M1 | `in-progress` | `topic/re0-walking-skeleton` |
 | 01 | [`epic-task-sheets/01-RE1-request-pipeline.md`](epic-task-sheets/01-RE1-request-pipeline.md) | [`execution-prompts/01-RE1-request-pipeline.md`](execution-prompts/01-RE1-request-pipeline.md) | `RE1` | P1, P2 | M2 | `pending` | `topic/re1-request-pipeline` |
 | 02 | [`epic-task-sheets/02-RE2-auth-and-rest.md`](epic-task-sheets/02-RE2-auth-and-rest.md) | [`execution-prompts/02-RE2-auth-and-rest.md`](execution-prompts/02-RE2-auth-and-rest.md) | `RE2` | P1, P2 | M2 | `pending` | `topic/re2-auth-and-rest` |
 | 03 | [`epic-task-sheets/03-RE3-values-and-models.md`](epic-task-sheets/03-RE3-values-and-models.md) | [`execution-prompts/03-RE3-values-and-models.md`](execution-prompts/03-RE3-values-and-models.md) | `RE3` | P1, P2 | M3 | `pending` | `topic/re3-values-and-models` |
@@ -49,7 +49,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 
 | Epic | Status | Branch / PR | Dependencies green? |
 |---|---|---|---|
-| `RE0` | `pending` | — | `yes` (no dependency) |
+| `RE0` | `in-progress` | [#10](https://github.com/mbuckaway/sagemcom-cli-rs/pull/10) (`topic/re0-walking-skeleton`, green) | `yes` (no dependency) |
 | `RE1` | `pending` | — | `no` (`RE0`) |
 | `RE2` | `pending` | — | `no` (`RE1`) |
 | `RE3` | `pending` | — | `no` (`RE1`, `RE2`) |

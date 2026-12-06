@@ -1,0 +1,35 @@
+live-read transcript - sagemcom-cli-rs
+oracle pins (docs/PINS.md):
+  python-sagemcom-api v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1
+  saltrouter-cli 2a1303c0e5c1b9fd779a87623be5ab954aae6255
+run (UTC): 2026-12-06T21:04:58Z
+host: http://<redacted-ipv4>
+user: <redacted-user>
+binary: /Users/mark/src/sagemcom-cli-rs/target/debug/sagemcom
+note: each step runs logIn (SHA512) then getValue.
+
+step 1: firmware/software version
+xpath: Device/DeviceInfo/SoftwareVersion
+command: SAGEMCOM_PASSWORD=<redacted> /Users/mark/src/sagemcom-cli-rs/target/debug/sagemcom --host http://<redacted-ipv4> --user <redacted-user> get Device/DeviceInfo/SoftwareVersion
+exit status: 0
+stdout:
+"2.14.1"
+stderr:
+
+
+step 2: requested xpath
+xpath: Device/DeviceInfo/ModelName
+command: SAGEMCOM_PASSWORD=<redacted> /Users/mark/src/sagemcom-cli-rs/target/debug/sagemcom --host http://<redacted-ipv4> --user <redacted-user> get Device/DeviceInfo/ModelName
+exit status: 0
+stdout:
+"5689"
+stderr:
+
+
+step 3: WAN xpath
+xpath: Device/IP/Interfaces/Interface[Alias="IP_DATA"]
+command: SAGEMCOM_PASSWORD=<redacted> /Users/mark/src/sagemcom-cli-rs/target/debug/sagemcom --host http://<redacted-ipv4> --user <redacted-user> get Device/IP/Interfaces/Interface\[Alias=\"IP_DATA\"\]
+exit status: 0
+stdout:
+{"Interface":{"uid":2,"Enable":true,"StoppedBy":"","Status":"UP","Alias":"IP_DATA","Name":"Device/IP/Interfaces/Interface[IP_DATA]","LastChange":88255,"LowerLayers":"Device/PPP/Interfaces/Interface[PPP_DATA]","IfcName":"ppp0","LastStatsReset":0,"ResetStats":false,"IPv4Enable":true,"IPv6Enable":true,"ULAEnable":false,"Alias_id":-1,"Router":"Device/Routing/Routers/Router[DEFAULT]","Reset":false,"MaxMTUSize":1500,"CurrentMTUSize":1492,"Type":"NORMAL","Loopback":false,"AutoIPEnable":false,"DHCPRelease":false,"IPv4Addresses":[{"uid":1,"Enable":true,"Alias":"IP_DATA_ADDRESS","IPAddress":"<redacted-ipv4>","SubnetMask":"<redacted-ipv4>","IPGateway":"<redacted-ipv4>","Dns":"<redacted-ipv4>,<redacted-ipv4>","AddressingType":"IPCP","Status":"ENABLED"}],"IPv6Addresses":[{"uid":1,"Enable":true,"Status":"ENABLED","IPAddressStatus":"PREFERRED","Alias":"LINK_LOCAL","IPAddress":"<redacted-ipv6>","Origin":"AUTOCONFIGURED","Prefix":"Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[LINK_LOCAL]","PreferredLifetime":"0-12-31T18:59:59-0500","ValidLifetime":"0-12-31T18:59:59-0500","Anycast":false},{"uid":3,"Enable":true,"Status":"ENABLED","IPAddressStatus":"PREFERRED","Alias":"DHCPV6_3","IPAddress":"<redacted-ipv6>","Origin":"AUTOCONFIGURED","Prefix":"Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=2]","PreferredLifetime":"2026-12-12T15:34:19-0500","ValidLifetime":"2027-01-04T15:34:19-0500","Anycast":false},{"uid":4,"Enable":true,"Status":"ENABLED","IPAddressStatus":"PREFERRED","Alias":"DHCPV6_4","IPAddress":"<redacted-ipv6>","Origin":"AUTOCONFIGURED","Prefix":"Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=4]","PreferredLifetime":"2026-12-12T15:34:19-0500","ValidLifetime":"2027-01-04T15:34:19-0500","Anycast":false}],"IPv6Prefixes":[{"uid":1,"Enable":true,"Status":"ENABLED","PrefixStatus":"PREFERRED","Alias":"LINK_LOCAL","Prefix":"<redacted-ipv6>/64","Origin":"AUTOCONFIGURED","StaticType":"STATIC","ParentPrefix":"","ChildPrefixBits":"","OnLink":false,"Autonomous":false,"PreferredLifetime":"0-12-31T18:59:59-0500","ValidLifetime":"0-12-31T18:59:59-0500"},{"uid":2,"Enable":true,"Status":"ENABLED","PrefixStatus":"PREFERRED","Alias":"IAPD_2","Prefix":"<redacted-ipv6>/64","Origin":"ROUTERADVERTISEMENT","StaticType":"INAPPLICABLE","ParentPrefix":"Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=2]","ChildPrefixBits":"","OnLink":true,"Autonomous":true,"PreferredLifetime":"2026-12-12T15:34:19-0500","ValidLifetime":"2027-01-04T15:34:19-0500"},{"uid":4,"Enable":true,"Status":"ENABLED","PrefixStatus":"PREFERRED","Alias":"IAPD_4","Prefix":"<redacted-ipv6>/64","Origin":"ROUTERADVERTISEMENT","StaticType":"INAPPLICABLE","ParentPrefix":"Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=4]","ChildPrefixBits":"","OnLink":true,"Autonomous":true,"PreferredLifetime":"2026-12-12T15:34:19-0500","ValidLifetime":"2027-01-04T15:34:19-0500"},{"uid":5,"Enable":true,"Status":"ENABLED","PrefixStatus":"PREFERRED","Alias":"IAPD_5","Prefix":"<redacted-ipv6>/56","Origin":"PREFIXDELEGATION","StaticType":"INAPPLICABLE","ParentPrefix":"","ChildPrefixBits":"","OnLink":false,"Autonomous":false,"PreferredLifetime":"2026-12-05T17:34:19-0500","ValidLifetime":"2026-12-05T19:34:19-0500"}],"Stats":{"BytesSent":"21749412855","BytesReceived":"23318811268","PacketsSent":"23910662","PacketsReceived":"24484827","ErrorsSent":0,"ErrorsReceived":0,"DiscardPacketsSent":0,"DiscardPacketsReceived":0,"CollisionsPackets":0,"UnicastPacketsSent":"0","UnicastPacketsReceived":"0","MulticastPacketsSent":"0","MulticastPacketsReceived":"0","BroadcastPacketsSent":"0","BroadcastPacketsReceived":"0","UnknownProtoPacketsReceived":0,"RetransCount":0}}}
+stderr:
