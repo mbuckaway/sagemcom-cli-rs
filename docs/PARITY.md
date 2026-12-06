@@ -163,7 +163,7 @@ with the reason in `rationale`; a byte gate is never silently downgraded.
    `float.__repr__` (shortest round-trip). Rust `serde_json` uses `ryu`; exponent spelling and
    integer-valued floats can differ (`1e+20` vs `1e20`, `1.0` vs `1`). The oracle's compact
    serialisation is `json.dumps(..., separators=(",", ":"))` (`client.py:310`, `sr_client.py:208`,
-   `output.py:118`). Open item: `DESIGN.md:1094` (§17.8). A byte fixture must include a float
+   `output.py:118`). Open item: `DESIGN.md:1132` (§17.8). A byte fixture must include a float
    **if the surface can emit one** and assert the exact spelling; a float-free surface states that
    condition (a) is vacuous. If the spelling cannot be proven, the row is `semantic`.
 2. **Key ordering matches Python insertion order.** Python dicts preserve insertion order, and the
@@ -191,10 +191,10 @@ proves them or the condition that is still open.
 
 | Status | Meaning | Blocks cutover? |
 |---|---|---|
-| `match` | The named in-gate target test passes against the committed oracle fixture at the declared tier. The test is not `#[ignore]`d, filtered, feature-gated off, or excluded from the gate. | No |
+| `match` | The named target test passes against the committed oracle fixture at the declared tier, and the test runs in the CI unit gate (`-P unit`) **or** in a local release gate (`-P functional`/`-P integration`, run before a tag per `CI-AND-RELEASE.md` §4.9). The test is not `#[ignore]`d, filtered, feature-gated off, or excluded from its gate. | No |
 | `fixed` | A deliberate divergence: an `RD-n`, a divergence entry, a target regression test in the gate, and the source defect/decision recorded (§7.1). | No, if complete |
 | `mismatch` | Observed divergence with no sanctioned decision. | **Yes** |
-| `unverified` | No committed fixture plus named in-gate test, or the named test is not green. | **Yes** |
+| `unverified` | No committed fixture plus a named test in its gate (CI unit or a local release gate), or the named test is not green. | **Yes** |
 
 A row is never parked `unverified` "for later": it gets a fixture and a gate test, or it becomes a
 named exclusion with a reason (§7.2). A `match` written ahead of a green gate test is a false green.
@@ -215,7 +215,7 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above.
 
 ---
 
@@ -230,7 +230,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | api | client | `login(host,user,pass,method)` → session `{id,nonce}`; legacy one `logIn` action with `priority: true`; REST `POST /api/v1/login`; `AUTO` legacy-first then REST fallback | `client.py:555 login`; pin: `PT test_client_basic.py:229 test_login_success`; `:258 test_login_authentication_error`; `:347 test_login_with_preconfigured_fixture` | `client.rs::Client::login` | `-P unit: api_login_sha512`; `-P integration: api_login_fake_modem` | byte | unverified | `[F]` `login_success`, `login_auth_error`; `[C]` REST login needs hardware; `AUTO` fallback mocked (`client.py:544-573`). |
-| api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P integration: api_logout_rest` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. |
+| api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P integration: api_logout_rest` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. The legacy method is owned by RT13; the REST path by RT32 (`RFR-1`). |
 | api | auth | `get_encryption_method()` → `EncryptionMethod` or `None`; probes `MD5 → MD5_NONCE → SHA512`, skips `NONE`, stops on lockout; REST returns `NONE`; resets session after success | `client.py:594`; pin: `PT test_encryption_method.py:11 test_detection_stops_when_router_locks_login`, `:23 test_detection_moves_on_after_authentication_error`; `PT test_client_basic.py:485`, `:504`, `:519`, `:540` | `auth.rs::detect_encryption_method` | `-P unit: api_encryption_probe_order`; `-P unit: api_encryption_lockout_stops` | semantic | unverified | Probe order and stop condition are behaviour; digest bytes are covered by the auth rows. `LoginRetryErrorException` is not caught in the loop, so it propagates and stops probing (`client.py:623-630`). |
 | api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: api_get_value_roundtrip`; `-P unit: api_xpath_percent_encoding` | byte | unverified | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. |
 | api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: api_get_values_by_xpaths`; `-P unit: api_unknown_path_suppression` | byte | unverified | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). |
@@ -286,7 +286,7 @@ action-level in `ActionErrorHandler`, and `XMO_INVALID_SESSION_ERR` in `client._
 | api | errors | transport status: 400 → `BadRequestException`, 404 → `UnsupportedHostException`, other non-200 → `UnknownException` | `client.py:254-266`; pin: **none for legacy status**; REST 400 `PT test_client_basic.py:126`, 401/403 `:149` | `errors.rs::from_transport_status` | `-P unit: transport_status_map` | semantic | unverified | REST and legacy are separate mappers; the legacy status map is source-only. |
 | api | errors | REST status: 401/403 → `UnauthorizedException`, 404 → `UnsupportedHostException`, 400 → `BadRequestException`, other → `UnknownException` | `client.py:383-402`; pin: `PT test_client_basic.py:126`, `:149` | `errors.rs::from_rest_status` | `-P unit: rest_status_map` | semantic | unverified | 204 returns `None`; non-JSON 200 returns text (`client.py:384-391`). |
 | api | errors | `ignore_unknown_paths` suppresses `XMO_INVALID_PATH_ERR` and `XMO_UNKNOWN_PATH_ERR` only; other action errors still raise | `action_error_exception_handler.py:60-65`; pin: `PT test_client_basic.py:997`, `:1056`, `:1172` | `action.rs::ActionOutcome`; `errors.rs` | `-P unit: ignore_unknown_paths_only` | semantic | unverified | A request-level auth error must not be masked by an action placeholder (`PT test_client_basic.py:1191`). |
-| api | errors | `AuthenticationException <: UnauthorizedException`; preserve catch-equivalence with `is_unauthorized()` | `exceptions.py:30`; pin: **none** | `errors.rs::ApiError::is_unauthorized` | `-P unit: auth_is_unauthorized` | semantic | unverified | Rust has no inheritance; the helper covers both variants (`DESIGN.md:953-955`). |
+| api | errors | `AuthenticationException <: UnauthorizedException`; preserve catch-equivalence with `is_unauthorized()` | `exceptions.py:30`; pin: **none** | `errors.rs::ApiError::is_unauthorized` | `-P unit: auth_is_unauthorized` | semantic | unverified | Rust has no inheritance; the helper covers both variants (`DESIGN.md:989-991`). |
 | **Total** | **13 rows** | — | — | — | — | — | **0 match / 13 unverified** | The golden map test pins eight descriptions; transport status and hierarchy are source-only. |
 
 ### 3.4 Models
@@ -306,7 +306,7 @@ action-level in `ActionErrorHandler`, and `XMO_INVALID_SESSION_ERR` in `client._
 
 Citation base: `cli.py`, `sr_client.py`, `output.py`, `config.py` at `2a1303c`. The target is
 `crates/sagemcom-cli/src/commands.rs`; every leaf routes through the shared command module
-(`DESIGN.md:780-804`). The command tree is **70 leaf commands + 10 groups** (counted from the
+(`DESIGN.md:799-827`). The command tree is **70 leaf commands + 10 groups** (counted from the
 decorators at `cli.py:236-1710`; `source-inventory.md:107-111`). The 10 groups are `host`, `wifi`,
 `dhcp`, `portfw`, `dmz`, `firewall`, `ddns`, `upnp`, `diag`, `system`; the 70 leaves are the
 top-level commands plus the group leaves.
@@ -342,22 +342,22 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | root | `commands` → `[{cmd,args,opts,help}]` for every Click node | `cli.py:267 commands_cmd`; pin: `ST:88 test_commands_lists_everything` (subset) | `commands.rs::cmd_commands` | `-P functional: cli_commands` | semantic | unverified | `[T]` subset; Click's tree is not cloned, so the shape is a semantic port (`DESIGN.md:862-865`). |
-| cli | root | `paths TERMS...` → `[{name,xpath}]` filtered case-insensitively; all terms must match | `cli.py:300 paths_cmd`, `:296 _catalog`; pin: `ST:94 test_paths_catalog_search` | `commands.rs::cmd_paths` | `-P functional: cli_paths_search` | byte | unverified | `[T]`; `gui_xpaths.json` is 368,674 bytes / 3,421 entries (`source-inventory.md:98-100`), provenance unresolved (`[X]`); not bundled until assessed. |
+| cli | root | `commands` → `[{cmd,args,opts,help}]` for every Click node | `cli.py:267 commands_cmd`; pin: `ST:88 test_commands_lists_everything` (subset) | `commands.rs::cmd_commands` | `-P functional: cli_commands` | semantic | unverified | `[T]` subset; Click's tree is not cloned, so the shape is a semantic port (`DESIGN.md:896-897`). |
+| cli | root | `paths TERMS...` → `[{name,xpath}]` filtered case-insensitively; all terms must match | `cli.py:300 paths_cmd`, `:296 _catalog`; pin: `ST:94 test_paths_catalog_search` | `commands.rs::cmd_paths` | `-P functional: cli_paths_search` | byte | unverified | `[T]`; `gui_xpaths.json` is 368,674 bytes / 3,419 entries (`source-inventory.md:98-100`), provenance unresolved (`[X]`); not bundled until assessed. |
 | cli | raw | `get XPATH...` → one value, or `{xpath: value}` for several; multi-match predicate returns a list | `cli.py:319 get_cmd`; pin: `ST:32 test_get_scalar`, `ST:70 test_router_error_exit_code` | `commands.rs::cmd_get` | `-P functional: cli_get` | semantic | unverified | `[T]`; arbitrary router JSON can contain floats; the scalar `UpTime` case is byte-checkable. |
 | cli | raw | `tree XPATH -d N` → shape-only summary (`{N keys}`, `[N items]`, first item) | `cli.py:335 tree_cmd`, `output.py:145-161 summarize`; pin: none | `commands.rs::cmd_tree` | `-P functional: cli_tree` | semantic | unverified | `[X]`; the summary strings are Python-specific (`output.py:149-160`). |
 | cli | raw | `describe XPATH...` → value/type/writable/kind/enum/min/max/pattern/default | `cli.py:344 describe_cmd`; pin: `ST:82 test_describe` | `commands.rs::cmd_describe` | `-P functional: cli_describe` | semantic | unverified | `[T]`; capability values may include floats (`cli.py:367-371`), so condition (a) applies. |
-| cli | raw | `set XPATH VALUE -t auto/str/int/bool/json [--dry-run]` → action or ack; `parse_value` semantics | `cli.py:376 set_cmd`, `:170-188 parse_value`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::cmd_set` | `-P functional: cli_set_dry_run`; `-P functional: cli_set_action` | byte | unverified | `[T]` dry-run sends nothing; byte only when the value's float spelling is proven. |
-| cli | raw | `add XPATH VALUE_JSON [--uid] [--dry-run]` → `addChild` action or ack | `cli.py:395 add_cmd`; pin: none | `commands.rs::cmd_add` | `-P functional: cli_add_dry_run` | byte | unverified | `[D]` action shape; no oracle test. |
+| cli | raw | `set XPATH VALUE -t auto/str/int/bool/json [--dry-run]` → action or ack; `parse_value` semantics | `cli.py:376 set_cmd`, `:170-188 parse_value`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::cmd_set` | `-P functional: cli_set_dry_run`; `-P functional: cli_set_action` | semantic | unverified | `[T]` dry-run sends nothing; float repr unproven (RT04 corpus); promote after the corpus passes. |
+| cli | raw | `add XPATH VALUE_JSON [--uid] [--dry-run]` → `addChild` action or ack | `cli.py:395 add_cmd`; pin: none | `commands.rs::cmd_add` | `-P functional: cli_add_dry_run` | semantic | unverified | `[D]` action shape; no oracle test; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | raw | `delete XPATH [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:406 delete_cmd`; pin: none | `commands.rs::cmd_delete` | `-P functional: cli_delete_confirm` | byte | unverified | `[D]`; confirmation path `cli.py:134-140`. |
-| cli | raw | `rpc XPATH METHOD [KEY=VAL... or --json] [--dry-run] [--yes]` → RPC action or ack; `reboot`/`reinitialize` need `--yes` | `cli.py:416 rpc_cmd`; pin: none (client-level `SC:62` pins `reboot` source) | `commands.rs::cmd_rpc` | `-P functional: cli_rpc` | byte | unverified | `[D]`; `reboot` parameters are forced to `{"source":"GUI"}` (`cli.py:435`, `sr_client.py:328-331`). |
+| cli | raw | `rpc XPATH METHOD [KEY=VAL... or --json] [--dry-run] [--yes]` → RPC action or ack; `reboot`/`reinitialize` need `--yes` | `cli.py:416 rpc_cmd`; pin: none (client-level `SC:62` pins `reboot` source) | `commands.rs::cmd_rpc` | `-P functional: cli_rpc` | semantic | unverified | `[D]`; `reboot` parameters are forced to `{"source":"GUI"}` (`cli.py:435`, `sr_client.py:328-331`); float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | raw | `batch FILE [--dry-run] [--yes]` → per-action results; destructive actions need `--yes` | `cli.py:442 batch_cmd`; pin: none | `commands.rs::cmd_batch` | `-P functional: cli_batch` | semantic | unverified | `[X]`; arbitrary action JSON and results; destructive gate `cli.py:459-460`. |
 | cli | session | `login` → `{ok,host,user,session_id}` and caches the session | `cli.py:468 login_cmd`; pin: none (client `SC:8`) | `commands.rs::cmd_login` | `-P functional: cli_login` | byte | unverified | `[C]` read-only live login; output has no floats. |
 | cli | session | `logout` → `{ok:true}` and clears the cache | `cli.py:477 logout_cmd`; pin: none | `commands.rs::cmd_logout` | `-P functional: cli_logout` | byte | unverified | `[C]`; the legacy logout action has no source test. |
 | cli | overview | `status` → device, uptime, WAN, fiber, Wi-Fi, clients, CPU/memory summary | `cli.py:515 status_cmd`; pin: none | `commands.rs::cmd_status` | `-P functional: cli_status` | semantic | unverified | `[C]`; contains `mem_used_pct = round(..., 1)` (`cli.py:541`) and temperature, so float condition (a) applies. |
 | cli | overview | `info [--processes]` → scalars plus MemoryStatus/CPU/Temperatures/Processes | `cli.py:570 info_cmd`; pin: none | `commands.rs::cmd_info` | `-P functional: cli_info` | semantic | unverified | `[C]`; CPU/temperature values may be floats. |
 | cli | hosts | `hosts [-a] [--raw]` → compact rows or raw host objects; active only by default | `cli.py:591 hosts_cmd`; pin: `ST:37 test_hosts_active_only_and_fields`, `ST:43 test_where_and_tsv` | `commands.rs::cmd_hosts` | `-P functional: cli_hosts` | byte | unverified | `[T]`; row fields `uid/name/ip/mac/link/type/lease_s` (`cli.py:499-512`). |
-| cli | wan | `wan [--raw]` → `{status,ifname,link_up_s,ipv4[],ipv6[],ipv6_prefixes[],stats{}}` from `IP_DATA` | `cli.py:880 wan_cmd`; pin: none | `commands.rs::cmd_wan`; `models.rs::WanStatus` | `-P functional: cli_wan` | byte | unverified | `[C]` live `IP_DATA` capture; no floats in the projected shape (`cli.py:892-916`); this is the secondary oracle for `get_wan_status`. |
+| cli | wan | `wan [--raw]` → `{status,ifname,last_change_secs,ipv4[],ipv6[],ipv6_prefixes[],stats{}}` from `IP_DATA` | `cli.py:880 wan_cmd`; pin: none | `commands.rs::cmd_wan`; `models.rs::WanStatus` | `-P functional: cli_wan` | byte | unverified | `[C]` live `IP_DATA` capture; no floats in the projected shape (`cli.py:892-916`); this is the secondary oracle for `get_wan_status`. |
 | cli | wan | `fiber` → optical module status, rx/tx dBm, temperature, voltage, bias, alarms | `cli.py:920 fiber_cmd`; pin: none | `commands.rs::cmd_fiber` | `-P functional: cli_fiber` | semantic | unverified | `[C]`; `_milli` produces floats (`cli.py:931-935`), condition (a). |
 | cli | wan | `lan` → LAN IPv4, DHCP server state, pool settings | `cli.py:974 lan_cmd`; pin: none | `commands.rs::cmd_lan` | `-P functional: cli_lan` | byte | unverified | `[C]`; no floats in the projected shape. |
 | cli | services | `dns` → hostnames, local domains, servers, relay | `cli.py:1337 dns_cmd`; pin: none | `commands.rs::cmd_dns` | `-P functional: cli_dns` | byte | unverified | `[C]`; no floats. |
@@ -373,7 +373,7 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | host | `host show IDENT` → full host object | `cli.py:622 host_show`; pin: none | `commands.rs::host_show` | `-P functional: cli_host_show` | byte | unverified | `[C]`; ID resolution `cli.py:601-614`; `ST:49` pins resolution only for `rename`. |
+| cli | host | `host show IDENT` → full host object | `cli.py:622 host_show`; pin: none | `commands.rs::host_show` | `-P functional: cli_host_show` | semantic | unverified | `[C]`; ID resolution `cli.py:601-614`; `ST:49` pins resolution only for `rename`; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | host | `host rename IDENT NAME [--dry-run]` → set `UserFriendlyName` or ack | `cli.py:630 host_rename`; pin: `ST:49 test_host_resolution_prefers_active` | `commands.rs::host_rename` | `-P functional: cli_host_rename` | byte | unverified | `[T] [D]`; the test asserts `--dry-run` contains `@uid="2"` (`ST:49-52`). |
 | cli | host | `host set-type IDENT TYPE [--dry-run]` → set `UserDeviceType` or ack | `cli.py:641 host_set_type`; pin: none | `commands.rs::host_set_type` | `-P functional: cli_host_set_type` | byte | unverified | `[D]`; no oracle test. |
 | cli | host | `host forget IDENT [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:652 host_forget`; pin: none | `commands.rs::host_forget` | `-P functional: cli_host_forget_confirm` | byte | unverified | `[D]`; confirmation `cli.py:134-140`. |
@@ -472,7 +472,7 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | system | `system reboot [--dry-run] [--yes]` → `{ok:true}`; without `--yes` exits 6 | `cli.py:1619 system_reboot`; pin: `ST:61 test_destructive_needs_yes` | `commands.rs::system_reboot` | `-P functional: cli_system_reboot_confirm`; `-P smoke: operator_live_reboot` | byte | unverified | `[T] [D] [O]`; the oracle test uses a fake router; the live reboot is operator-only and not CI (`PINS.md:42-47`). |
 | cli | system | `system factory-reset [--mode] [--dry-run] [--yes]` → `reinitialize`; exit 6 without `--yes` | `cli.py:1628 system_factory_reset`; pin: none | `commands.rs::system_factory_reset` | `-P functional: cli_system_factory_reset_confirm` | byte | unverified | `[D] [O]`; destructive live action is operator-only. |
 | cli | system | `system password --new ... [--old] [--dry-run] [--yes]` → `changeClearPassword`; exit 6 without `--yes` | `cli.py:1643 system_password`; pin: none | `commands.rs::system_password` | `-P functional: cli_system_password_confirm` | byte | unverified | `[D] [O]`; old password from config/env (`cli.py:1651-1652`). |
-| cli | system | `system logs [--save] [--tail]` → download the log URI and write text | `cli.py:1667 system_logs`; pin: none | `commands.rs::system_logs` | `-P functional: cli_system_logs` | semantic | unverified | `[C]`; no `@output_options`; raw text; non-deterministic timestamps; the second GET has no status check (`cli.py:1681`). |
+| cli | system | `system logs [--save] [--tail]` → download the log URI and write text | `cli.py:1667 system_logs`; pin: none | `commands.rs::system_logs` | `-P functional: cli_system_logs` | semantic | unverified | `[C]`; no `@output_options`; raw text; non-deterministic timestamps; the second GET has no status check (`cli.py:1681`). `--save` writes mode 0600 and passes the redaction pass before write (target hardening; `DESIGN.md` §12.2); the log text is otherwise raw. |
 | cli | system | `system accounts` → `[{name,write[],read_only[]}]` | `cli.py:1692 system_accounts`; pin: none | `commands.rs::system_accounts` | `-P functional: cli_system_accounts` | byte | unverified | `[C]`; arrays of strings (`cli.py:1696-1710`). |
 | **Total** | **5 leaves** | — | — | — | — | — | **0 match / 5 unverified** | One oracle test (`reboot`); the rest need captures. |
 
@@ -480,9 +480,9 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | output | `-o json` (default) → compact JSON on stdout plus a trailing newline | `output.py:118`; pin: `ST:32 test_get_scalar`, `ST:37 test_hosts_active_only_and_fields` | `output.rs::render_json` | `-P unit: out_json_compact` | byte | unverified | Three conditions (§2.2); no float in the scalar fixture; float repr is OPEN (`DESIGN.md:1094`). |
+| cli | output | `-o json` (default) → compact JSON on stdout plus a trailing newline | `output.py:118`; pin: `ST:32 test_get_scalar`, `ST:37 test_hosts_active_only_and_fields` | `output.rs::render_json` | `-P unit: out_json_compact` | semantic | unverified | Three conditions (§2.2); float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | output | `-o pretty` → two-space-indented JSON on stdout | `output.py:97-98`; pin: none | `output.rs::render_pretty` | `-P unit: out_pretty` | semantic | unverified | Indentation is Python-specific (`DESIGN.md:386-388`). |
-| cli | output | `-o jsonl` → one compact JSON row per line; a non-list is one row | `output.py:99-101`; pin: none | `output.rs::render_jsonl` | `-P unit: out_jsonl` | byte | unverified | Same three conditions as compact JSON. |
+| cli | output | `-o jsonl` → one compact JSON row per line; a non-list is one row | `output.py:99-101`; pin: none | `output.rs::render_jsonl` | `-P unit: out_jsonl` | semantic | unverified | Same three conditions as compact JSON; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | output | `-o tsv` → header from the union of keys in first-seen order; tab/newline replaced in cells | `output.py:102-114`; pin: `ST:43 test_where_and_tsv` | `output.rs::render_tsv` | `-P unit: out_tsv` | semantic | unverified | Cell sanitising and key-union order are oracle-specific (`output.py:103-109`). |
 | cli | output | `-o raw` → a string as-is; other values through the cell renderer | `output.py:115-116`; pin: none | `output.rs::render_raw` | `-P unit: out_raw` | semantic | unverified | Pass-through. |
 | cli | output | errors → compact `{"error":{"type","message",...}}` on stderr plus a newline; `ensure_ascii=True` | `output.py:141-142`; pin: `ST:61`, `ST:70`, `ST:76` | `output.rs::emit_error` | `-P unit: out_error_json` | byte | unverified | ASCII escaping is the stderr side of condition (c); test with a non-ASCII message. |
@@ -491,13 +491,20 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | output | limit `-n` → truncate list rows only | `output.py:133-134`; pin: `ST:94` | `output.rs::limit_rows` | `-P unit: limit_rows` | semantic | unverified | Non-lists are unchanged. |
 | cli | output | project `-f` → keep dotted paths; list indexes allowed | `output.py:37-44`, `:135`; pin: `ST:37` | `output.rs::project_fields` | `-P unit: project_fields` | semantic | unverified | Missing paths become `None` (`output.py:24-34`). |
 | cli | exit | exit codes `0..7`: 0 success, 1 unexpected (defined, unwired), 2 usage, 3 auth, 4 router, 5 network, 6 confirmation, 7 not found | `cli.py:37`, `:208-230`, `:46-47`, `:135-140`, `:460`; pin: `ST:61`, `ST:70`, `ST:76` | `exit.rs::map_exit` | `-P functional: exit_codes` | byte | unverified | `EXIT_UNEXPECTED=1` has no raise path in the oracle (`grep` finds only the definition and the tuple); the target must not invent one. |
-| cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P functional: config_precedence` | semantic | unverified | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:872-896`) with no oracle row. |
+| cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P functional: config_precedence` | semantic | unverified | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:904-927`) with no oracle row. |
 | cli | cache | session cache under `$XDG_CACHE_HOME` or `~/.cache`, mode 0600, content `{session_id,nonce,request_id,created}`, no TTL, no lock | `sr_client.py:118-120`, `:123-128`, `:153-155`, `:162-184`; pin: `SC:20`, `SC:26` | `cache.rs::SessionCache` | `-P unit: cache_roundtrip`; `-P unit: cache_key_hmac` | semantic | unverified | Intended `fixed` `RD-2`: the file name uses keyed HMAC instead of the oracle's password-verifier derivation (`ADR-010`, `ARCHITECTURE.md:429-438`). |
 | cli | root | global flags `-o/-f/-w/-n/--show-secrets/--dry-run/--yes/--password/--host/--user/--config/--env-file` accepted globally and after the subcommand | `cli.py:59-93`, `:236-244`; pin: `ST:38` (`-f` after `hosts`), `ST:44` (`-o tsv` after `hosts`) | `cli.rs::GlobalArgs` | `-P functional: global_flags_anywhere` | semantic | unverified | Click callbacks mutate the root context (`cli.py:53-56`); the Rust equivalent is `clap` global args plus shared state. |
 | cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: destructive_requires_yes` | semantic | unverified | Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. |
 | cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: dry_run_sends_nothing` | byte | unverified | The action order and insertion order are part of the byte contract. |
 | cli | output | `--show-secrets` disables redaction only | `output.py:130`; pin: `ST:100` | `output.rs::emit` | `-P functional: show_secrets` | byte | unverified | No other pipeline change. |
 | **Total** | **17 rows** | — | — | — | — | — | **0 match / 17 unverified** | The output pipeline is the highest-leverage byte surface; float repr and per-stream escaping are the open conditions. |
+
+**Target-only CLI surface (not an oracle row; excluded from the 156 oracle total).** The oracle
+exposes only `verify_ssl`; these flags are new surface and change no oracle bytes.
+
+| area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
+|---|---|---|---|---|---|---|---|---|
+| cli | root | `--ca-cert <path>` adds a PEM trust anchor; `--insecure` disables certificate verification; both accepted before and after the subcommand | none (target-only; oracle seam is `verify_ssl`) | `cli.rs::GlobalArgs`; `transport.rs::ReqwestTransport` | `-P unit: tls_flags_wired` | semantic | unverified | `DESIGN.md` §3.2, §12.1, §12.6; RT11A; an unreadable PEM exits 2. Not part of the oracle cutover gate. |
 
 ### 4.5 Raw-action primitives (12 rows)
 
@@ -697,7 +704,7 @@ outside CI.
 4. **Verify recovery.** `reboot_count` incremented (or `up_time` reset), WAN up, and an internet
    site GET succeeds.
 5. **Record.** Capture the full pre/drop/recovery transcript, redacted. The operator also exercises
-   the daemon's `POST /v1/reboot` once (`DESIGN.md:758-765`).
+   the daemon's `POST /v1/reboot` once (`DESIGN.md:775-786`).
 
 The in-gate proof is the mocked test `-P functional: cli_system_reboot_confirm` and
 `-P unit: api_reboot_action`; the live test is `-P smoke: operator_live_reboot`, operator-run, not
@@ -771,18 +778,18 @@ silently ignored (`DESIGN.md:545-547`). The password is not a field; it comes fr
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
 | daemon | `daemon.interval_secs` int default `60`, validation `> 0` | `DESIGN.md:548-560` | `config.rs::DaemonConfig` | `-P unit: config_interval_positive` | semantic | unverified | A non-positive value fails fast at startup. |
-| daemon | `daemon.probe_timeout_secs` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:654-663` | `config.rs::DaemonConfig` | `-P unit: config_probe_timeout_positive` | semantic | unverified | Governs step 2 and each site GET. |
+| daemon | `daemon.probe_timeout_secs` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:659-668` | `config.rs::DaemonConfig` | `-P unit: config_probe_timeout_positive` | semantic | unverified | Governs step 2 and each site GET. |
 | daemon | `daemon.failure_threshold` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:629` | `config.rs::DaemonConfig` | `-P unit: config_threshold_positive` | semantic | unverified | Consecutive failed cycles before reboot. |
 | daemon | `daemon.reboot_cooldown_secs` int default `1800`, validation `>= 0` | `DESIGN.md:548-560`, `:631-634` | `config.rs::DaemonConfig` | `-P unit: config_cooldown_nonnegative` | semantic | unverified | Zero is allowed (no cooldown). |
-| daemon | `daemon.max_reboots_per_day` int default `12`, validation `> 0` | `DESIGN.md:548-560`, `:631-633` | `config.rs::DaemonConfig` | `-P unit: config_cap_positive` | semantic | unverified | Rolling 24 h window. |
+| daemon | `daemon.max_reboots_per_day` int default `12`, validation `> 0` | `DESIGN.md:548-560`, `:631-633` | `config.rs::DaemonConfig` | `-P unit: config_cap_positive` | semantic | unverified | In-memory rolling 24 h window; cleared on daemon restart (`DESIGN.md` §10.3), so the cap is per daemon lifetime. |
 | daemon | `daemon.interface` string default `"auto"`; `"auto"` or an existing interface | `DESIGN.md:555`, `:640-652` | `config.rs::DaemonConfig`; `probes.rs::local_link` | `-P unit: config_interface_auto_or_exists` | semantic | unverified | `"auto"` picks the first matching interface by name for determinism. |
 | daemon | `modem.host` string required, non-empty | `DESIGN.md:556`, `:572-575` | `config.rs::DaemonConfig` | `-P unit: config_host_required` | semantic | unverified | Missing host fails with a pointer to `sagemcom-daemon init`. |
 | daemon | `modem.port` int default `80`, validation `1..=65535` | `DESIGN.md:557` | `config.rs::DaemonConfig` | `-P unit: config_port_range` | semantic | unverified | Legacy `/cgi/json-req` port. |
 | daemon | `modem.user` string default `"admin"`, non-empty | `DESIGN.md:558` | `config.rs::DaemonConfig` | `-P unit: config_user_nonempty` | semantic | unverified | Same default as the CLI. |
 | daemon | `probes.sites` array default Google/Cloudflare/example, non-empty, each an absolute URL | `DESIGN.md:559`, `:564-570` | `config.rs::DaemonConfig` | `-P unit: config_sites_nonempty` | semantic | unverified | Site step fails only if **all** fail. |
-| daemon | `control.socket_path` string, platform default; parent writable | `DESIGN.md:560`, `:701-711` | `config.rs::DaemonConfig`; `control.rs` | `-P unit: config_socket_parent` | semantic | unverified | macOS `~/Library/Application Support/sagemcom/daemon.sock`; Linux `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`. |
+| daemon | `control.socket_path` string, platform default; parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) | `DESIGN.md:560`, `:706-716` | `config.rs::DaemonConfig`; `control.rs` | `-P unit: config_socket_parent` | semantic | unverified | macOS `~/Library/Application Support/sagemcom/daemon.sock`; Linux `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`. A parent with group/other access is rejected before bind. |
 | daemon | unknown keys are rejected | `DESIGN.md:545-547` | `config.rs::DaemonConfig` | `-P unit: config_unknown_key_rejected` | semantic | unverified | `deny_unknown_fields`. |
-| daemon | password from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`; missing → exit 3; never logged | `DESIGN.md:572-576`, `:665-674` | `config.rs::load_secret` | `-P functional: daemon_missing_password_exit3` | semantic | unverified | Wrapped in `secrecy::SecretString`; `expose_secret()` only at login. |
+| daemon | password from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`; missing → exit 3; never logged | `DESIGN.md:572-576`, `:670-679` | `config.rs::load_secret` | `-P functional: daemon_missing_password_exit3` | semantic | unverified | Wrapped in `secrecy::SecretString`; `expose_secret()` only at login. |
 | **Total** | **13 config rows** | — | — | — | — | **0 match / 13 unverified** | Config is validated before any probe. |
 
 ### 6.2 Ladder
@@ -792,10 +799,10 @@ queued (`DESIGN.md:192-202`). The rules that must not drift are `DESIGN.md:599-6
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | Link gate: `!LOOPBACK && UP && (IPv4 not 169.254/16 or IPv6 not fe80::/10)`; link down **skips** the cycle and leaves the counter unchanged | `DESIGN.md:640-652`, rule 1 `:601` | `probes.rs::local_link`; `ladder.rs::decide` | `-P unit: ladder_link_down_skips`; `-P unit: link_predicate` | semantic | unverified | A local cable/Wi-Fi fault must never reboot. |
-| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:654-663`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs` | `-P unit: ladder_modem_down_short_circuit` | semantic | unverified | TCP only; no ICMP. |
+| daemon | Link gate: `!LOOPBACK && UP && (IPv4 not 169.254/16 or IPv6 not fe80::/10)`; link down **skips** the cycle and leaves the counter unchanged | `DESIGN.md:645-657`, rule 1 `:601` | `probes.rs::local_link`; `ladder.rs::decide` | `-P unit: ladder_link_down_skips`; `-P unit: link_predicate` | semantic | unverified | A local cable/Wi-Fi fault must never reboot. |
+| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:659-668`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs` | `-P unit: ladder_modem_down_short_circuit` | semantic | unverified | TCP only; no ICMP. |
 | daemon | WAN: `client.get_wan_status()` with the API 15 s timeout; `Down` or a transport error counts; `Unknown` does not count by itself and the site step still runs | `DESIGN.md:590-596`, rules 4–5 `:604-605` | `ladder.rs::decide` | `-P unit: ladder_wan_down`; `-P unit: ladder_wan_unknown` | semantic | unverified | Depends on the API `get_wan_status` row. |
-| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:654-663` | `probes.rs::site_ok`; `ladder.rs` | `-P unit: ladder_sites_all_fail`; `-P integration: site_probe` | semantic | unverified | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. |
+| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:659-668` | `probes.rs::site_ok`; `ladder.rs` | `-P unit: ladder_sites_all_fail`; `-P integration: site_probe` | semantic | unverified | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. |
 | daemon | At most **one** failure per cycle even if WAN and sites both fail; success resets the counter to 0; cycles never overlap | `DESIGN.md:599-610`, `:192-202` | `ladder.rs::decide`; `policy.rs` | `-P unit: ladder_one_failure_per_cycle`; `-P functional: daemon_no_overlap` | semantic | unverified | The counter is the only state that drives a reboot. |
 | **Total** | **5 ladder rows** | — | — | — | — | **0 match / 5 unverified** | The ladder is a pure decision function plus two probes. |
 
@@ -808,51 +815,51 @@ queued (`DESIGN.md:192-202`). The rules that must not drift are `DESIGN.md:599-6
 |---|---|---|---|---|---|---|---|
 | daemon | Threshold: `consecutive_failures >= failure_threshold` → reboot; reset the counter to 0; enter cooldown | `DESIGN.md:629-633`, rule 7 `:608` | `policy.rs::decide` | `-P unit: policy_threshold_reboot` | semantic | unverified | Default 5 × 60 s ≈ 5 min of sustained failure. |
 | daemon | Cooldown: `now < cooldown_until` → no reboot; failures are logged but not counted; cooldown does not extend | `DESIGN.md:631-634`, rule 8 `:609` | `policy.rs::decide` | `-P unit: policy_cooldown_freeze` | semantic | unverified | A successful probe does not clear the cooldown (`DESIGN.md:634-635`). |
-| daemon | Rolling cap: count reboots with `now - t < 24 h`; `>= max_reboots_per_day` → no reboot | `DESIGN.md:631-633`, rule 9 `:610` | `policy.rs::window` | `-P unit: policy_cap_refuses` | semantic | unverified | The 13th reboot in 24 h is refused. |
-| daemon | Manual `POST /v1/reboot` ignores threshold and cooldown but is recorded in the rolling window and refused with 409 at the cap | `DESIGN.md:758-765` | `control.rs::reboot`; `policy.rs` | `-P integration: control_reboot_cap` | semantic | unverified | `confirm: true` is required; a stray `curl` cannot reboot. |
-| daemon | Kani: `decide` is total; a reboot is never returned while cooling down or at the cap; the counter stays within `0..=threshold` | `DESIGN.md:996-1002` | `policy.rs` | `-P unit: policy_totality`; Kani harness | semantic | unverified | Kani is a separate nightly job, not the normal gate (`DESIGN.md:1004`). |
+| daemon | Rolling cap: count reboots with `now - t < 24 h`; `>= max_reboots_per_day` → no reboot | `DESIGN.md:631-633`, rule 9 `:610` | `policy.rs::window` | `-P unit: policy_cap_refuses` | semantic | unverified | The 13th reboot in the daemon's lifetime window is refused; the in-memory window is cleared on restart, so the cap is per daemon lifetime. |
+| daemon | Manual `POST /v1/reboot` ignores threshold and cooldown but is recorded in the rolling window and refused with 409 at the cap | `DESIGN.md:775-786` | `control.rs::reboot`; `policy.rs` | `-P integration: control_reboot_cap` | semantic | unverified | `confirm: true` is required; a stray `curl` cannot reboot. |
+| daemon | Kani: `decide` is total; a reboot is never returned while cooling down or at the cap; the counter stays within `0..=threshold` | `DESIGN.md:1034-1036` | `policy.rs` | `-P unit: policy_totality`; Kani harness | semantic | unverified | Kani is a separate nightly job, not the normal gate (`DESIGN.md:1040`). |
 | **Total** | **5 policy rows** | — | — | — | — | **0 match / 5 unverified** | The policy is the safety boundary; a false reboot is the worst failure. |
 
 ### 6.4 Control plane
 
 `axum` JSON REST over a `tokio::net::UnixListener`; no TCP, no token, no TLS
-(`DESIGN.md:701-711`). The socket is mode 0600; a stale socket is unlinked before bind and on clean
+(`DESIGN.md:706-716`). The socket is mode 0600; a stale socket is unlinked before bind and on clean
 shutdown; peer uid is the boundary.
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | UDS lifecycle: parent 0700, unlink stale, bind, chmod 0600, unlink on shutdown; no TCP listener; optional peer-uid check | `DESIGN.md:701-711` | `control.rs::serve` | `-P integration: control_socket_lifecycle` | semantic | unverified | A live socket is never unlinked. |
-| daemon | `GET /v1/status` → 200 status snapshot: uptime, last_check, consecutive_failures, last_reboot, reboots_last_24h, cooldown_remaining_secs, wan_state, version | `DESIGN.md:715-743` | `control.rs::status`; `state.rs` | `-P integration: control_status` | semantic | unverified | Timestamps are UTC RFC 3339; no `chrono` (`DESIGN.md:745-747`). |
-| daemon | `GET /v1/config` → 200 effective config, secrets redacted | `DESIGN.md:715-722` | `control.rs::get_config` | `-P integration: control_config_get` | semantic | unverified | The password is not a config field. |
-| daemon | `PUT /v1/config` → partial patch, validate, persist atomically, swap in memory; `control.socket_path` → `restart_required: true`; absent fields keep values; `null` rejected | `DESIGN.md:749-756` | `control.rs::put_config` | `-P integration: control_config_put` | semantic | unverified | Invalid values → 400 with the CLI error envelope. |
-| daemon | `POST /v1/check` → run one cycle synchronously; 200 result; 409 when a cycle is already running; 502 on modem failure | `DESIGN.md:715-722`, `:192-202` | `control.rs::check` | `-P integration: control_check_busy` | semantic | unverified | `try_lock`; no queue. |
-| daemon | `POST /v1/reboot` → requires `{"confirm": true}`; 202 accepted; 400 without confirm; 409 at cap; 502 on modem failure | `DESIGN.md:758-765` | `control.rs::reboot` | `-P integration: control_reboot_requires_confirm` | semantic | unverified | **Agent rule:** tests use a mock client; the live exercise is operator-only (`PINS.md:42-47`). |
-| daemon | `POST /v1/stop` → 200, then unlink the socket and exit 0 | `DESIGN.md:676-682`, `:715-722` | `control.rs::stop` | `-P integration: control_stop` | semantic | unverified | Same shutdown path as SIGTERM/SIGINT. |
-| daemon | Error body matches the CLI envelope: `{"error":{"type","message","field"?}}` | `DESIGN.md:724-728` | `control.rs::error` | `-P unit: control_error_body` | semantic | unverified | `ensure_ascii` follows the stderr rule (ASCII). |
+| daemon | UDS lifecycle: parent 0700, unlink stale, bind, chmod 0600, unlink on shutdown; no TCP listener; optional peer-uid check | `DESIGN.md:706-716` | `control.rs::serve` | `-P integration: control_socket_lifecycle` | semantic | unverified | A live socket is never unlinked. |
+| daemon | `GET /v1/status` → 200 status snapshot: uptime, last_check, consecutive_failures, last_reboot, reboots_last_24h, cooldown_remaining_secs, wan_state, version | `DESIGN.md:719-747` | `control.rs::status`; `state.rs` | `-P integration: control_status` | semantic | unverified | Timestamps are UTC RFC 3339; no `chrono` (`DESIGN.md:751-753`). |
+| daemon | `GET /v1/config` → 200 effective config, secrets redacted | `DESIGN.md:719-727` | `control.rs::get_config` | `-P integration: control_config_get` | semantic | unverified | The password is not a config field. |
+| daemon | `PUT /v1/config` → partial patch, validate, persist atomically, swap in memory; `control.socket_path` → `restart_required: true`; absent fields keep values; `null` rejected | `DESIGN.md:762-773` | `control.rs::put_config` | `-P integration: control_config_put` | semantic | unverified | Invalid values → 400 with the CLI error envelope. |
+| daemon | `POST /v1/check` → run one cycle synchronously; 200 result; 409 when a cycle is already running; 502 on modem failure | `DESIGN.md:719-727`, `:192-202` | `control.rs::check` | `-P integration: control_check_busy` | semantic | unverified | `try_lock`; no queue. |
+| daemon | `POST /v1/reboot` → requires `{"confirm": true}`; 202 accepted; 400 without confirm; 409 at cap; 502 on modem failure | `DESIGN.md:775-786` | `control.rs::reboot` | `-P integration: control_reboot_requires_confirm` | semantic | unverified | **Agent rule:** tests use a mock client; the live exercise is operator-only (`PINS.md:42-47`). |
+| daemon | `POST /v1/stop` → 200, then unlink the socket and exit 0 | `DESIGN.md:681-687`, `:719-727` | `control.rs::stop` | `-P integration: control_stop` | semantic | unverified | Same shutdown path as SIGTERM/SIGINT. |
+| daemon | Error body matches the CLI envelope: `{"error":{"type","message","field"?}}` | `DESIGN.md:728-733` | `control.rs::error` | `-P unit: control_error_body` | semantic | unverified | `ensure_ascii` follows the stderr rule (ASCII). |
 | **Total** | **8 control rows** | — | — | — | — | **0 match / 8 unverified** | A real UDS test is the proof; `curl --unix-socket` is the support tool. |
 
 ### 6.5 CLI daemon group (new surface)
 
 These commands are **not** saltrouter parity. They talk to the control plane over the UDS and are a
-self-spec surface (`DESIGN.md:795-804`).
+self-spec surface (`DESIGN.md:818-827`).
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md:795-804` | `daemon_client.rs::status`; `commands.rs::daemon_status` | `-P integration: cli_daemon_status` | semantic | unverified | Socket path from `--socket`, `daemon.toml`, or the platform default. |
-| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md:795-804` | `daemon_client.rs::config_show` | `-P integration: cli_daemon_config_show` | semantic | unverified | Redacted config. |
-| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md:795-804` | `daemon_client.rs::config_set` | `-P integration: cli_daemon_config_set` | semantic | unverified | Validation errors are surfaced; `restart_required` is printed. |
-| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md:795-804` | `daemon_client.rs::check_now` | `-P integration: cli_daemon_check_now` | semantic | unverified | The 409 body is surfaced. The CLI exit code for a 409 is **OPEN**: `DESIGN.md` §11.2 fixes the 409 status but §12.3 does not map it to an exit code; settle it in the control-plane PR. |
-| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md:795-804`, `:758-765` | `daemon_client.rs::reboot` | `-P integration: cli_daemon_reboot_confirm` | semantic | unverified | `[O]` live reboot is operator-only; the test uses a mock daemon. |
-| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md:795-804` | `daemon_client.rs::stop` | `-P integration: cli_daemon_stop` | semantic | unverified | The daemon unlinks the socket. |
+| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md:818-827` | `daemon_client.rs::status`; `commands.rs::daemon_status` | `-P integration: cli_daemon_status` | semantic | unverified | Socket path from `--socket`, `daemon.toml`, or the platform default. |
+| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md:818-827` | `daemon_client.rs::config_show` | `-P integration: cli_daemon_config_show` | semantic | unverified | Redacted config. |
+| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md:818-827` | `daemon_client.rs::config_set` | `-P integration: cli_daemon_config_set` | semantic | unverified | Validation errors are surfaced; `restart_required` is printed. |
+| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md:818-827` | `daemon_client.rs::check_now` | `-P integration: cli_daemon_check_now` | semantic | unverified | The 409 body is surfaced. The CLI exit code for a 409 is **OPEN**: `DESIGN.md` §11.2 fixes the 409 status but §12.3 does not map it to an exit code; settle it in the control-plane PR. |
+| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md:818-827`, `:775-786` | `daemon_client.rs::reboot` | `-P integration: cli_daemon_reboot_confirm` | semantic | unverified | `[O]` live reboot is operator-only; the test uses a mock daemon. |
+| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md:818-827` | `daemon_client.rs::stop` | `-P integration: cli_daemon_stop` | semantic | unverified | The daemon unlinks the socket. |
 | **Total** | **6 CLI rows** | — | — | — | — | **0 match / 6 unverified** | The CLI group is new surface, not an oracle row. |
 
 ### 6.6 Service subcommands
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | `sagemcom-daemon init` writes a commented `daemon.toml`; refuses to overwrite without `--force` | `DESIGN.md:686-695` | `service.rs::init` | `-P functional: daemon_init` | semantic | unverified | No secret in the file. |
-| daemon | `sagemcom-daemon install` renders the LaunchAgent plist or systemd unit, writes it, prints the enable command; never starts silently | `DESIGN.md:686-695`, `:289-310` | `service.rs::install` | `-P functional: daemon_install_render` | semantic | unverified | Static templates; no `plist` crate, no `sd-notify`. |
-| daemon | `sagemcom-daemon uninstall` stops the service and removes the unit/plist; leaves config and logs | `DESIGN.md:686-695` | `service.rs::uninstall` | `-P functional: daemon_uninstall` | semantic | unverified | macOS `launchctl bootout` equivalent. |
+| daemon | `sagemcom-daemon init` writes a commented `daemon.toml`; refuses to overwrite without `--force` | `DESIGN.md:689-698` | `service.rs::init` | `-P functional: daemon_init` | semantic | unverified | No secret in the file. |
+| daemon | `sagemcom-daemon install` renders the LaunchAgent plist or systemd unit, writes it, prints the enable command; never starts silently | `DESIGN.md:689-698`, `:289-310` | `service.rs::install` | `-P functional: daemon_install_render` | semantic | unverified | Static templates; no `plist` crate, no `sd-notify`. |
+| daemon | `sagemcom-daemon uninstall` stops the service and removes the unit/plist; leaves config and logs | `DESIGN.md:689-698` | `service.rs::uninstall` | `-P functional: daemon_uninstall` | semantic | unverified | macOS `launchctl bootout` equivalent. |
 | **Total** | **3 service rows** | — | — | — | — | **0 match / 3 unverified** | Platform packaging is operator-accepted, not CI-proven. |
 
 ### 6.7 Daemon verification matrix and cutover criterion
@@ -899,11 +906,11 @@ A surface absent from the matrix without an entry here reads as "forgotten" to a
 |---|---|---|---|
 | Daemon and control plane | Self-spec, not oracle rows | No Python oracle exists (`ARCHITECTURE.md:449`, `ADR-005`/`ADR-006`/`ADR-007`) | Verified by §6, not by oracle rows. |
 | `pretty`, `tsv`, `raw` output | `semantic` by design | Python-specific indentation, key-union/cell rules, pass-through (`DESIGN.md:386-388`) | Byte parity is not claimed; shape/content is. |
-| `gui_xpaths.json` / `paths` | `byte` row, provenance blocked | 368,674-byte asset derived from firmware JS (`source-inventory.md:98-100`); licensing unresolved | If not cleared, `paths` becomes a named exclusion with a "catalog unavailable" error (`DESIGN.md:866-868`); the command still exists. |
+| `gui_xpaths.json` / `paths` | `byte` row, provenance blocked | 368,674-byte asset derived from firmware JS (`source-inventory.md:98-100`); licensing unresolved | If not cleared, `paths` becomes a named exclusion with a "catalog unavailable" error (`DESIGN.md:898-900`); the command still exists. |
 | REST `/api/v1` | `unverified`, not excluded | Full parity is locked (plan Decision 2); no REST hardware yet | A `BLOCKING:` line (§7.3) until hardware evidence or an explicit requirement amendment. |
 | `get_wan_status` | `semantic` addition | No typed oracle method; secondary oracle `cli.py:880-917` | The daemon's WAN step depends on it; validate on the live box. |
 | `get_logs` byte parity | `semantic` | Log text is timestamped/non-deterministic | A redacted shape fixture; no byte claim. |
-| `commands` output | `semantic` | Click's tree is not cloned (`DESIGN.md:862-865`) | Lists every command; the structure is a Rust `clap` tree, not Click's. |
+| `commands` output | `semantic` | Click's tree is not cloned (`DESIGN.md:896-897`) | Lists every command; the structure is a Rust `clap` tree, not Click's. |
 
 ### 7.3 BLOCKING contracts
 
@@ -923,10 +930,10 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
   reply on the live box; unknown leaves stay optional; the daemon step 3 treats unknown as a skip
   (`DESIGN.md:604-605`).
 - **`BLOCKING: byte float formatting is unproven.`** Python `json.dumps` `float.__repr__` vs Rust
-  `serde_json`/`ryu`; `DESIGN.md:1094` (§17.8). Decision: run the float corpus on the captured
+  `serde_json`/`ryu`; `DESIGN.md:1132` (§17.8). Decision: run the float corpus on the captured
   fixtures; any surface that fails is downgraded to `semantic` with a recorded reason. Do not claim
   `byte` until green.
-- **`BLOCKING: gui_xpaths.json provenance is unresolved.`** 368,674 bytes, 3,421 entries
+- **`BLOCKING: gui_xpaths.json provenance is unresolved.`** 368,674 bytes, 3,419 entries
   (`source-inventory.md:98-100`); do not bundle until the licensing assessment. If not cleared,
   `paths` is a named exclusion.
 - **`BLOCKING: pyhumps acronym mapping is unverified.`** `SNMP`, `CLID`, `gui_firmware_version`,
@@ -960,8 +967,8 @@ The gate is open only when **all** of the following are true. Anything else is `
 2. **Fixture manifest.** `fixtures/python-sagemcom-api/manifest.json` exists (it is **not found**
    today), records per-fixture SHA-256/capture command/pin/kind, and `scripts/fixtures-verify.sh`
    passes offline.
-3. **Oracle rows.** Every row in §3–§4 is `match` or a sanctioned `fixed`; zero `unverified`,
-   zero `mismatch`. No row is parked "for later".
+3. **Oracle rows.** Every oracle row in §3–§4 (the target-only TLS row excepted) is `match` or a
+   sanctioned `fixed`; zero `unverified`, zero `mismatch`. No row is parked "for later".
 4. **Fixed rows.** Every `fixed` row has an `RD-n`, a divergence entry, a target regression test in
    the gate, and the source defect/decision recorded (`RD-1`, `RD-2`).
 5. **Matrix completeness.** Every surface is a matrix or a named exclusion (§7.2); every matrix has
@@ -972,7 +979,8 @@ The gate is open only when **all** of the following are true. Anything else is `
    the operator installed the service on macOS ARM and Linux.
 8. **Live reboot.** The operator has recorded the §5.5 transcript (or `BLOCKING:` §7.3). The
    in-gate reboot tests are mocked; no agent executed a live reboot.
-9. **No false green.** Every named test is in the gate, not `#[ignore]`d, filtered, feature-gated
+9. **No false green.** Every named test is in its gate (`-P unit` in CI, or the declared
+   `-P functional`/`-P integration` local release gate), not `#[ignore]`d, filtered, feature-gated
    off, or excluded. A row flipped to `match` in a different PR from its test is a false green.
 10. **No agent reboot.** Search the test suite and CI config for `reboot`; every occurrence is a
     mock or a `--dry-run` shape. The only live reboot path is the operator's §5.5 script.

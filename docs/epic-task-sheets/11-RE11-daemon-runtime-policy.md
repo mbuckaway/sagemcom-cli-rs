@@ -131,10 +131,10 @@ Non-goals: no control-plane endpoints (RE12), no service install (RE13), no live
 - **Dev-steps:**
   - Red: write the refusal conditions (`AGENT=1`; missing operator flag) as tests for the guard.
   - Green: write the checklist and the guard.
-  - Refactor: link it from `runbooks/live-acceptance.md` §7 and `PINS.md` §5.5.
+  - Refactor: link it from `runbooks/live-acceptance.md` §7 and `PARITY.md` §5.4–§5.7.
   - Validate: no agent step in the checklist issues a reboot.
 - **Acceptance:** the procedure is operator-only and refuses an agent context; it records pre/post WAN
-  state and the reboot count; the transcript is committed redacted (`PINS.md` §5.5; `PARITY.md`
+  state and the reboot count; the transcript is committed redacted (`PARITY.md` §5.4–§5.7;
   §6.7; `docs/runbooks/live-acceptance.md` §7). The operator executes; no agent does.
 - **RFR-trace:** `RFR-68` — §6.3 manual-reboot row; §6.7 operator condition.
 - **Agent:** `shell-code-writer` (operator executes).

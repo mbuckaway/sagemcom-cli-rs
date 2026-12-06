@@ -270,7 +270,7 @@ and may run in parallel with RT46–RT51.
 ## 10 Deployment steps
 
 No deployment. `scripts/operator/reboot-acceptance.sh` is committed but never run by CI. The
-operator procedure is linked from `PINS.md` §5.5 and `runbooks/live-acceptance.md`; the runbook
+operator procedure is linked from `PARITY.md` §5.4–§5.7 and `runbooks/live-acceptance.md`; the runbook
 remains the authority for the live sequence.
 
 ## 11 Exit criteria
@@ -301,7 +301,7 @@ operator-only.`
   keep unknown leaves `None`; record the optional set; do not invent a default.
 - `OPEN: operator-script location — PROJECTPLAN §3 RE4 names no path; the runbook is
   docs/runbooks/live-acceptance.md — options: scripts/operator/reboot-acceptance.sh, or a name under
-  scripts/capture/ — evidence: RT52 says "pre/post script", PINS.md §5.5 links the doc.` Fallback:
+  scripts/capture/ — evidence: RT52 says "pre/post script", `PARITY.md` §5.4–§5.7 links the doc.` Fallback:
   `scripts/operator/reboot-acceptance.sh`; record the choice in the PR.
 
 **Risks**

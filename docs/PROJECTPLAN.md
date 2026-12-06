@@ -23,7 +23,7 @@ documentation-only today: no crate has been created and the parity gate is CLOSE
 Python tools, and Python is removed only when every in-scope parity row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8). A phase is done only when its **Exit** gate passes — a green
 build with no test run, a `match` written before its gate test, or a mocked reboot reported as live
-behaviour is a failure, not progress. The estimate is 126 tasks across 16 epics and 34 phases; the
+behaviour is a failure, not progress. The estimate is 127 tasks across 16 epics and 34 phases; the
 first real phase is a walking skeleton, and no epic beyond it starts until that skeleton runs. The
 plan does not assume hardware that the repo cannot prove: the seven `BLOCKING:` contracts inherited
 from `PARITY.md` §7.3, plus the operator-availability dependency, are carried in §1.4 with the task
@@ -105,7 +105,8 @@ task it gates, never resolved by guessing):
 **Change control.** A scope change updates this plan and the owning spec in the same PR. Required
 work is never parked as "later", `TODO` or `TBD`; an unsettled question is `OPEN:` with options and
 evidence, and a repo-unsettleable one is `BLOCKING:` with the exact decision. IDs are frozen: a new
-task appends (`RTnn` with the next free number, and the next free `RFR-n`), never renumbers.
+task appends (`RTnn` with the next free number, or a letter suffix on the owning phase id such as
+`RT11A` when the work belongs to an earlier phase, and the next free `RFR-n`), never renumbers.
 
 **Open item carried into execution:** `OPEN: RFR register ownership — PARITY.md (the id-namespace contract) vs PROJECTPLAN.md §4.0 (this document) — evidence: PARITY.md §0.3 records "No RFR-n register exists in this repo … this matrix does not invent an RFR column"; chosen: the register lives in §4.0 with frozen IDs and cites the PARITY row keys; migrate it unchanged into PARITY.md at the next interop edit.`
 
@@ -358,7 +359,7 @@ a write action.
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE7.P1 Exit.
-**Prove:** `host show/list`, `wifi list/show/radios/clients/neighbors`,
+**Prove:** `host show`, `wifi list/show/radios/clients/neighbors`,
 `dhcp leases/reservations`, `portfw list`, `dmz show`, `firewall show`, `ddns show`, `upnp show`,
 `diag arp/dhcp-servers/speedtest-results` and `system logs/accounts` each return the oracle row
 shape; host resolution prefers active and accepts uid/MAC/IP/name.
@@ -504,7 +505,7 @@ after the test; `PARITY.md` §6.7 operator condition is checked.
 ### RE14.P1 — Fixture manifest and capture
 
 **Owner:** `tdd-rust-writer` (manifest verifier) + `shell-code-writer` (capture scripts).
-**Entry:** RE1–RE13 mostly green; RT07 fixture procedure result available.
+**Entry:** every feeder epic green; RT07 fixture procedure result available.
 **Prove:** `fixtures/python-sagemcom-api/manifest.json` records per-fixture SHA-256, capture command,
 pin and kind; `scripts/fixtures-verify.sh` passes offline; the capture harness performs the agent-safe
 captures (`login`, `getValue`, `wan`, `--dry-run reboot`) and redacts every secret; synthesized
@@ -527,10 +528,10 @@ closed by evidence or recorded as cutover blockers; the gate totals table is re-
 
 **Owner:** `config-writer`.
 **Entry:** RE0.P1 Exit; each epic adds its jobs as it lands.
-**Prove:** the gate workflow runs fmt → gitleaks → clippy → rustdoc → nextest → coverage (90/90,
-non-zero) → `cargo deny` → `cargo machete` → MSRV; every gate workflow ends in an `if: always()`
-aggregator that fails when the path filter fired and the heavy job was skipped; no trigger-level
-`paths:` filter exists.
+**Prove:** the gate workflow runs fmt → gitleaks → clippy → rustdoc → `cargo test --doc` →
+nextest `-P unit` → coverage (90/90 line+branch, non-zero) → `cargo deny` → `cargo machete` → MSRV;
+every gate workflow ends in an `if: always()` aggregator that fails when the path filter fired and
+the heavy job was skipped; no trigger-level `paths:` filter exists.
 **Exit:** a deliberately failing test fails the gate; a skipped heavy job fails the aggregator; the
 required contexts match `CI-AND-RELEASE.md`.
 
@@ -570,7 +571,7 @@ The placement `OPEN:` is recorded in §1.4.
 | RFR | Requirement | PARITY rows covered | Tasks |
 |---|---|---|---|
 | `RFR-0` | Port enablement: workspace builds, quality configs, fake-modem harness | — (ADR-001/002; `CODE_STRUCTURE.md`) | RT08, RT09, RT14 |
-| `RFR-1` | `login` / `logout` (legacy + REST) | §3.1 `login`, `logout` | RT13, RT18 |
+| `RFR-1` | `login` / `logout` (legacy `Client::logout`/`api_logout_legacy` + REST) | §3.1 `login`, `logout` | RT13, RT18, RT32 |
 | `RFR-2` | Encryption-method probe order and lockout stop | §3.1 `get_encryption_method` | RT30, RT31 |
 | `RFR-3` | `getValue` single and multi reads | §3.1 `get_value_by_xpath`, `get_values_by_xpaths` | RT13, RT17, RT35, RT36, RT38 |
 | `RFR-4` | `setValue` single and multi writes | §3.1 `set_value_by_xpath`, `set_values_by_xpaths` | RT37, RT38 |
@@ -607,7 +608,7 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-35` | Exit codes 0–7 | §4.4 `exit codes` | RT16, RT63, RT65, RT92 |
 | `RFR-36` | Config resolution flags > env > `.env` > `cli.toml` | §4.4 `config` | RT15, RT61, RT65 |
 | `RFR-37` | Session cache: XDG, 0600, keyed-HMAC name, no TTL | §4.4 `cache` | RT64, RT65 |
-| `RFR-38` | Global flags accepted before/after subcommand | §4.4 `global flags` | RT15, RT60 |
+| `RFR-38` | Global flags accepted before/after subcommand (incl. target-only `--ca-cert`/`--insecure`) | §4.4 `global flags`, target-only TLS row | RT11A, RT15, RT60 |
 | `RFR-39` | Destructive commands require `--yes`, else exit 6 | §4.4 `destructive commands` | RT81, RT82, RT83, RT85, RT87, RT88 |
 | `RFR-40` | `--dry-run` prints actions and sends nothing | §4.4 `--dry-run` | RT82, RT88 |
 | `RFR-41` | `host` group (4 leaves) | §4.1 `host`, §4.3 `host show/rename/set-type/forget` | RT71, RT79, RT83, RT88 |
@@ -740,17 +741,24 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   off, rustls TLS and the `Python_Sagemcom` user agent. *Acceptance:* a `wiremock`/fake-server test
   asserts the method, URL and form field; a body of non-UTF-8 bytes survives to the decoder; no
   `async-trait` is used (`DESIGN.md` §3.2–§3.3; `client.py:299-310`). *RFR-14.* `tdd-rust-writer`.
+- **RT11A [PORT]** CLI TLS flags. Add the target-only global flags `--ca-cert <path>` (extra PEM
+  trust anchor) and `--insecure` (disable certificate verification) and plumb both through
+  `cli.rs::GlobalArgs` into `ReqwestTransport`. *Acceptance:* a unit test proves `--ca-cert` adds
+  the anchor and `--insecure` sets `danger_accept_invalid_certs`; an unreadable `--ca-cert` path
+  exits 2; neither flag changes the rendered stdout bytes (`DESIGN.md` §3.2, §12.1, §12.6).
+  *RFR-38.* `tdd-rust-writer`.
 - **RT12 [PORT]** SHA512 digest and envelope serializer. Implement `sha512(password)`,
   `sha512(user:nonce:pass_hash)` and `sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` plus
   the `Envelope`/`WireAction` serializers with `session-id`/`auth-key` renames and compact output.
   *Acceptance:* a golden test compares the decoded `req` JSON to the oracle shape; the digest hex
   matches a `hashlib` vector; action ids are assigned at send (`client.py:172-197,297-310`). *RFR-12,
   RFR-14.* `tdd-rust-writer`.
-- **RT13 [PORT]** Minimal `Client`: `login` and `get_value_by_xpath`. Wire the envelope, send via
-  `Transport`, decode the reply, return the single-key value, and set the session id/nonce. *Acceptance:*
-  a unit test replays `login_success` and `xpath_value`; a 401 reply maps to `Authentication`;
-  `login` sends one `logIn` action with `priority: true` (`client.py:555-642`). *RFR-1, RFR-3.*
-  `tdd-rust-writer`.
+- **RT13 [PORT]** Minimal `Client`: `login`, `logout` and `get_value_by_xpath`. Wire the envelope,
+  send via `Transport`, decode the reply, return the single-key value, and set the session id/nonce;
+  `logout` sends the legacy `logOut` action and leaves `session_id=-1`, `nonce=""`,
+  `request_id=-1`. *Acceptance:* a unit test replays `login_success`, `xpath_value` and
+  `api_logout_legacy`; a 401 reply maps to `Authentication`; `login` sends one `logIn` action with
+  `priority: true` (`client.py:555-642,575-585`). *RFR-1, RFR-3.* `tdd-rust-writer`.
 - **RT14 [TEST]** Fake-modem harness. Implement an `axum` server on `127.0.0.1:0` that parses the
   form, decodes `req`, dispatches on the first action method, returns a named fixture and records
   the request; add configurable failure modes (refused, timeout, 500, invalid JSON, non-UTF-8).
@@ -782,7 +790,7 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   pin/date/firmware fields; it refuses to run without `SAGEMCOM_PASSWORD` and never prints the
   password or auth key. *Acceptance:* `--help` and a `--dry-run` mode exit 0 without network; the
   operator runs the live mode and commits the redacted transcript; no agent runs the live mode
-  (`PINS.md` §5.4). *RFR-1, RFR-3.* `shell-code-writer`.
+  (`PARITY.md` §5.4–§5.7). *RFR-1, RFR-3.* `shell-code-writer`.
 - **RT19 [DOC]** Walking-skeleton record and build instructions. Write `docs/spikes/walking-skeleton.md`
   (what ran, what was observed, which layers the slice crossed) and replace the README build section
   with the exact `cargo` commands and the fake-modem test command. *Acceptance:* a fresh checkout can
@@ -993,7 +1001,7 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   live reboot (uptime/`reboot_count`, WAN up, internet probe, ~5-minute return window) and mark it
   operator-only; it must refuse to run when `AGENT=1` or without an explicit `--i-am-the-operator`
   flag. *Acceptance:* `--help`/`--dry-run` exit 0 and send nothing; the doc is linked from
-  `PINS.md` §5.5; no agent task invokes the live mode (`AGENTS.md`; ADR-009). *RFR-7.*
+  `PARITY.md` §5.4–§5.7; no agent task invokes the live mode (`AGENTS.md`; ADR-009). *RFR-7.*
   `shell-code-writer`.
 
 ---
@@ -1110,9 +1118,9 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 
 #### RE7.P2 — Group reads
 
-- **RT71 [PORT]** `host` read leaves. Implement `host show IDENT` and `host list`; resolve an ID as
-  uid, MAC, IP, friendly name or host name, preferring active. *Acceptance:* resolution precedence is
-  asserted for all five forms; a miss exits 7; `show` returns the full object (`cli.py:617-640`).
+- **RT71 [PORT]** `host` read leaves. Implement `host show IDENT`; resolve an ID as uid, MAC, IP,
+  friendly name or host name, preferring active. *Acceptance:* resolution precedence is asserted for
+  all five forms; a miss exits 7; `show` returns the full object (`cli.py:617-640`).
   *RFR-41.* `tdd-rust-writer`.
 - **RT72 [PORT]** `wifi` read leaves. Implement `list`, `show`, `radios`, `clients`, `neighbors`;
   join SSID/AP/radio/security/channel/clients into rows; `clients -a` includes inactive. *Acceptance:*
@@ -1249,10 +1257,11 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 
 #### RE10.P1 — Config and probes
 
-- **RT95 [PORT]** `daemon.toml` schema and validation. Define the strict schema (13 fields, defaults,
-  ranges), reject unknown keys, and validate before any probe. *Acceptance:* each §6.1 row has a unit
-  test; a non-positive interval/timeout/threshold fails fast; a port outside 1..=65535 fails; a
-  missing host points at `sagemcom-daemon init` (`DESIGN.md` §10.1). *RFR-66.* `tdd-rust-writer`.
+- **RT95 [PORT]** `daemon.toml` schema and validation. Define the strict schema (11 fields,
+  defaults, ranges); the unknown-key rejection and the password-source check are separate validation
+  rows, and all of it validates before any probe. *Acceptance:* each §6.1 row has a unit test; a
+  non-positive interval/timeout/threshold fails fast; a port outside 1..=65535 fails; a missing host
+  points at `sagemcom-daemon init` (`DESIGN.md` §10.1). *RFR-66.* `tdd-rust-writer`.
 - **RT96 [PORT]** Secret loading and `init` template. Load `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` from the
   environment or `.env`, wrap in `SecretString`, and exit 3 when absent; `init` writes a commented
   template and refuses to overwrite without `--force`. *Acceptance:* a missing secret exits 3; the
@@ -1322,7 +1331,7 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   daemon against the live modem: start, observe one cycle in `/v1/status`, exercise `POST /v1/reboot`
   once (operator-only), verify recovery, stop and uninstall. *Acceptance:* the procedure is
   operator-only and refuses an agent context; it records pre/post WAN state and the reboot count; the
-  transcript is committed redacted (`PINS.md` §5.5; `PARITY.md` §6.7). *RFR-68.*
+  transcript is committed redacted (`PARITY.md` §5.4–§5.7, §6.7). *RFR-68.*
   `shell-code-writer`.
 
 ---
@@ -1410,7 +1419,7 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   dry-run reboot) with redaction and the secret-hygiene checklist; the operator-only live reboot is a
   separate script (RT52). *Acceptance:* a dry-run of the harness exits 0 and sends nothing; it refuses
   to write a value matching the secret regex; every captured file is listed in the manifest
-  (`PINS.md` §5.4-§5.7). *RFR-72.* `shell-code-writer`.
+  (`PARITY.md` §5.4–§5.7). *RFR-72.* `shell-code-writer`.
 - **RT120 [TEST]** Synthesized fixtures for the three unsupported models. Add PortMapping,
   SpeedTestResult and WanStatus fixtures derived from the oracle shapes, labelled `oracle: false`,
   with a manifest row and a test that parses them. *Acceptance:* each fixture parses into its model;
@@ -1438,9 +1447,11 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 #### RE15.P1 — CI gate
 
 - **RT123 [INFRA]** Full CI gate. Add the remaining jobs (`gitleaks`, `cargo deny`, `cargo machete`,
-  MSRV, coverage with a non-zero count) and an `if: always()` aggregator that fails when the path
-  filter fired and the heavy job was skipped; ban trigger-level `paths:`. *Acceptance:* a failing
-  test fails the gate; a skipped heavy job fails the aggregator; the required contexts match
+  MSRV, coverage with a non-zero count), `scripts/parity-tests-verify.sh` in the drift job, and an
+  `if: always()` aggregator that fails when the path filter fired and the heavy job was skipped; ban
+  trigger-level `paths:`. *Acceptance:* a failing test fails the gate; a skipped heavy job fails the
+  aggregator; the parity-test verifier fails when a `match`/`fixed` row names a test that
+  `cargo nextest list -P <profile>` does not contain; the required contexts match
   `CI-AND-RELEASE.md`; coverage below 90/90 fails (`doc-contracts.md` §5). *RFR-73.*
   `config-writer`.
 
@@ -1472,7 +1483,7 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 
 | Epic | Phase → task count | Total | Fraction check |
 |---|---|---|---|
-| `RE0` | P0=7, P1=10, P2=2 | 19 | 7/19 + 10/19 + 2/19 = 19/19 = 100% |
+| `RE0` | P0=7, P1=11, P2=2 | 20 | 7/20 + 11/20 + 2/20 = 20/20 = 100% |
 | `RE1` | P1=5, P2=3 | 8 | 5/8 + 3/8 = 8/8 = 100% |
 | `RE2` | P1=4, P2=3 | 7 | 4/7 + 3/7 = 7/7 = 100% |
 | `RE3` | P1=4, P2=7 | 11 | 4/11 + 7/11 = 11/11 = 100% |
@@ -1488,12 +1499,12 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 | `RE13` | P1=2, P2=1 | 3 | 2/3 + 1/3 = 3/3 = 100% |
 | `RE14` | P1=3, P2=2 | 5 | 3/5 + 2/5 = 5/5 = 100% |
 | `RE15` | P1=1, P2=3 | 4 | 1/4 + 3/4 = 4/4 = 100% |
-| **Total** | **34 phases** | **126** | **126/126 = 100%** |
+| **Total** | **34 phases** | **127** | **127/127 = 100%** |
 
 **Three invariants checked:**
 
 1. **Children sum to the parent.** Every epic row above sums to exactly its task count; the total is
-   126. No phase is empty and no task sits outside a phase.
+   127. No phase is empty and no task sits outside a phase.
 2. **Every source requirement maps to at least one task.** `PARITY.md` §3–§4 has 156 rows and §6 has
    40; the §4.0 arithmetic maps them into `RFR-1`–`RFR-71` and each RFR row names at least one task.
    The four non-oracle RFRs (`RFR-0`, `RFR-72`–`RFR-74`) cover enablement, fixtures, CI and docs.
@@ -1518,9 +1529,14 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 - **TDD cycle:** Red → Green → Refactor → validate. The code-complete milestone is all production
   code compiling and lint-clean; the test-complete milestone is the full suite written and passing
   at coverage. Fast targeted unit tests run during the cycle; the full suite runs at test complete.
-- **Coverage:** one 90% target, expressed as Rust line + branch (`cargo llvm-cov nextest
-  --fail-under-lines 90 --fail-under-regions 90`), non-zero counts, no exclusion, no `#[ignore]`, no
-  feature-gated-off test. A row with a skipped test is `unverified` and blocks cutover.
+- **Coverage:** one 90% target over Rust line **and** branch: `cargo llvm-cov nextest -P unit
+  --branch --fail-under-lines 90` plus a `branches.percent >= 90` assert on the JSON report;
+  non-zero counts, no exclusion, no `#[ignore]`, no feature-gated-off test. A row with a skipped
+  test is `unverified` and blocks cutover.
+- **Merge gate vs release gate:** the CI merge gate runs `-P unit` only (plus fmt, clippy, rustdoc,
+  coverage, deny, machete, hack); `-P functional` and `-P integration` are **local release gates**
+  run before a tag, never CI jobs (`CI-AND-RELEASE.md` §4.9). A `match` row may name a unit test or
+  a local-release-gate test (`PARITY.md` §2.3).
 - **Kani** proves the pure leaves (`auth` hex shape, `decamelize`, `quote`, `policy::decide`,
   `policy::window`, `config::validate`) in the nightly job; it is not a category and not the normal
   gate. Mutation testing is not used.
@@ -1535,13 +1551,15 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 - **Main is PR-only.** One PR per epic on `topic/<epic>-<name>`, squash-merge, delete the branch;
   Conventional Commits with the crate as scope; no AI attribution.
 - **The gate:** `fmt --check` → `gitleaks` → `clippy -D warnings` → `rustdoc -D warnings` →
-  `nextest` (unit + functional + integration) → coverage 90/90 → `cargo deny` → `cargo machete` →
-  MSRV (`cargo hack --rust-version`) → fixture verification (`scripts/fixtures-verify.sh`).
+  `cargo test --doc` → `nextest -P unit` → coverage 90/90 line+branch → `cargo deny` → `cargo machete`
+  → MSRV (`cargo hack --rust-version`) → fixture verification (`scripts/fixtures-verify.sh`) →
+  parity-test verification (`scripts/parity-tests-verify.sh`). `-P functional` and `-P integration`
+  are local release gates, not merge-gate jobs.
 - **Aggregator:** every gate workflow ends in an `if: always()` job whose name is the required
   context's second half and which **fails when the path filter fired and the heavy job was skipped**.
   Trigger-level `paths:`/`paths-ignore:` are banned. A green check with nothing run is a failure.
-- **No false green:** a parity row flips only in the PR that adds its green gate test. A skipped or
-  ignored test cannot prove a row.
+- **No false green:** a parity row flips only in the PR that adds its green test in the unit gate or
+  a local release gate. A skipped or ignored test cannot prove a row.
 - **Kani and the operator scripts** are separate jobs/activities, never required contexts for the
   normal PR gate.
 
@@ -1601,15 +1619,15 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 ### 5.7 Operations and SLOs
 
 - **Daemon defaults:** interval 60 s, probe timeout 5 s, threshold 5 failures, cooldown 1800 s,
-  cap 12 reboots per rolling 24 h. A cycle can take up to 25 s; below 30 s interval logs a warning;
-  cycles never overlap.
+  cap 12 reboots per rolling 24 h **per daemon lifetime** (the window is in-memory). A cycle can take
+  up to 25 s; below 30 s interval logs a warning; cycles never overlap.
 - **Observability:** `/v1/status` is the one-command answer; `tracing` logs the cycle outcome, step,
   failure count, cooldown and reboot reason, never secrets. macOS logs to 0600 files; Linux to
   journald.
 - **SLO:** a local link fault causes **zero** reboots; a sustained ISP fault causes at most one
-  reboot per cooldown and at most 12 per day; a daemon restart never loses the 24 h window
-  requirement (the window is in-memory; a restart clears it, which is the safe direction and is
-  recorded in `DESIGN.md` §10.3).
+  reboot per cooldown and at most 12 per daemon lifetime. The rolling 24 h window is in-memory, so a
+  daemon restart clears it; the cap bounds reboots **per daemon lifetime**, not across restarts
+  (`DESIGN.md` §10.3).
 - **No cloud access:** everything runs on the operator's host and LAN; the plan has no cloud
   dependency.
 
@@ -1674,7 +1692,7 @@ RE14 needs before M9. The path is gated at five points that cannot be compressed
 Phase 0 evidence (M0), the walking skeleton (M1), the REST hardware decision (RE2.P2), the live
 reboot transcript (M5/M9), and the parity audit (M9).
 
-**Sizing summary.** 16 epics, 34 phases, 126 tasks; 83 tasks are `PORT`, 28 are `TEST`, 6 are
+**Sizing summary.** 16 epics, 34 phases, 127 tasks; 84 tasks are `PORT`, 28 are `TEST`, 6 are
 `INFRA`, and 9 are `DOC` (the per-task tags in §4 are authoritative). The API oracle is 1,315 LOC
 (924 code, 7 files); the CLI oracle is 2,281 LOC plus the 368 KB catalog; the daemon is new code with
 a 40-row self-spec. No task lists more than one module boundary, and no phase is horizontal.

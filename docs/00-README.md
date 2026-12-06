@@ -12,10 +12,10 @@ is mock-only, `--dry-run`, or operator-gated; the live reboot acceptance test is
 specified in [`runbooks/live-acceptance.md`](runbooks/live-acceptance.md). An agent may read that
 runbook and prepare commands; it may not execute a reboot.
 
-**Citation note.** `PROJECTPLAN.md` cites `PINS.md` with section numbers (`§5.4`–`§5.7`) that
-`PINS.md` does not currently carry; the pins file is short and unnumbered, and the authoritative
-capture/transcript sections are `PARITY.md` §5.4–§5.5. Where a sheet repeats the plan's `PINS.md §5.x`
-citation, read it together with `PARITY.md` §5 and record any resulting link fix in the owning PR.
+**Citation note.** Capture and transcript sections live in `PARITY.md` §5.4–§5.7 (agent-safe
+captures, operator-only live acceptance, synthesized fixtures, secret hygiene); the plan and the
+sheets cite those sections directly. `PINS.md` is a short, unnumbered pins file and is cited only for
+the oracle pins themselves.
 
 ---
 

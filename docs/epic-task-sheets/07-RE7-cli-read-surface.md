@@ -93,11 +93,11 @@ duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
 
 ### RT71 — `host` read leaves [PORT]
 
-- **Build:** `host show IDENT` and `host list`; resolve an ID as uid, MAC, IP, friendly name or host
-  name, preferring active.
+- **Build:** `host show IDENT`; resolve an ID as uid, MAC, IP, friendly name or host name, preferring
+  active.
 - **Dev-steps:**
   - Red: write the five-form resolution precedence test.
-  - Green: implement the resolver and the two leaves.
+  - Green: implement the resolver and the leaf.
   - Refactor: one resolver shared by every group that accepts an IDENT.
   - Validate: a miss exits 7.
 - **Acceptance:** resolution precedence is asserted for all five forms; a miss exits 7; `show`
@@ -220,7 +220,7 @@ duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
 
 | RFR | Tasks in this epic | Parity rows covered |
 |---|---|---|
-| `RFR-41` | RT71, RT79 | §4.1 `host`, §4.3 `host show/list` |
+| `RFR-41` | RT71, RT79 | §4.1 `host`, §4.3 `host show` |
 | `RFR-42` | RT72, RT79 | §4.1 `wifi`, its read leaves |
 | `RFR-43` | RT73, RT79 | §4.1 `dhcp`, its read leaves |
 | `RFR-44` | RT73, RT79 | §4.1 `portfw`, `portfw list` |

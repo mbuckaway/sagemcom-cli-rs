@@ -32,7 +32,7 @@ sequenceDiagram
     else POST /v1/reboot
         CLI->>CLI: require --yes before sending
         AX->>ST: operator-approved reboot
-        AX-->>CLI: 202 or 200 JSON
+        AX-->>CLI: 202 JSON
     else POST /v1/stop
         AX-->>CLI: 200 JSON
         AX->>FS: unlink socket

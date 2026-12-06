@@ -62,7 +62,7 @@ Deliver, in order:
 fixture or transcript. `RE14.P2`: every row is `match`/`fixed`/named exclusion; the eight blockers are
 closed or restated; totals re-derived; the no-agent-reboot grep passes.
 
-**Entry condition.** `RE1`–`RE13` mostly green and RT07's result available. If a feeder epic is not
+**Entry condition.** `RE1`–`RE13` every feeder green and RT07's result available. If a feeder epic is not
 green, stop with `BLOCKING: feeder epic <REn> not green — its parity rows cannot be promoted.`
 
 ## Rules of engagement

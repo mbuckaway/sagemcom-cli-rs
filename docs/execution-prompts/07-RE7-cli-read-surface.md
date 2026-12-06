@@ -53,7 +53,7 @@ Deliver, in order:
    tested; absent optical module is an empty object.
 4. **RT70** — `dns`, `time`, `voice`, `usb`, read `leds`. Traces `RFR-58`, `RFR-59`. Acceptance: each
    tested; `leds` read sends no write; arbitrary nested payload passes through.
-5. **RT71** — `host show/list`. Trace `RFR-41`. Acceptance: five-form resolution; miss exits 7; full
+5. **RT71** — `host show`. Trace `RFR-41`. Acceptance: five-form resolution; miss exits 7; full
    object on `show`.
 6. **RT72** — `wifi` reads. Trace `RFR-42`. Acceptance: each leaf tested; join fields; missing radio
    omitted.

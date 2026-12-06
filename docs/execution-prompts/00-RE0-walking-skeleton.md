@@ -104,7 +104,7 @@ the decision it unblocks, and any `BLOCKING:`; a failed probe is recorded as-is 
    Acceptance: offline hash re-computation exits 0; a one-byte change fails; no credential in the
    probe.
 
-**`RE0.P1` — walking skeleton (RT08–RT17).**
+**`RE0.P1` — walking skeleton (RT08–RT17 plus RT11A).**
 
 8. **RT08** — virtual-root workspace and three manifests. Trace `RFR-0`. Acceptance: `cargo metadata`
    lists exactly three members; API crate has no CLI/daemon dependency.
@@ -115,11 +115,13 @@ the decision it unblocks, and any `BLOCKING:`; a failed probe is recorded as-is 
     broken test fails the gate; a skipped heavy job fails the aggregator; no trigger-level `paths:`.
 11. **RT11** — `Transport` trait and `ReqwestTransport`. Trace `RFR-14`. Acceptance: method/URL/form
     field asserted; non-UTF-8 body survives; no `async-trait`.
+11A. **RT11A** — CLI TLS flags (`--ca-cert`, `--insecure`). Trace `RFR-38`. Acceptance: the flags
+     reach `ReqwestTransport`; `--ca-cert` adds the anchor; an unreadable PEM exits 2.
 12. **RT12** — SHA512 digests and envelope serializer. Traces `RFR-12`, `RFR-14`. Acceptance: golden
     decoded `req`; `hashlib` vector match; action ids assigned at send.
-13. **RT13** — minimal `Client` (`login`, `get_value_by_xpath`). Traces `RFR-1`, `RFR-3`. Acceptance:
-    `login_success` and `xpath_value` replay; 401 → `Authentication`; one `logIn` with
-    `priority: true`.
+13. **RT13** — minimal `Client` (`login`, `logout`, `get_value_by_xpath`). Traces `RFR-1`, `RFR-3`.
+    Acceptance: `login_success`, `xpath_value` and `api_logout_legacy` replay; 401 → `Authentication`;
+    one `logIn` with `priority: true`.
 14. **RT14** — fake modem on `127.0.0.1:0`. Trace `RFR-0`. Acceptance: usable from `tokio::test`,
     loopback only, records method/xpath/action count, all five failure modes reachable.
 15. **RT15** — CLI root and minimal config. Traces `RFR-36`, `RFR-38`. Acceptance: help exits 0; the
@@ -258,7 +260,7 @@ and the coverage floor are part of the gate.
 
 ## Definition of done
 
-- All 19 tasks done, each with its acceptance demonstrated in this PR.
+- All 20 tasks done, each with its acceptance demonstrated in this PR.
 - Every parity row this epic owns reads `match` only where its named gate test is in this PR and
   green: `login`, `get_value_by_xpath`, `Legacy envelope`, `SHA512`, `-o json`, `errors`,
   `exit codes`, `config`, `global flags`. Rows not yet proven stay `unverified` and are listed in the

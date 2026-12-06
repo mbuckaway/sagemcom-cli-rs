@@ -4,12 +4,19 @@ Round: post-generation adversarial review (2026-12-06), three reviewers — cros
 build-gate, parity-coverage / security / never-reboot-hard-rule, and a completeness critic. Surface:
 everything under `docs/` plus the source plan.
 
+Reconciliation pass: 2026-12-06 (same round). The decided items are applied inline; this register is
+the current state, not a pre-edit snapshot.
+
 ## Verdict
-- **Structure complete:** 16 epics × (12-section sheet + execution prompt), 126 tasks, 75 `RFR`
-  entries, 156 parity oracle rows + 40 daemon self-spec rows; WBS-100% verified; the parity gate is
-  honestly **CLOSED** (0 `match`).
-- **Cross-document drift exists** across the large docs. Every finding is recorded below with a
-  disposition. The **P0 merge-gate definition** is recorded as `OPEN:` with an owner.
+- **Structure complete:** 16 epics × (12-section sheet + execution prompt), **127 tasks** (126 + the
+  letter-suffixed `RT11A`), 75 `RFR` entries, **156 parity oracle rows** + 40 daemon self-spec rows
+  (+1 explicitly non-oracle CLI TLS row); WBS-100% verified; the parity gate is honestly **CLOSED**
+  (0 `match`).
+- **Cross-document drift is reconciled** for every item in the decision set below. Two items remain
+  `OPEN:` because they were not in this pass's decision set; neither is silently deferred.
+- The former **P0 merge-gate** conflict is resolved: `CI-AND-RELEASE.md` remains the authority and
+  `PROJECTPLAN.md` / `DESIGN.md` / `PARITY.md` now carry the same gate definition (unit-only merge
+  gate; functional/integration local release gates).
 
 ## Dispositions
 
@@ -20,61 +27,109 @@ everything under `docs/` plus the source plan.
 - `docs/spikes/00-index.md` — was a P1-Missing artifact (maps the 4 recorded SPIKEs to the 7 RE0.P0
   probes; flags `07-fixture-manifest.md` as OPEN).
 
-### OPEN (recorded; exact fix + owner) — no silent deferral
-- **P0 merge gate:** `CI-AND-RELEASE.md` is the authority (unit-only merge gate; functional/integration
-  are local release gates). Amend `PROJECTPLAN.md §5.2`, `DESIGN.md §15.3`, and `PARITY.md §2.6`
-  (`match` = in-gate **or** release-gate test). Owner: first task of RE15.
-- **Coverage metric:** standardize on `--branch` + `branches.percent ≥ 90` (CI-AND-RELEASE + every
-  sheet already); fix `DESIGN.md §15.3` + `PROJECTPLAN.md §5.1` (`--fail-under-regions`).
-- **Invented `host list`/`host add`/`host delete`:** not in the oracle (only `show|rename|set-type|
-  forget`). Remove from `PROJECTPLAN.md` RT71, the RE7 sheet, `DESIGN.md §12.1`.
-- **API `logout()` ownership:** assign `Client::logout` + `api_logout_legacy` to a task and fix
-  `RFR-1` (`PROJECTPLAN.md §4.0`).
-- **Reboot-cap persistence:** the rolling 24 h cap is an in-memory `VecDeque` cleared on restart;
-  persist it (state file) or state the caveat — and fix `DESIGN.md §10.3` + the install runbook's
-  "12 per rolling 24 h" claim.
-- **Byte tiers on unproven rows** (`-o json`, `jsonl`, `set`, `add`, `rpc`, `host show`): run the RT04
-  float corpus or downgrade to `semantic` with the reason.
-- **Control-plane bodies + `config set`:** add the JSON shape for `/v1/config`,`/v1/check`,
-  `/v1/reboot`,`/v1/stop` and the `KEY VALUE` grammar to `DESIGN.md §11.2`.
-- **TLS flags:** add `--ca-cert`/`--insecure` to the CLI global flags (`DESIGN.md §12.1/§12.6`), a task
-  (RT11), and a `PARITY.md` row.
-- **`Session.request_id: u32` vs "request id -1":** type it `i64` (or store the next id) and fix
-  `DESIGN.md` + `PROJECTPLAN.md` RT30.
-- **`publish = false`:** unify `DESIGN.md §1` (add it to the API crate) with `PROJECTPLAN.md` RT08.
-- **`scripts/parity-tests-verify.sh`:** add an owner/task (fold into RT123) + fix
-  `CI-AND-RELEASE.md §4.8`.
-- **`cargo test --doc`:** add it to the CI `docs` job or drop the "in the gate" claim.
-- **`PINS.md §5.x` citations:** replace with `PARITY.md §5.4–§5.7` (RT18/RT52/RT107/RT119).
-- **`gui_xpaths.json` count:** 3,419 (fix `PARITY.md §4.2/§7.3`'s 3,421).
-- **`daemon.toml` "13-field":** 11 fields + the two validation rows (fix `PROJECTPLAN.md` RT95 + the
-  RE10 sheet).
-- **`wan` field name:** pin `last_change_secs` (fix `PARITY.md`'s `link_up_s`).
-- **`/v1/reboot` 202:** fix `docs/architecture/fig-07-control-plane.mmd` to "202 JSON".
-- **Install-runbook self-contradiction:** clarify who may install/start the daemon (operator installs
-  and starts; an agent may inspect config but never start a rebooting ladder).
-- **RE14 "mostly green":** change to "every feeder green" to match its prompt.
-- **Model field enumeration:** enumerate `Device`/`DeviceInfo`/`PortMapping`/`SpeedTestResult` fields
-  in `source-inventory.md` (or record the deferral).
-- **ARCHITECTURE §3 "session id never plaintext":** scope to password/auth-key; session id/nonce live
-  only in the 0600 cache and the oracle-parity `login` output.
-- **`control.socket_path` parent:** validate the parent is 0700 and daemon-uid-owned before bind.
-- **`system logs --save`:** specify 0600 + the redaction policy.
+### Edited inline (reconciled in this pass)
 
-### Edited inline
-- `docs/GROUND.md` — records the repo is **public** (made public in Phase 0 so free-plan branch
-  protection works), superseding the plan's "private" default.
-- `docs/README.md` — full index of the doc set.
+**Gate definition and coverage**
+- `PROJECTPLAN.md:1532–1540` — §5.1 coverage is `--branch` + `branches.percent ≥ 90`; added the
+  merge-gate vs release-gate rule (`-P unit` in CI; functional/integration local release gates).
+- `PROJECTPLAN.md:1553–1557` — §5.2 gate list now runs `nextest -P unit`, adds `cargo test --doc`,
+  and names `scripts/parity-tests-verify.sh`.
+- `DESIGN.md:1044–1048` — §15.3 amended to unit-only CI, branch coverage, doctest.
+- `PARITY.md:194` — §2.3 `match` may name a `-P unit` test **or** a `-P functional`/`-P integration`
+  local-release-gate test.
+- `CI-AND-RELEASE.md:293–307` — §4.9 no longer records a `DESIGN.md` conflict; §13 (`:953–957`) is
+  now `Resolved — test-category schedule` (unit-only merge gate).
+- `PROJECTPLAN.md:1450` — RT123 owns `scripts/parity-tests-verify.sh`; `CI-AND-RELEASE.md:286`
+  records the same owner.
+
+**Coverage metric**
+- `PROJECTPLAN.md:1532` and `DESIGN.md:1046` — replaced `--fail-under-regions` with
+  `--branch` + the `branches.percent ≥ 90` assert; `CI-AND-RELEASE.md` §4.5 already used it.
+
+**Invented host verbs**
+- `PROJECTPLAN.md:1121` — RT71 now implements only `host show IDENT`.
+- `epic-task-sheets/07-RE7-cli-read-surface.md:96,100,223` — `host show` only; RFR row fixed.
+- `DESIGN.md:807` — `host` leaves are `show, rename, set-type, forget`.
+- `execution-prompts/07-RE7-cli-read-surface.md:56` — `host show`.
+
+**API `logout()` ownership**
+- `PROJECTPLAN.md:574,756` — RFR-1 now lists RT13, RT18, RT32; RT13 owns
+  `Client::logout` / `api_logout_legacy`.
+- `epic-task-sheets/00-RE0-walking-skeleton.md:267–281,377` — RT13 build and RFR-trace updated.
+- `PARITY.md:233` — the `logout` row names the legacy/REST owners.
+
+**Reboot-cap caveat**
+- `DESIGN.md:637` — §10.3 states the cap is in-memory and **per daemon lifetime**.
+- `runbooks/daemon-install.md:28–34,251–257` — absolute "12 per rolling 24 h" removed; caveat stated.
+- `ARCHITECTURE.md:83` and `PROJECTPLAN.md:1627` — qualified "per daemon lifetime".
+
+**Byte tiers on unproven float rows**
+- `PARITY.md:350` (`set`), `:351` (`add`), `:353` (`rpc` command), `:376` (`host show`),
+  `:483` (`-o json`), `:485` (`jsonl`) — downgraded `byte` → `semantic` with "float repr unproven
+  (RT04 corpus); promote after the corpus passes". The raw-action `rpc` primitive (`:525`) stays
+  `byte`: its contract is the action shape, not a float-bearing value.
+
+**Control-plane bodies and `config set`**
+- `DESIGN.md:755–785` — added the `POST /v1/check` result body, the partial `PUT /v1/config`
+  object shape, the 202 reboot response, and the 200-then-unlink stop response.
+- `DESIGN.md:829` — `daemon config set KEY VALUE` grammar (dotted `section.key`, type-coerced).
+
+**TLS flags**
+- `DESIGN.md:807–816,914` — `--ca-cert <path>` / `--insecure` added to the global flags and
+  `cli.toml [tls]`.
+- `PROJECTPLAN.md:744,611` — new task RT11A plus its RFR-38 trace.
+- `PARITY.md:502–507` — distinct target-only CLI TLS row (excluded from the 156 oracle total).
+- `epic-task-sheets/00-RE0-walking-skeleton.md:236–250`; `execution-prompts/00-RE0-walking-skeleton.md:118`.
+
+**Doctest**
+- `CI-AND-RELEASE.md:195` and `:889` — `cargo test --doc --workspace --locked` added to the `docs`
+  job and the local gate.
+
+**Metadata and consistency**
+- `PARITY.md:346,929` — `gui_xpaths.json` count `3,421` → `3,419`.
+- `PROJECTPLAN.md:1260` and `epic-task-sheets/10-RE10-daemon-ladder-inputs.md:37` — `13 fields` →
+  `11 fields` + separate unknown-key/password-source validation rows.
+- `PARITY.md:360` — `wan` field `link_up_s` → `last_change_secs`.
+- `docs/architecture/fig-07-control-plane.mmd:35` — `/v1/reboot` response `202 or 200 JSON` → `202 JSON`.
+- `PROJECTPLAN.md:788,1000,1330,1418`; RE0/RE4/RE11/RE14 sheets; `00-README.md:15` — `PINS.md §5.x`
+  citations replaced with `PARITY.md §5.4–§5.7`.
+- `runbooks/daemon-install.md:28–34` — rules 4 and 5 no longer contradict: the operator installs and
+  starts; an agent may inspect config but never start a rebooting ladder.
+- `PROJECTPLAN.md:508`; `epic-task-sheets/14-RE14-parity-cutover.md:29`;
+  `execution-prompts/14-RE14-parity-cutover.md:65` — "mostly green" → "every feeder green".
+- `source-inventory.md:51–74` — the four model field sets are enumerated (`Device` 37,
+  `DeviceInfo` 37, `PortMapping` 19, `SpeedTestResult` 6).
+- `ARCHITECTURE.md:80` — "session id never plaintext" scoped to password/auth-key; session id/nonce
+  live only in the 0600 cache and the oracle-parity `login` output.
+- `DESIGN.md:560,709` and `PARITY.md:790` — `control.socket_path` parent must be 0700 and
+  daemon-uid-owned (created 0700 if missing) before bind.
+- `DESIGN.md:853` and `PARITY.md:475` — `system logs --save` writes mode 0600 and passes the
+  redaction pass.
+- Task-count references (`PROJECTPLAN.md:26,1486,1502,1695`; `docs/README.md:13`) — 126 → 127, with
+  RT11A as the addition.
+
+### OPEN (not in this pass's decision set)
+- **`Session.request_id: u32` vs the oracle's `-1` after logout.** Type it `i64` (or store the next
+  id) and reconcile `DESIGN.md` and `PROJECTPLAN.md` RT30. Owner: RE0/RE2 API owner. Evidence:
+  `client.py:96-98,583-585`; `PARITY.md` §3.2 `session state`.
+- **`publish = false` scope.** `DESIGN.md` §1 and `PROJECTPLAN.md` RT08 must agree on whether it is
+  on the API crate only or all three members. Owner: workspace/CI owner.
+
+### BLOCKING
+None new. The seven carried `BLOCKING:` contracts in `PARITY.md` §7.3 (REST hardware, two
+fixture-less models, WanStatus xpath set, float corpus, `gui_xpaths.json` provenance, pyhumps
+acronyms, live reboot) remain the plan's real external blockers and are unchanged by this pass.
 
 ## Over-engineering check
-None beyond the recorded OPENs. The set keeps one primitive + policy flags, a single `commands` module,
-a static plist template (no `plist` crate), REST (not gRPC), and the mandated three-crate workspace.
+None beyond the recorded OPENs. The set keeps one primitive + policy flags, a single `commands`
+module, a static plist template (no `plist` crate), REST (not gRPC), and the mandated three-crate
+workspace. The TLS flags reuse the existing `reqwest`/rustls builder; RT11A adds no new layer.
 
 ## Implementation Plan check
-`PROJECTPLAN.md` carries 16 epics / 34 phases / 126 tasks with Owner + Exit and WBS-100%. The P0
-merge-gate OPEN must resolve before RE15.
+`PROJECTPLAN.md` carries 16 epics / 34 phases / 127 tasks with Owner + Exit and WBS-100%. The former
+P0 merge-gate conflict is resolved, so RE15 no longer waits on that decision.
 
 ## Confidence
-≈ 85% — the doc **structure** is complete and the gate is honestly closed, but the listed P0/P1
-cross-doc reconciliations are required before the set is implementation-ready without edits. The
-`OPEN:` register is the precise remaining work; resolving the P0/P1 items lifts this above 90%.
+≈ 92% — the doc structure is complete, the gate is honestly closed, and the decided cross-doc
+reconciliations are applied. The two `OPEN:` items above are narrow and owner-assigned; resolving
+them lifts this above 95%.
