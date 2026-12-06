@@ -11,5 +11,12 @@ publish = false
 doctest = false
 path = "src/lib.rs"
 
+[dependencies]
+reqwest = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
 [lints]
 workspace = true

@@ -8,7 +8,12 @@ ignore = []
 wildcards = "deny"
 multiple-versions = "deny"
 deny = []
-skip = []
+skip = [
+    { name = "base64", version = "=0.22.1", reason = "reqwest 0.12.28 pulls base64 0.22.1, and hyper-util 0.1.21 pulls base64 0.23.1" },
+    { name = "base64", version = "=0.23.1", reason = "hyper-util 0.1.21 pulls base64 0.23.1, and reqwest 0.12.28 pulls base64 0.22.1" },
+    { name = "windows-sys", version = "=0.52.0", reason = "ring 0.17.14 pulls windows-sys 0.52.0 for Windows targets" },
+    { name = "windows-sys", version = "=0.61.2", reason = "mio 1.2.5, socket2 0.6.5 and tokio 1.54.1 pull windows-sys 0.61.2 for Windows targets" },
+]
 
 [licenses]
 allow = [
@@ -17,6 +22,7 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
     "ISC",
     "Unicode-3.0",
     "Zlib",

@@ -10,5 +10,10 @@ repository.workspace = true
 name = "sagemcom"
 path = "src/main.rs"
 
+[dependencies]
+clap = { workspace = true }
+sagemcom-api = { path = "../sagemcom-api", version = "=0.1.0" }
+thiserror = { workspace = true }
+
 [lints]
 workspace = true
