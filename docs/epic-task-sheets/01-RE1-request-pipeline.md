@@ -7,7 +7,7 @@
 | Milestone | `M2` |
 | Size | M (8 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `merged` |
 | Topic branch | `topic/re1-request-pipeline` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE1, §4 RE1, §4.0 (`RFR-14`–`RFR-18`, `RFR-22`–`RFR-27`); `PARITY.md` §3.2, §3.3; `DESIGN.md` §4.1, §4.4, §7, §8, §13 |
 
@@ -306,17 +306,17 @@ compatibility policy in `auth.rs` (RT24), `retry.rs` (RT25–RT26), the contract
 
 `RE1.P1` Exit:
 
-- [ ] All request- and action-level rows in `PARITY.md` §3.3 have a named passing test.
-- [ ] No error path uses `unwrap`/`expect`.
-- [ ] The session test proves `id=-1`, `nonce=""`, `request_id` reset.
+- [x] All request- and action-level rows in `PARITY.md` §3.3 have a named passing test.
+- [x] No error path uses `unwrap`/`expect`.
+- [x] The session test proves `id=-1`, `nonce=""`, `request_id` reset.
 
 `RE1.P2` Exit:
 
-- [ ] The three policies and the auth layer each have a named in-gate test.
-- [ ] The reboot-shaped test asserts exactly one send.
-- [ ] `PARITY.md` §3.2 retry rows are promotable (test in the gate, green, same PR).
+- [x] The three policies and the auth layer each have a named in-gate test.
+- [x] The reboot-shaped test asserts exactly one send.
+- [x] `PARITY.md` §3.2 retry rows are promotable (test in the gate, green, same PR).
 
-Status line: `2026-12-06 — RT20–RT27 complete; RE1 PR pending (unit 235 / integration 29; 95.96% lines / 97.06% branches).`
+Status line: `2026-12-06 — RE1 merged (PR #13, squash 69f6977); unit 235 / integration 29; 95.96% lines / 97.06% branches.`
 
 ## 12 Open questions & risks
 
