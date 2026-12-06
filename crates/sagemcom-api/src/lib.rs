@@ -4,15 +4,16 @@
 
 //! Provide a typed async client for the Sagemcom F@st modem web API.
 
+// Keep `auth` public: the CLI test harness imports `sagemcom_api::auth::…`.
 pub mod auth;
-pub mod client;
-pub mod errors;
-pub mod session;
-pub mod transport;
+mod client;
+mod errors;
+mod session;
+mod transport;
 
 pub use auth::{API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
 pub use client::{Client, ClientConfig, NonceSource, RandNonceSource};
-pub use errors::ApiError;
+pub use errors::{ApiError, from_error_description, from_legacy_status, from_transport};
 pub use session::Session;
 pub use transport::{
     BoxFuture, Envelope, EnvelopeBody, HttpRequest, HttpResponse, ReqwestTransport, Transport,

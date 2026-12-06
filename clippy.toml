@@ -10,4 +10,7 @@ allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 
 # Only the configuration module reads the environment.
-disallowed-methods = [{ path = "std::env::var", reason = "only the configuration module reads the environment" }]
+disallowed-methods = [
+  { path = "std::env::var", reason = "only the configuration module reads the environment" },
+  { path = "std::env::var_os", reason = "only the configuration module reads the environment" },
+]

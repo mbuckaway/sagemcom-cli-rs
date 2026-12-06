@@ -149,3 +149,57 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!String::from_utf8_lossy(&output.stderr).contains(password));
     Ok(())
 }
+
+/// Set the stderr envelope that a run without any password must print.
+const NO_PASSWORD_STDERR: &str = concat!(
+    r#"{"error":{"type":"authentication","message":"authentication failed: no password: set "#,
+    r#"SAGEMCOM_PASSWORD (or SAGEMCOM_PW), a .env file, or --password"}}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let modem = runtime.block_on(FakeModem::start())?;
+    let url = modem.url();
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .args([
+            "--host",
+            url.as_str(),
+            "get",
+            "Device/DeviceInfo/SerialNumber",
+        ])
+        .env_remove("SAGEMCOM_PASSWORD")
+        .env_remove("SAGEMCOM_PW")
+        .env_remove("SALTROUTER_PASSWORD")
+        .env_remove("SALTROUTER_PW");
+
+    // Act
+    let output = command.output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_eq!(output.stderr.as_slice(), NO_PASSWORD_STDERR.as_bytes());
+    assert!(output.stderr.is_ascii());
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("authentication")
+    );
+    let message = envelope
+        .pointer("/error/message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(message.contains("no password"));
+    assert!(!message.contains("SAGEMCOM_PASSWORD="));
+    assert!(!message.contains("--password="));
+    Ok(())
+}

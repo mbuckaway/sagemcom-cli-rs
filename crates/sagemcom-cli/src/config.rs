@@ -41,7 +41,6 @@ pub struct Config {
 }
 
 /// Hold the settings that one run resolved from every layer.
-#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedConfig {
     /// Hold the host and user pair.
     pub config: Config,
@@ -60,7 +59,7 @@ impl fmt::Debug for ResolvedConfig {
 }
 
 /// Hold the values that came from the command line.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct ConfigFlags {
     /// Set the `--host` value.
     pub host: Option<String>,
@@ -68,6 +67,29 @@ pub struct ConfigFlags {
     pub user: Option<String>,
     /// Set the `--password` value.
     pub password: Option<String>,
+}
+
+impl fmt::Debug for ConfigFlags {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConfigFlags")
+            .field("host", &self.host)
+            .field("user", &self.user)
+            .field("password", &HiddenPassword(self.password.as_deref()))
+            .finish()
+    }
+}
+
+/// Format an optional password without printing its value.
+pub(crate) struct HiddenPassword<'a>(pub(crate) Option<&'a str>);
+
+impl fmt::Debug for HiddenPassword<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => formatter.write_str("\"***\""),
+            None => formatter.write_str("None"),
+        }
+    }
 }
 
 /// Hold the non-flag sources of one run.
@@ -205,6 +227,10 @@ pub fn resolve(
 /// This is the only function in the CLI that reads the environment, as the
 /// workspace `clippy.toml` asks.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the config module is the single environment reader"
+)]
 pub fn process_env(key: &str) -> Option<String> {
     std::env::var_os(key).and_then(|value| value.into_string().ok())
 }

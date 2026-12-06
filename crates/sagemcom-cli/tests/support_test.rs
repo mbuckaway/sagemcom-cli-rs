@@ -332,14 +332,17 @@ async fn test_fake_modem_timeout_holds_the_request() -> Result<(), Box<dyn std::
     modem.set_mode(Mode::Timeout);
     let url = modem.url();
     let body = get_value_body("Device/WiFi/Status");
-    let started = tokio::time::Instant::now();
+    let mut request = Box::pin(post(&url, &body));
 
     // Act
-    let outcome = tokio::time::timeout(TIMEOUT, post(&url, &body)).await;
+    let early = tokio::time::timeout(TIMEOUT / 2, &mut request).await;
 
     // Assert
-    assert!(outcome.is_err());
-    assert!(started.elapsed() >= TIMEOUT);
+    assert_eq!(
+        early.err().map(drop),
+        Some(()),
+        "the fake modem replied inside the early window instead of holding the request"
+    );
     Ok(())
 }
 

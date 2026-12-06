@@ -60,3 +60,6 @@ missing_debug_implementations = "warn"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+opt-level = 3
+panic = "abort"
+overflow-checks = true

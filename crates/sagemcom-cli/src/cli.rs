@@ -2,18 +2,19 @@
 
 //! Define the command-line interface root, its shared flags and `get`.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use sagemcom_api::{
-    ApiError, Client, ClientConfig, RandNonceSource, ReqwestTransport, TransportError,
+    ApiError, BoxFuture, Client, ClientConfig, RandNonceSource, ReqwestTransport, TransportError,
 };
 use serde_json::Value;
 
-use crate::config::{self, ConfigFlags, LayeredSources, ResolvedConfig};
+use crate::config::{self, ConfigFlags, HiddenPassword, LayeredSources, ResolvedConfig};
 
 /// Parse the top-level `sagemcom` command line.
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(name = "sagemcom", version, about)]
 pub struct Cli {
     /// Hold the flags that every command shares.
@@ -22,6 +23,16 @@ pub struct Cli {
     /// Select the command to run.
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl fmt::Debug for Cli {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Cli")
+            .field("global", &self.global)
+            .field("command", &self.command)
+            .finish()
+    }
 }
 
 /// Select one command.
@@ -37,7 +48,7 @@ pub enum Command {
 }
 
 /// Hold the global flags that every command shares.
-#[derive(Debug, Default, Args)]
+#[derive(Default, Args)]
 pub struct GlobalArgs {
     /// Set the modem host or URL.
     #[arg(long, value_name = "ADDRESS", global = true)]
@@ -66,6 +77,21 @@ pub struct GlobalArgs {
     /// Disable TLS certificate verification.
     #[arg(long, global = true)]
     pub insecure: bool,
+}
+
+impl fmt::Debug for GlobalArgs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GlobalArgs")
+            .field("host", &self.host)
+            .field("user", &self.user)
+            .field("password", &HiddenPassword(self.password.as_deref()))
+            .field("config", &self.config)
+            .field("env_file", &self.env_file)
+            .field("ca_cert", &self.ca_cert)
+            .field("insecure", &self.insecure)
+            .finish()
+    }
 }
 
 impl GlobalArgs {
@@ -112,9 +138,56 @@ const NO_PASSWORD: &str =
 pub async fn run(cli: Cli) -> Result<Value, CliError> {
     let Cli { global, command } = cli;
     let resolved = resolve_config(&global)?;
+    run_with(&resolved, command, move |config, xpath| {
+        login_and_read(global, config, xpath)
+    })
+    .await
+}
+
+/// Run one command with a caller-supplied fetch operation.
+///
+/// # Errors
+///
+/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
+/// is available, or the error that the fetch operation returns.
+async fn run_with<F>(
+    resolved: &ResolvedConfig,
+    command: Command,
+    fetch: F,
+) -> Result<Value, CliError>
+where
+    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
+{
     match command {
-        Command::Get { xpath } => get_value(&global, &resolved, &xpath).await,
+        Command::Get { xpath } => execute_get(resolved, xpath, fetch).await,
     }
+}
+
+/// Build one client configuration and hand it to the fetch operation.
+///
+/// # Errors
+///
+/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
+/// is available, or the error that the fetch operation returns.
+async fn execute_get<F>(
+    resolved: &ResolvedConfig,
+    xpath: String,
+    fetch: F,
+) -> Result<Value, CliError>
+where
+    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
+{
+    let Some(password) = resolved.password.as_deref() else {
+        return Err(CliError::Api(ApiError::Authentication(
+            NO_PASSWORD.to_owned(),
+        )));
+    };
+    let config = ClientConfig {
+        host: resolved.config.host.clone(),
+        user: resolved.config.user.clone(),
+        password: password.to_owned(),
+    };
+    fetch(config, xpath).await
 }
 
 /// Resolve the settings from the global flags and the process environment.
@@ -134,26 +207,18 @@ fn resolve_config(global: &GlobalArgs) -> Result<ResolvedConfig, CliError> {
     )
 }
 
-/// Log in and read one node value.
-async fn get_value(
-    global: &GlobalArgs,
-    resolved: &ResolvedConfig,
-    xpath: &str,
-) -> Result<Value, CliError> {
-    let Some(password) = resolved.password.clone() else {
-        return Err(CliError::Api(ApiError::Authentication(
-            NO_PASSWORD.to_owned(),
-        )));
-    };
-    let transport = build_transport(global)?;
-    let config = ClientConfig {
-        host: resolved.config.host.clone(),
-        user: resolved.config.user.clone(),
-        password,
-    };
-    let mut client = Client::new(transport, config, RandNonceSource);
-    client.login().await?;
-    Ok(client.get_value_by_xpath(xpath).await?)
+/// Log in through the real transport and read one node value.
+fn login_and_read(
+    global: GlobalArgs,
+    config: ClientConfig,
+    xpath: String,
+) -> BoxFuture<'static, Result<Value, CliError>> {
+    Box::pin(async move {
+        let transport = build_transport(&global)?;
+        let mut client = Client::new(transport, config, RandNonceSource);
+        client.login().await?;
+        Ok(client.get_value_by_xpath(&xpath).await?)
+    })
 }
 
 /// Build the HTTP transport from the global TLS flags.

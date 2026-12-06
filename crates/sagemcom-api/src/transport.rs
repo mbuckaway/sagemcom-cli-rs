@@ -5,6 +5,8 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -34,8 +36,6 @@ pub struct HttpRequest {
     pub url: String,
     /// Set the form fields sent as `application/x-www-form-urlencoded`.
     pub form: Vec<(String, String)>,
-    /// Set extra request headers as name/value pairs.
-    pub headers: Vec<(String, String)>,
 }
 
 /// Describe one HTTP response.
@@ -55,7 +55,7 @@ pub struct Envelope {
 }
 
 /// Hold the legacy request body in wire order.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct EnvelopeBody {
     /// Set the request id.
     pub id: i64,
@@ -71,6 +71,20 @@ pub struct EnvelopeBody {
     /// Set the auth key; the wire key is `auth-key`.
     #[serde(rename = "auth-key")]
     pub auth_key: String,
+}
+
+impl std::fmt::Debug for EnvelopeBody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EnvelopeBody")
+            .field("id", &self.id)
+            .field("session_id", &self.session_id)
+            .field("priority", &self.priority)
+            .field("actions", &self.actions)
+            .field("cnonce", &self.cnonce)
+            .field("auth_key", &"***")
+            .finish()
+    }
 }
 
 /// Hold one legacy action in wire order.
@@ -160,7 +174,7 @@ impl WireAction {
 }
 
 /// Report a transport failure.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum TransportError {
     /// Report that the connection failed.
     #[error("connection failed: {0}")]
@@ -177,7 +191,9 @@ pub enum TransportError {
 #[derive(Debug)]
 pub struct ReqwestTransport {
     settings: TransportSettings,
-    client: Option<reqwest::Client>,
+    client: Result<reqwest::Client, TransportError>,
+    #[cfg(test)]
+    builds: AtomicUsize,
 }
 
 impl ReqwestTransport {
@@ -191,35 +207,42 @@ impl ReqwestTransport {
         let client = settings.build()?;
         Ok(Self {
             settings,
-            client: Some(client),
+            client: Ok(client),
+            #[cfg(test)]
+            builds: AtomicUsize::new(1),
         })
     }
 
-    /// Add one PEM trust anchor and rebuild the client.
+    /// Load the certificates in one PEM file as trust anchors and rebuild the client.
     ///
     /// # Errors
     ///
     /// Return [`TransportError::Tls`] when the file cannot be read, the PEM is
-    /// invalid, or the HTTP client cannot be built.
+    /// invalid, holds no certificate, or the HTTP client cannot be built.
     pub fn with_ca_cert(mut self, path: &Path) -> Result<Self, TransportError> {
         let pem = std::fs::read(path).map_err(|error| {
             TransportError::Tls(format!("cannot read {}: {error}", path.display()))
         })?;
-        let certificate = reqwest::Certificate::from_pem_bundle(&pem)
-            .map_err(|error| TransportError::Tls(error.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| TransportError::Tls("the PEM file holds no certificate".to_owned()))?;
-        self.settings.ca_cert = Some(certificate);
-        self.client = Some(self.settings.build()?);
+        let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|error| TransportError::Tls(error.to_string()))?;
+        if certificates.is_empty() {
+            return Err(TransportError::Tls(
+                "the PEM file holds no certificate".to_owned(),
+            ));
+        }
+        self.settings.ca_certs = certificates;
+        self.client = Ok(self.build_client()?);
         Ok(self)
     }
 
     /// Disable certificate verification when `on` is true.
+    ///
+    /// The client is rebuilt at once, so every request shares one client. A
+    /// rebuild failure is reported by the next [`Transport::execute`] call.
     #[must_use]
     pub fn with_insecure(mut self, on: bool) -> Self {
         self.settings.insecure = on;
-        self.client = None;
+        self.client = self.build_client();
         self
     }
 
@@ -229,10 +252,10 @@ impl ReqwestTransport {
         self.settings.timeout
     }
 
-    /// Return the number of extra PEM trust anchors loaded, 0 or 1.
+    /// Return the number of extra PEM trust anchors loaded.
     #[must_use]
     pub fn trust_anchor_count(&self) -> usize {
-        usize::from(self.settings.ca_cert.is_some())
+        self.settings.ca_certs.len()
     }
 
     /// Return whether certificate verification is disabled.
@@ -246,36 +269,39 @@ impl ReqwestTransport {
     #[must_use]
     pub(crate) fn with_timeout_for_test(mut self, timeout: Duration) -> Self {
         self.settings.timeout = timeout;
-        self.client = None;
+        self.client = self.build_client();
         self
     }
 
-    /// Return the stored client, or build one from the current settings.
+    /// Return a copy of the stored client.
     fn client(&self) -> Result<reqwest::Client, TransportError> {
-        match &self.client {
-            Some(client) => Ok(client.clone()),
-            None => self.settings.build(),
-        }
+        self.client.clone()
+    }
+
+    /// Build one client from the current settings.
+    fn build_client(&self) -> Result<reqwest::Client, TransportError> {
+        #[cfg(test)]
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        self.settings.build()
+    }
+
+    /// Return the number of clients built so far.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn client_build_count(&self) -> usize {
+        self.builds.load(Ordering::Relaxed)
     }
 
     /// Send the request through the client.
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         let client = self.client()?;
-        let HttpRequest {
-            method,
-            url,
-            form,
-            headers,
-        } = request;
+        let HttpRequest { method, url, form } = request;
         let mut builder = client.request(method, url);
         let body = encode_form(&form);
         if !body.is_empty() {
             builder = builder
                 .header(reqwest::header::CONTENT_TYPE, FORM_CONTENT_TYPE)
                 .body(body);
-        }
-        for (name, value) in headers {
-            builder = builder.header(name, value);
         }
         let response = builder
             .send()
@@ -301,7 +327,7 @@ impl Transport for ReqwestTransport {
 #[derive(Debug)]
 struct TransportSettings {
     timeout: Duration,
-    ca_cert: Option<reqwest::Certificate>,
+    ca_certs: Vec<reqwest::Certificate>,
     insecure: bool,
 }
 
@@ -309,7 +335,7 @@ impl Default for TransportSettings {
     fn default() -> Self {
         Self {
             timeout: DEFAULT_TIMEOUT,
-            ca_cert: None,
+            ca_certs: Vec::new(),
             insecure: false,
         }
     }
@@ -318,16 +344,15 @@ impl Default for TransportSettings {
 impl TransportSettings {
     /// Build a `reqwest` client from the settings.
     fn build(&self) -> Result<reqwest::Client, TransportError> {
-        let builder = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(self.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(USER_AGENT)
             .no_proxy()
             .danger_accept_invalid_certs(self.insecure);
-        let builder = match &self.ca_cert {
-            Some(certificate) => builder.add_root_certificate(certificate.clone()),
-            None => builder,
-        };
+        for certificate in &self.ca_certs {
+            builder = builder.add_root_certificate(certificate.clone());
+        }
         builder
             .build()
             .map_err(|error| TransportError::Tls(error.to_string()))

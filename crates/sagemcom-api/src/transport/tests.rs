@@ -133,7 +133,6 @@ fn post_json(url: String) -> HttpRequest {
         method: Method::POST,
         url,
         form: vec![("req".to_owned(), JSON_REQ.to_owned())],
-        headers: Vec::new(),
     }
 }
 
@@ -197,7 +196,6 @@ async fn test_transport_maps_refused_connection()
         method: Method::POST,
         url: url_for(address, "/cgi/json-req"),
         form: Vec::new(),
-        headers: Vec::new(),
     };
 
     // Act
@@ -254,7 +252,6 @@ async fn test_transport_maps_timeout() -> Result<(), Box<dyn std::error::Error +
         method: Method::POST,
         url: url_for(address, "/cgi/json-req"),
         form: Vec::new(),
-        headers: Vec::new(),
     };
 
     // Act
@@ -291,6 +288,154 @@ fn test_reqwest_transport_with_missing_ca_cert_returns_tls_error() -> Result<(),
     // Assert
     assert!(matches!(result, Err(TransportError::Tls(_))));
     Ok(())
+}
+
+const CERT_ONE: &str = r"-----BEGIN CERTIFICATE-----
+MIIC2zCCAcOgAwIBAgIBATANBgkqhkiG9w0BAQsFADAXMRUwEwYDVQQDDAxyZTAt
+dGVzdC1vbmUwHhcNMjYxMjA2MjAwMDQyWhcNNDYxMjAxMjAwMDQyWjAXMRUwEwYD
+VQQDDAxyZTAtdGVzdC1vbmUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIB
+AQC3KCiiChzn3I0XbKqgpYmNrlc6D2gYL/Qb4092gIbUOq+i92SFSiteu/BY7GE4
+H5vnIK2ivpVRK/oxSeyNb5spILnzlRPUzgXGwflN+pMvHWOFtgs+pbqArcC7l3bV
+r9IzluAK3YKVXPjE+CAZLzSckcRgs/3YMi+CXCVKLvWIZQfEP/BGShvocGe3BV/D
+vz4HsVs8+iITSvaVM2VLwlMCxt8BZey3jyPD/f67GywaS2taS1TvlL7hfOqfe+Eh
+U2lpZ/wfuZOZNQmyNYHjfph6W7HWgM+41H73+yNRjZR4orLcW2LSGyi4etY2rQGg
+D4dfo6+CIOEQRzJPpdZ4HgfxAgMBAAGjMjAwMB0GA1UdDgQWBBQpbwY69qXZmHTr
+afyOmlwCEaO+0zAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQBf
+oqaGKn5VEyqcWPPGi64+tPnBnIw9c09a+XVI1DFmjN4dIsoSrKzP+7WPeb2imGPO
+TOLPImKKMb/V5KueEx7KS7k3SGm5Giu4YUjR/UOYknEsHX+gF1likWXn6dZb5GQz
+HBNSbq+FQuO2QFaDD+soST/ypGu58c4WrLq/rYQnImB47kbMj0w7xiNgkrEtBfei
+Az4YuWbBLaceG7whXhNFF1DosR17B1ZMf7uVLAKHEYG8w1UxBBZiMkUKkLM3rClL
+q+TkEr+UdAlWTKnasfXq65vsAbhRRW6QOf6uruYp1l1cgUtFeVRRvjYRCkU0SV8h
+vbsPZG9L5Ymgmpy57OQZ
+-----END CERTIFICATE-----
+";
+
+const CERT_TWO: &str = r"-----BEGIN CERTIFICATE-----
+MIIC2zCCAcOgAwIBAgIBAjANBgkqhkiG9w0BAQsFADAXMRUwEwYDVQQDDAxyZTAt
+dGVzdC10d28wHhcNMjYxMjA2MjAwMDQyWhcNNDYxMjAxMjAwMDQyWjAXMRUwEwYD
+VQQDDAxyZTAtdGVzdC10d28wggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIB
+AQDcaHREU4GJXMv1ppUOQbPkv6YTS1nn6iC7AKuSr/ZZms6P12Sqx/n6JMTO86VY
+ATmHzjkCua5TQOV7WJuL6DuUeNJE+tJOfbTzztVAmJOuQoiJYHG2ew8upsRXeZoi
+s0vfhNHaxq2vM1N6Z21Yl6e3YRdtVreDBRLQHCPtrZjooOZ19uX214HVPfODTkpL
+trolOJqKtrNacU2HCsTGRYgF9cv+GfxYzacL5PzTShfCf5KqvQw+DUwvUbtNi3pC
+ChtB7D31Xph3Q8MX8oXHe0Rpxv0dLuePrOXEuC8hSQZLZX8QW3q6tJKB0lnc6a7w
+XgdDNnFrTNEX1chgyJhmBwufAgMBAAGjMjAwMB0GA1UdDgQWBBRTAJ48d62T2vui
+1hCwqKgGEobN2zAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQBL
+6TGwW8FzDxAzzGSN7nSb2UXagUCpVkrRNasewXviCElv5xo2HT5DGCt/35LyQTMM
+13JtghxneBpT9+V/gnj/l08mHnB/vGRM4//3wbcioyHV4R11D/wRUzW2GSIIokLY
+Hy9nDnIrwG/nmu7PrlcRoS7Yn0Z7PZOxY+cZdBEDaLbc5FGjR6vsm5xyGpVRGk4e
+RZ3XXDMaAz4gRsAFf5+4+ucWht/Zo2rbrS8oYqal8X4UC3gqkhO7wsz1nvYAFKtB
+je21JKOe1+1fJaW8VCDgGUkN6pC1wpkiYqVAddezpgoIqiUazc80TIDfBkk39DRA
+YgDNoMwlLQrfWJkMq2I2
+-----END CERTIFICATE-----
+";
+
+fn write_pem(label: &str, contents: &str) -> Result<std::path::PathBuf, std::io::Error> {
+    let path = std::env::temp_dir().join(format!("{label}-{}.pem", std::process::id()));
+    std::fs::write(&path, contents)?;
+    Ok(path)
+}
+
+#[tokio::test]
+async fn test_transport_with_insecure_reuses_one_client()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Arrange
+    let first = start_server(http_response("200 OK", b"one")).await?;
+    let second = start_server(http_response("200 OK", b"two")).await?;
+    let transport = ReqwestTransport::new()?.with_insecure(true);
+
+    // Act
+    let first_response = transport
+        .execute(post_json(url_for(first.address, "/cgi/json-req")))
+        .await?;
+    let second_response = transport
+        .execute(post_json(url_for(second.address, "/cgi/json-req")))
+        .await?;
+    first.handle.await??;
+    second.handle.await??;
+
+    // Assert
+    assert_eq!(first_response.body, b"one".to_vec());
+    assert_eq!(second_response.body, b"two".to_vec());
+    assert_eq!(transport.client_build_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_reqwest_transport_with_ca_cert_trusts_every_bundle_certificate()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let path = write_pem("re0-two-cert", &format!("{CERT_ONE}{CERT_TWO}"))?;
+    let transport = ReqwestTransport::new()?;
+
+    // Act
+    let transport = transport.with_ca_cert(&path)?;
+
+    // Assert
+    std::fs::remove_file(&path)?;
+    assert_eq!(transport.trust_anchor_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_reqwest_transport_with_ca_cert_without_certificate_returns_tls_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let path = write_pem("re0-empty-cert", "")?;
+    let transport = ReqwestTransport::new()?;
+
+    // Act
+    let result = transport.with_ca_cert(&path);
+
+    // Assert
+    std::fs::remove_file(&path)?;
+    assert_eq!(
+        result.err().map(|error| error.to_string()),
+        Some("tls error: the PEM file holds no certificate".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn test_reqwest_transport_with_malformed_ca_cert_returns_tls_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let path = write_pem(
+        "re0-broken-cert",
+        "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+    )?;
+    let transport = ReqwestTransport::new()?;
+
+    // Act
+    let result = transport.with_ca_cert(&path);
+
+    // Assert
+    std::fs::remove_file(&path)?;
+    assert!(matches!(result, Err(TransportError::Tls(_))));
+    Ok(())
+}
+
+#[test]
+fn test_envelope_debug_redacts_auth_key() {
+    // Arrange
+    let envelope = Envelope {
+        request: EnvelopeBody {
+            id: 3,
+            session_id: 7,
+            priority: false,
+            actions: vec![WireAction::log_out()],
+            cnonce: 42,
+            auth_key: AUTH_KEY.to_owned(),
+        },
+    };
+
+    // Act
+    let rendered = format!("{envelope:?}");
+
+    // Assert
+    assert!(!rendered.contains(AUTH_KEY));
+    assert!(rendered.contains(r#"auth_key: "***""#));
+    assert!(rendered.contains("cnonce: 42"));
 }
 
 #[tokio::test]

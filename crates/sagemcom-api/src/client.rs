@@ -20,7 +20,6 @@ use crate::transport::{Envelope, EnvelopeBody, HttpRequest, Transport, WireActio
 const NONCE_UPPER_LIMIT: u32 = 500_000;
 
 /// Hold the connection settings of one client.
-#[derive(Clone, PartialEq, Eq)]
 pub struct ClientConfig {
     /// Set the modem host, either a bare address or a full URL.
     pub host: String,
@@ -163,7 +162,6 @@ impl<T: Transport> Client<T> {
             form: envelope
                 .to_form()
                 .map_err(|error| ApiError::Protocol(error.to_string()))?,
-            headers: Vec::new(),
         };
         let response = self
             .transport

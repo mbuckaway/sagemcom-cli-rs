@@ -43,20 +43,36 @@ fn main() -> ExitCode {
 
 /// Write the compact JSON result to stdout.
 ///
-/// A failed write exits 1, the `DESIGN.md` §12.3 unexpected code. No command
-/// error maps to 1.
+/// A write that fails for any reason other than a closed pipe exits 1, the
+/// `DESIGN.md` §12.3 unexpected code. No command error maps to 1.
 fn write_result(value: &Value) -> ExitCode {
+    write_result_to(&mut io::stdout(), value)
+}
+
+/// Write the compact JSON result to one writer.
+fn write_result_to(writer: &mut impl io::Write, value: &Value) -> ExitCode {
     let text = output::render_json(value);
-    match output::write_stdout(&mut io::stdout(), &text) {
+    match output::write_stdout(writer, &text) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
 }
 
 /// Write the error envelope to stderr and return the mapped exit code.
 fn write_error(error: &CliError) -> ExitCode {
+    write_error_to(&mut io::stderr(), error)
+}
+
+/// Write the error envelope to one writer and return the mapped exit code.
+fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
     let extras = serde_json::Map::new();
     let text = output::render_error(exit::error_type(error), &error.to_string(), &extras);
-    let _ = output::write_stderr(&mut io::stderr(), &text);
-    ExitCode::from(exit::exit_code(error))
+    match output::write_stderr(writer, &text) {
+        Ok(()) => ExitCode::from(exit::exit_code(error)),
+        Err(io_error) if io_error.kind() == io::ErrorKind::BrokenPipe => {
+            ExitCode::from(exit::exit_code(error))
+        }
+        Err(_) => ExitCode::FAILURE,
+    }
 }

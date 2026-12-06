@@ -428,6 +428,34 @@ fn test_config_missing_env_file_is_not_an_error() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn test_config_flags_debug_redacts_password() {
+    // Arrange
+    let flags = ConfigFlags {
+        password: Some("hunter2".to_owned()),
+        ..ConfigFlags::default()
+    };
+
+    // Act
+    let debug = format!("{flags:?}");
+
+    // Assert
+    assert!(!debug.contains("hunter2"));
+    assert!(debug.contains("password: \"***\""));
+}
+
+#[test]
+fn test_config_flags_debug_prints_none_password() {
+    // Arrange
+    let flags = ConfigFlags::default();
+
+    // Act
+    let debug = format!("{flags:?}");
+
+    // Assert
+    assert!(debug.contains("password: None"));
+}
+
+#[test]
 fn test_config_resolved_debug_redacts_password() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "hunter2".to_owned());

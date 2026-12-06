@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use clap::CommandFactory;
 use clap::Parser;
 use clap::error::ErrorKind;
-use sagemcom_api::ApiError;
+use sagemcom_api::{ApiError, BoxFuture, ClientConfig, TransportError};
+use serde_json::{Value, json};
 
-use super::{Cli, CliError, Command as CliCommand, GlobalArgs, build_transport, resolve_config};
-use crate::config::ConfigFlags;
+use super::{
+    Cli, CliError, Command as CliCommand, GlobalArgs, NO_PASSWORD, ResolvedConfig, build_transport,
+    resolve_config, run_with,
+};
+use crate::config::{Config, ConfigFlags};
 
 // A throwaway self-signed public test certificate. It was generated with
 // `openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -keyout k.pem
@@ -432,6 +436,173 @@ fn test_cli_invalid_pem_is_usage_error() -> Result<(), Box<dyn std::error::Error
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
     Ok(())
+}
+
+#[test]
+fn test_cli_global_args_debug_redacts_password() {
+    // Arrange
+    let global = GlobalArgs {
+        password: Some("hunter2".to_owned()),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let debug = format!("{global:?}");
+
+    // Assert
+    assert!(!debug.contains("hunter2"));
+    assert!(debug.contains("password: \"***\""));
+}
+
+#[test]
+fn test_cli_global_args_debug_prints_none_password() {
+    // Arrange
+    let global = GlobalArgs::default();
+
+    // Act
+    let debug = format!("{global:?}");
+
+    // Assert
+    assert!(debug.contains("password: None"));
+}
+
+#[test]
+fn test_cli_debug_redacts_password() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs {
+            password: Some("hunter2".to_owned()),
+            ..GlobalArgs::default()
+        },
+        command: CliCommand::Get {
+            xpath: "/Device".to_owned(),
+        },
+    };
+
+    // Act
+    let debug = format!("{cli:?}");
+
+    // Assert
+    assert!(!debug.contains("hunter2"));
+    assert!(debug.contains("password: \"***\""));
+}
+
+#[test]
+fn test_cli_debug_prints_none_password() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs::default(),
+        command: CliCommand::Get {
+            xpath: "/Device".to_owned(),
+        },
+    };
+
+    // Act
+    let debug = format!("{cli:?}");
+
+    // Assert
+    assert!(debug.contains("password: None"));
+}
+
+#[test]
+fn test_cli_transport_error_maps_to_usage() {
+    // Arrange: only a build-time TLS fault reaches this mapping.
+    let error = CliError::from(TransportError::Tls("bad pem".to_owned()));
+
+    // Act
+    let code = error.exit_code();
+
+    // Assert
+    assert_eq!(code, 2);
+    assert_eq!(error, CliError::Usage("tls error: bad pem".to_owned()));
+}
+
+/// Return one resolved configuration with the given password.
+fn resolved_config(password: Option<&str>) -> ResolvedConfig {
+    ResolvedConfig {
+        config: Config {
+            host: "flag-host".to_owned(),
+            user: "flag-user".to_owned(),
+        },
+        password: password.map(str::to_owned),
+    }
+}
+
+/// Return one ready result as the seam's boxed future.
+fn fetched(result: Result<Value, CliError>) -> BoxFuture<'static, Result<Value, CliError>> {
+    Box::pin(async move { result })
+}
+
+#[tokio::test]
+async fn test_cli_get_without_password_returns_authentication_error() {
+    // Arrange
+    let resolved = resolved_config(None);
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+
+    // Act
+    let result = run_with(&resolved, command, |_config, _xpath| {
+        fetched(Err(CliError::Usage("the fetch must not run".to_owned())))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Api(ApiError::Authentication(
+            NO_PASSWORD.to_owned()
+        )))
+    );
+}
+
+#[tokio::test]
+async fn test_cli_get_returns_the_fetched_value() {
+    // Arrange
+    let seen: std::sync::Mutex<Option<(ClientConfig, String)>> = std::sync::Mutex::new(None);
+    let resolved = resolved_config(Some("hunter2"));
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+
+    // Act
+    let result = run_with(&resolved, command, |config, xpath| {
+        *seen.lock().expect("the test mutex is not poisoned") = Some((config, xpath));
+        fetched(Ok(json!({"serial": "A1B2"})))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(result, Ok(json!({"serial": "A1B2"})));
+    assert_eq!(
+        seen.into_inner()
+            .expect("the test mutex is not poisoned")
+            .map(|(config, xpath)| (config.host, config.user, config.password, xpath)),
+        Some((
+            "flag-host".to_owned(),
+            "flag-user".to_owned(),
+            "hunter2".to_owned(),
+            "Device/DeviceInfo/SerialNumber".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn test_cli_get_propagates_api_error() {
+    // Arrange
+    let resolved = resolved_config(Some("hunter2"));
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+
+    // Act
+    let result = run_with(&resolved, command, |_config, _xpath| {
+        fetched(Err(CliError::Api(ApiError::Timeout)))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(result, Err(CliError::Api(ApiError::Timeout)));
 }
 
 #[test]

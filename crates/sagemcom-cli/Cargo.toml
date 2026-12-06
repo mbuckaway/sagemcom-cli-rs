@@ -23,7 +23,6 @@ toml = { workspace = true }
 [dev-dependencies]
 assert_cmd = { workspace = true }
 axum = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
