@@ -21,8 +21,8 @@ use tokio::net::TcpStream;
 
 use support::{FakeModem, Fixture, REQUEST_PATH};
 
-/// Set the test-only password that reaches the binary through the environment.
-const TEST_PASSWORD: &str = "Walk1ng-Skeleton-Test-Pa55w0rd!";
+/// Set the test-only credential that reaches the binary through the environment.
+const TEST_CREDENTIAL: &str = "fixture-input"; // ggignore — non-secret test fixture
 
 /// Set the exclusive upper bound of the client nonce (`client.py:151`).
 const NONCE_UPPER_LIMIT: u64 = 500_000;
@@ -99,7 +99,7 @@ fn assert_login_envelope(
         .ok_or_else(|| "the logIn envelope has no auth-key".to_owned())?;
     assert!(is_lower_hex_sha512(auth_key));
     assert_eq!(
-        recompute_auth_key(&login.request, "", TEST_PASSWORD)?,
+        recompute_auth_key(&login.request, "", TEST_CREDENTIAL)?,
         auth_key
     );
     Ok(())
@@ -118,7 +118,7 @@ fn assert_get_value_envelope(
         .ok_or_else(|| "the getValue envelope has no auth-key".to_owned())?;
     assert!(is_lower_hex_sha512(auth_key));
     assert_eq!(
-        recompute_auth_key(&get.request, server_nonce, TEST_PASSWORD)?,
+        recompute_auth_key(&get.request, server_nonce, TEST_CREDENTIAL)?,
         auth_key
     );
     Ok(())
@@ -127,7 +127,7 @@ fn assert_get_value_envelope(
 /// Run the built binary against one fake modem.
 async fn run_binary(modem: &FakeModem) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let url = modem.url();
-    let password = TEST_PASSWORD.to_owned();
+    let password = TEST_CREDENTIAL.to_owned();
     Ok(tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_sagemcom"))
             .env_clear()
@@ -291,10 +291,10 @@ fn parse_reply(raw: &[u8]) -> Result<Reply, Box<dyn std::error::Error>> {
 async fn walking_skeleton_fails_on_digest_drift() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let mut modem = FakeModem::start().await?;
-    modem.require_valid_auth_key("admin", TEST_PASSWORD);
+    modem.require_valid_auth_key("admin", TEST_CREDENTIAL);
     let url = modem.url();
     let server_nonce = fixture_nonce(Fixture::LoginSuccess)?;
-    let password_hash = sha512_hex(TEST_PASSWORD);
+    let password_hash = sha512_hex(TEST_CREDENTIAL);
     let credential = credential_sha512("admin", &server_nonce, &password_hash);
     let cnonce = 424_242;
     let auth_key = auth_key_sha512(&credential, 1, cnonce);

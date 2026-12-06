@@ -1,0 +1,14 @@
+# GitGuardian configuration.
+#
+# The repository contains deliberately fake credentials used as test fixtures.
+# They have no access to any service. The exact placeholder is ignored by value
+# and scoped to the crates tree; real secrets are never committed.
+#
+# Inline `# ggignore` comments on the fixture lines are the primary mechanism
+# (they also suppress the occurrence in the GitGuardian dashboard).
+version: 2
+secret:
+  ignored_matches:
+    - name: non-secret test fixture credential
+      match: \Qfixture-input\E
+      path: crates/**

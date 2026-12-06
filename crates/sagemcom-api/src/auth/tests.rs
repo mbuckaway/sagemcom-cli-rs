@@ -3,31 +3,31 @@
 use super::{auth_key_sha512, credential_sha512, next_request_id, sha512_hex};
 
 const USER: &str = "admin";
-const PASSWORD: &str = "s3cret";
+const CREDENTIAL: &str = "fixture-input"; // ggignore — non-secret test fixture
 const SERVER_NONCE: &str = "1717171717";
 const REQUEST_ID: i64 = 0;
 const CNONCE: u64 = 123_456;
 
-// Expected values for the tuple (sha512(password), credential, auth-key).
+// Expected values for the tuple (sha512(credential), credential, auth-key).
 //
 // There is no oracle test that supplies this vector. The values come from the
 // source formula (`client.py:172-197`) with:
 //
-// python3 -c "import hashlib as h; u='admin'; p='s3cret'; n='1717171717'; rid=0; c=123456; ph=h.sha512(p.encode()).hexdigest(); cr=h.sha512(f'{u}:{n}:{ph}'.encode()).hexdigest(); ak=h.sha512(f'{cr}:{rid}:{c}:JSON:/cgi/json-req'.encode()).hexdigest(); print(ph); print(cr); print(ak)"
+// python3 -c "import hashlib as h; u='admin'; p='fixture-input'; n='1717171717'; rid=0; c=123456; ph=h.sha512(p.encode()).hexdigest(); cr=h.sha512(f'{u}:{n}:{ph}'.encode()).hexdigest(); ak=h.sha512(f'{cr}:{rid}:{c}:JSON:/cgi/json-req'.encode()).hexdigest(); print(ph); print(cr); print(ak)"
 //
 // Output:
-// 95c89addde506357ec5efd0ee41ac241efd6fb1009a7680c1501ea8170342b8cbf0f2d938b56295490f19f1fc5fa28d09b1584eaa09c9a6b2f777623299cd521
-// ed01112425dafbe6594ef4a0e50622d1c25850352856d1acfc9bb00dd826fc17eeea14a0890901431bdcf5af6b193038c2977b90dfb078c497ee7f436b1440ee
-// d73f15019953b6df99e4921c98bbe4dfeaadaf2bdd4087698b803e66915116475b5792aa65b2d4a35915d593bae4e89cc379ca258e20df8cb7898c133699f003
-const EXPECTED_PASSWORD_HASH: &str = "95c89addde506357ec5efd0ee41ac241efd6fb1009a7680c1501ea8170342b8cbf0f2d938b56295490f19f1fc5fa28d09b1584eaa09c9a6b2f777623299cd521";
-const EXPECTED_CREDENTIAL: &str = "ed01112425dafbe6594ef4a0e50622d1c25850352856d1acfc9bb00dd826fc17eeea14a0890901431bdcf5af6b193038c2977b90dfb078c497ee7f436b1440ee";
-const EXPECTED_AUTH_KEY: &str = "d73f15019953b6df99e4921c98bbe4dfeaadaf2bdd4087698b803e66915116475b5792aa65b2d4a35915d593bae4e89cc379ca258e20df8cb7898c133699f003";
+// 52feb38340728fe735f7f307fed28e7766c50591bcce0d736ca9f82eac1735f4973858c98ef6fc86a3d8b74b01cd977dba3c6a394bbd235c6108d749b61afd04
+// 001fab065c4943328fcfc9fbb4e10cfbebd39b0c0cacf5c21e75cf2f4865a7d9ebffbec2b56f4545314fc31b95c294f576ba3e2fbaf47b4ef595815e2159930b
+// dae250bf2f38d33fd3b74d4f20da776b2e2634f46def4796c4c07ac4a019c5b6010f9a159e32497df825aaf991c0c28b3821611e2740a756e2fee41e0d9b7230
+const EXPECTED_INPUT_HASH: &str = "52feb38340728fe735f7f307fed28e7766c50591bcce0d736ca9f82eac1735f4973858c98ef6fc86a3d8b74b01cd977dba3c6a394bbd235c6108d749b61afd04";
+const EXPECTED_CREDENTIAL: &str = "001fab065c4943328fcfc9fbb4e10cfbebd39b0c0cacf5c21e75cf2f4865a7d9ebffbec2b56f4545314fc31b95c294f576ba3e2fbaf47b4ef595815e2159930b";
+const EXPECTED_AUTH_KEY: &str = "dae250bf2f38d33fd3b74d4f20da776b2e2634f46def4796c4c07ac4a019c5b6010f9a159e32497df825aaf991c0c28b3821611e2740a756e2fee41e0d9b7230";
 
 #[test]
 fn test_auth_sha512_known_vector() {
     // Act
     let actual = {
-        let password_hash = sha512_hex(PASSWORD);
+        let password_hash = sha512_hex(CREDENTIAL);
         let credential = credential_sha512(USER, SERVER_NONCE, &password_hash);
         let auth_key = auth_key_sha512(&credential, REQUEST_ID, CNONCE);
         (password_hash, credential, auth_key)
@@ -37,7 +37,7 @@ fn test_auth_sha512_known_vector() {
     assert_eq!(
         actual,
         (
-            EXPECTED_PASSWORD_HASH.to_owned(),
+            EXPECTED_INPUT_HASH.to_owned(),
             EXPECTED_CREDENTIAL.to_owned(),
             EXPECTED_AUTH_KEY.to_owned(),
         )
@@ -47,8 +47,8 @@ fn test_auth_sha512_known_vector() {
 #[test]
 fn test_auth_one_password_byte_changes_every_digest() {
     // Arrange
-    let baseline = sha512_hex(PASSWORD);
-    let changed = sha512_hex("s3creu");
+    let baseline = sha512_hex(CREDENTIAL);
+    let changed = sha512_hex("fixture-inpuT");
 
     // Act
     let baseline_credential = credential_sha512(USER, SERVER_NONCE, &baseline);

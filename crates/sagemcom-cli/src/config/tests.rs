@@ -431,7 +431,7 @@ fn test_config_missing_env_file_is_not_an_error() -> Result<(), Box<dyn std::err
 fn test_config_flags_debug_redacts_password() {
     // Arrange
     let flags = ConfigFlags {
-        password: Some("hunter2".to_owned()),
+        password: Some("fixture-input".to_owned()),
         ..ConfigFlags::default()
     };
 
@@ -439,7 +439,7 @@ fn test_config_flags_debug_redacts_password() {
     let debug = format!("{flags:?}");
 
     // Assert
-    assert!(!debug.contains("hunter2"));
+    assert!(!debug.contains("fixture-input"));
     assert!(debug.contains("password: \"***\""));
 }
 
@@ -458,7 +458,7 @@ fn test_config_flags_debug_prints_none_password() {
 #[test]
 fn test_config_resolved_debug_redacts_password() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "hunter2".to_owned());
+    let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "fixture-input".to_owned());
     let sources = LayeredSources::new(&env, None, None);
 
     // Act
@@ -466,7 +466,7 @@ fn test_config_resolved_debug_redacts_password() -> Result<(), Box<dyn std::erro
     let debug = format!("{resolved:?}");
 
     // Assert
-    assert!(!debug.contains("hunter2"));
+    assert!(!debug.contains("fixture-input"));
     assert!(debug.contains("redacted"));
     Ok(())
 }

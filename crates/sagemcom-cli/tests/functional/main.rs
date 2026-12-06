@@ -92,7 +92,7 @@ fn test_cli_refused_connection_exits_five() -> Result<(), Box<dyn std::error::Er
         "--host",
         "http://127.0.0.1:1",
         "--password",
-        "test-password",
+        "fixture-input",
         "get",
         "Device/DeviceInfo/SerialNumber",
     ]);
@@ -124,7 +124,7 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     let mut modem = runtime.block_on(FakeModem::start())?;
     modem.set_login_reply(Fixture::LoginAuthError);
     let url = modem.url();
-    let password = "test-password-not-a-secret";
+    let password = "fixture-input"; // ggignore — non-secret test fixture
     let mut command = Command::cargo_bin("sagemcom")?;
     command.args([
         "--host",

@@ -442,7 +442,7 @@ fn test_cli_invalid_pem_is_usage_error() -> Result<(), Box<dyn std::error::Error
 fn test_cli_global_args_debug_redacts_password() {
     // Arrange
     let global = GlobalArgs {
-        password: Some("hunter2".to_owned()),
+        password: Some("fixture-input".to_owned()),
         ..GlobalArgs::default()
     };
 
@@ -450,7 +450,7 @@ fn test_cli_global_args_debug_redacts_password() {
     let debug = format!("{global:?}");
 
     // Assert
-    assert!(!debug.contains("hunter2"));
+    assert!(!debug.contains("fixture-input"));
     assert!(debug.contains("password: \"***\""));
 }
 
@@ -471,7 +471,7 @@ fn test_cli_debug_redacts_password() {
     // Arrange
     let cli = Cli {
         global: GlobalArgs {
-            password: Some("hunter2".to_owned()),
+            password: Some("fixture-input".to_owned()),
             ..GlobalArgs::default()
         },
         command: CliCommand::Get {
@@ -483,7 +483,7 @@ fn test_cli_debug_redacts_password() {
     let debug = format!("{cli:?}");
 
     // Assert
-    assert!(!debug.contains("hunter2"));
+    assert!(!debug.contains("fixture-input"));
     assert!(debug.contains("password: \"***\""));
 }
 
@@ -560,7 +560,7 @@ async fn test_cli_get_without_password_returns_authentication_error() {
 async fn test_cli_get_returns_the_fetched_value() {
     // Arrange
     let seen: std::sync::Mutex<Option<(ClientConfig, String)>> = std::sync::Mutex::new(None);
-    let resolved = resolved_config(Some("hunter2"));
+    let resolved = resolved_config(Some("fixture-input"));
     let command = CliCommand::Get {
         xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
     };
@@ -581,7 +581,7 @@ async fn test_cli_get_returns_the_fetched_value() {
         Some((
             "flag-host".to_owned(),
             "flag-user".to_owned(),
-            "hunter2".to_owned(),
+            "fixture-input".to_owned(),
             "Device/DeviceInfo/SerialNumber".to_owned()
         ))
     );
@@ -590,7 +590,7 @@ async fn test_cli_get_returns_the_fetched_value() {
 #[tokio::test]
 async fn test_cli_get_propagates_api_error() {
     // Arrange
-    let resolved = resolved_config(Some("hunter2"));
+    let resolved = resolved_config(Some("fixture-input"));
     let command = CliCommand::Get {
         xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
     };
