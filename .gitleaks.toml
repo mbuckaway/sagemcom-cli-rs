@@ -12,3 +12,10 @@ regexes = [
   "3759c4c7c9d17a7d104587655f59173128aa16d1",
   "2a1303c0e5c1b9fd779a87623be5ab954aae6255",
 ]
+
+# `fixtures/auth-vectors.json` holds MD5/SHA-512 digests of a non-secret test
+# credential. The generic-api-key rule treats the hex values beside the
+# `auth_key` field as a key; they are one-way hashes, never credentials.
+[[allowlists]]
+description = "Authentication golden vectors are digests of a non-secret test credential"
+paths = ['''fixtures/auth-vectors\.json''']
