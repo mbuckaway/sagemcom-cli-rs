@@ -177,8 +177,11 @@ Negative/error matrix: `LoginRetry` stops the probe; `NONE` passthrough; unknown
 cookie rejected in legacy; 204 returns `None`; non-JSON 200 returns text; no AUTO fallback on auth
 error; REST 401/403/404/400 mapped; REST failure restores legacy state.
 
-Coverage: 90/90 line+branch, non-zero count, only `src/main\.rs$` excluded. The digest functions have
-Kani harnesses in the nightly lane (`DESIGN.md` §15.2), not the merge gate.
+Coverage: 90/90 line+branch, non-zero count, only `src/main\.rs$` excluded. The digest functions'
+Kani harnesses stay in the nightly lane (`DESIGN.md` §15.2), not the merge gate. **Carried delta
+(2026-12-06):** `CI-AND-RELEASE.md` §3 names `.github/workflows/kani.yml`, but the repository has
+only `gate.yml`; the harnesses are deferred to RE15, which owns the lane. The merge-gate proof is
+the `hashlib` vector suite plus the 90/90 coverage.
 
 ## 5 CI updates
 

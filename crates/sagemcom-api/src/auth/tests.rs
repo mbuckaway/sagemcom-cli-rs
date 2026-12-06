@@ -48,6 +48,44 @@ fn method_field(vectors: &Value, method: &str, field: &str) -> String {
         .to_owned()
 }
 
+/// Dispatch all four methods for one credential on the fixed test tuple.
+fn dispatch_all(credential: &str) -> [String; 4] {
+    [
+        auth_key(
+            EncryptionMethod::Md5,
+            USER,
+            credential,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::Md5Nonce,
+            USER,
+            credential,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::Sha512,
+            USER,
+            credential,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::None,
+            USER,
+            credential,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+    ]
+}
+
 #[test]
 fn test_auth_sha512_known_vector() {
     // Act
@@ -80,20 +118,17 @@ fn test_auth_sha512_known_vector() {
 
 #[test]
 fn test_auth_one_password_byte_changes_every_digest() {
-    // Arrange
-    let baseline = sha512_hex(CREDENTIAL);
-    let changed = sha512_hex("fixture-inpuT");
+    // Arrange — the fixed tuple at the baseline credential.
+    let baseline = dispatch_all(CREDENTIAL);
 
-    // Act
-    let baseline_credential = credential_sha512(USER, SERVER_NONCE, &baseline);
-    let changed_credential = credential_sha512(USER, SERVER_NONCE, &changed);
-    let baseline_auth_key = auth_key_sha512(&baseline_credential, REQUEST_ID, CNONCE);
-    let changed_auth_key = auth_key_sha512(&changed_credential, REQUEST_ID, CNONCE);
+    // Act — `fixture-input` becomes `fixture-inpuT`, one byte changed.
+    let changed = dispatch_all("fixture-inpuT");
 
-    // Assert
-    assert_ne!(baseline, changed);
-    assert_ne!(baseline_credential, changed_credential);
-    assert_ne!(baseline_auth_key, changed_auth_key);
+    // Assert — every method's auth key reacts to the changed byte.
+    assert_ne!(changed[0], baseline[0], "MD5 auth key changes");
+    assert_ne!(changed[1], baseline[1], "MD5_NONCE auth key changes");
+    assert_ne!(changed[2], baseline[2], "SHA512 auth key changes");
+    assert_ne!(changed[3], baseline[3], "NONE auth key changes");
 }
 
 #[test]
@@ -298,4 +333,43 @@ fn test_auth_dispatch_table() {
     assert_ne!(actual[1], actual[2]);
     assert_ne!(actual[1], actual[3]);
     assert_ne!(actual[2], actual[3]);
+}
+
+#[test]
+fn test_auth_vectors_cover_all_methods() {
+    // Arrange — read the recorded tuple and the recorded method names.
+    let document = vectors();
+    let input = &document["input"];
+    let user = input["user"].as_str().expect("recorded user is a string");
+    let credential = input["credential"].as_str().expect("recorded credential");
+    let server_nonce = input["server_nonce"].as_str().expect("recorded nonce");
+    let request_id = input["request_id"].as_i64().expect("recorded request id");
+    let cnonce = input["cnonce"].as_u64().expect("recorded cnonce");
+    let mut names: Vec<&str> = document["methods"]
+        .as_object()
+        .expect("methods is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+
+    // Act — dispatch all four methods for the recorded credential.
+    let dispatched = dispatch_all(credential);
+
+    // Assert — the document names exactly the four methods and records the
+    // fixed tuple, and each auth key matches the dispatch output.
+    assert_eq!(names, ["MD5", "MD5_NONCE", "NONE", "SHA512"]);
+    assert_eq!(
+        (user, credential, server_nonce, request_id, cnonce),
+        (USER, CREDENTIAL, SERVER_NONCE, REQUEST_ID, CNONCE)
+    );
+    assert_eq!(
+        dispatched,
+        [
+            method_field(&document, "MD5", "auth_key"),
+            method_field(&document, "MD5_NONCE", "auth_key"),
+            method_field(&document, "SHA512", "auth_key"),
+            method_field(&document, "NONE", "auth_key"),
+        ]
+    );
 }
