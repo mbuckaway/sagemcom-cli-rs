@@ -1,0 +1,14 @@
+---
+title: "Figure 1 - Workspace and crate graph"
+---
+flowchart LR
+    subgraph WS["Cargo virtual workspace - one repo, no crates.io publish"]
+        API["sagemcom-api<br/>lib crate<br/>transport, auth, session,<br/>models, errors, retry"]
+        CLI["sagemcom-cli<br/>bin: sagemcom<br/>commands, output, config,<br/>session cache, daemon client"]
+        DAEMON["sagemcom-daemon<br/>bin: sagemcom-daemon<br/>ladder, probes, policy,<br/>control plane, service"]
+    end
+
+    CLI -->|"workspace dependency"| API
+    DAEMON -->|"workspace dependency"| API
+    CLI -.->|"forbidden: one-way rule"| DAEMON
+    DAEMON -.->|"forbidden: one-way rule"| CLI

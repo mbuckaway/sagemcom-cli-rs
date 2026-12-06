@@ -1,0 +1,38 @@
+---
+title: "Figure 5 - Daemon ladder, one cycle"
+---
+sequenceDiagram
+    autonumber
+    participant T as Interval timer
+    participant L as Ladder
+    participant N as Local link probe
+    participant G as Modem TCP probe
+    participant A as API client
+    participant S as Site probes
+    participant P as Policy
+
+    T->>L: tick every interval_secs
+    L->>N: non-loopback interface UP with non-link-local address?
+    alt no local link
+        N-->>L: link down
+        L->>P: skip cycle, counter unchanged
+    else link is up
+        L->>G: connect modem.host:modem.port, timeout probe_timeout_secs
+        alt modem unreachable
+            G-->>L: failure
+            L->>P: one failure, short-circuit steps 3 and 4
+        else modem reachable
+            L->>A: get_wan_status()
+            A-->>L: up, down, or unknown
+            L->>S: GET each probe site, timeout probe_timeout_secs
+            S-->>L: any success or all failed
+            L->>P: one failure if WAN down or all sites failed
+        end
+    end
+    P->>P: update counter, cooldown, rolling 24h cap
+    alt threshold reached and reboot allowed
+        P->>A: reboot() - connector-only retry policy
+        Note over P,A: In tests the transport is mocked.<br/>A live reboot is operator-only.
+        A-->>P: request accepted or connection dropped
+        P->>P: counter = 0, enter cooldown
+    end

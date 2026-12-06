@@ -1,0 +1,40 @@
+---
+title: "Figure 7 - CLI to daemon control flow over the Unix socket"
+---
+sequenceDiagram
+    autonumber
+    participant CLI as sagemcom CLI
+    participant R as reqwest UDS client
+    participant AX as axum router
+    participant ST as Daemon state
+    participant FS as daemon.toml
+
+    CLI->>CLI: read [control] socket_path from daemon.toml or --socket
+    CLI->>R: build request
+    R->>AX: HTTP over Unix socket, mode 0600
+    AX->>AX: peer identity check, same user
+    alt GET /v1/status
+        AX->>ST: snapshot last check, counter, reboots, WAN, uptime
+        ST-->>AX: status
+        AX-->>CLI: 200 JSON
+    else GET /v1/config
+        AX->>ST: effective config
+        AX-->>CLI: 200 JSON, secrets redacted
+    else PUT /v1/config
+        AX->>AX: validate partial update
+        AX->>FS: persist
+        AX->>ST: reload in memory, socket_path applies on restart
+        AX-->>CLI: 200 JSON
+    else POST /v1/check
+        AX->>ST: run one cycle synchronously
+        ST-->>AX: result
+        AX-->>CLI: 200 JSON
+    else POST /v1/reboot
+        CLI->>CLI: require --yes before sending
+        AX->>ST: operator-approved reboot
+        AX-->>CLI: 202 or 200 JSON
+    else POST /v1/stop
+        AX-->>CLI: 200 JSON
+        AX->>FS: unlink socket
+        AX->>ST: request shutdown, exit 0
+    end

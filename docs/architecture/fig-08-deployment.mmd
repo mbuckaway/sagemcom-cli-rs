@@ -1,0 +1,30 @@
+---
+title: "Figure 8 - Deployment topology"
+---
+flowchart TB
+    subgraph MAC["macOS ARM"]
+        LA["launchd LaunchAgent<br/>com.mbuckaway.sagemcom-daemon.plist<br/>RunAtLoad, KeepAlive"]
+        DM["sagemcom-daemon process<br/>user session"]
+        MS["~/Library/Application Support/sagemcom/daemon.sock<br/>mode 0600"]
+        ML["log file, mode 0600"]
+        MC["~/.config/sagemcom/daemon.toml"]
+    end
+
+    subgraph LIN["Linux ARM and x86"]
+        SD["systemd --user unit<br/>sagemcom-daemon.service<br/>loginctl enable-linger"]
+        DL["sagemcom-daemon process<br/>user session"]
+        LS["$XDG_RUNTIME_DIR/sagemcom-daemon.sock<br/>mode 0600"]
+        LU["journald"]
+        LC["~/.config/sagemcom/daemon.toml"]
+    end
+
+    LA --> DM
+    DM --> MS
+    DM --> ML
+    DM --> MC
+    SD --> DL
+    DL --> LS
+    DL --> LU
+    DL --> LC
+    MS --> CLI["sagemcom CLI"]
+    LS --> CLI

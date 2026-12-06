@@ -1,0 +1,56 @@
+---
+title: "Figure 3 - Containers and components (C4 level 2)"
+---
+flowchart TB
+    subgraph CLI["sagemcom-cli - bin sagemcom"]
+        C1["Commands<br/>one clap module"]
+        C2["Output renderer<br/>json, pretty, jsonl, tsv, raw<br/>redaction"]
+        C3["Config resolution<br/>flags, env, .env, cli.toml"]
+        C4["Session cache<br/>XDG, mode 0600"]
+        C5["Daemon client<br/>reqwest over Unix socket"]
+    end
+
+    subgraph API["sagemcom-api - lib"]
+        A1["Transport<br/>reqwest, form POST, TLS policy"]
+        A2["Auth<br/>MD5, MD5_NONCE, SHA512, NONE"]
+        A3["Session<br/>legacy session-id, REST cookie"]
+        A4["Models<br/>serde, legacy decamelize"]
+        A5["Errors<br/>thiserror mapping"]
+        A6["Retry and ApiMode<br/>full, connector-only, none"]
+        A7["Typed methods<br/>plus action primitive"]
+    end
+
+    subgraph D["sagemcom-daemon - bin sagemcom-daemon"]
+        D1["Scheduler<br/>interval timer"]
+        D2["Ladder and probes<br/>link, TCP, WAN, sites"]
+        D3["Policy<br/>counter, cooldown, 24h cap"]
+        D4["Control plane<br/>axum REST over Unix socket"]
+        D5["Service install<br/>launchd and systemd templates"]
+        D6["Logging<br/>tracing to journal or file"]
+    end
+
+    MODEM["Sagemcom modem"]
+    SOCK["Unix socket<br/>mode 0600"]
+    FILES["cli.toml, daemon.toml,<br/>session cache, logs"]
+
+    C1 --> C2
+    C1 --> C3
+    C1 --> C4
+    C1 --> C5
+    C5 -->|"REST"| SOCK
+    SOCK --> D4
+    D1 --> D2
+    D2 --> D3
+    D3 --> D4
+    D2 --> A7
+    C1 --> A7
+    A7 --> A6
+    A7 --> A4
+    A6 --> A1
+    A1 --> A2
+    A1 --> A3
+    A1 --> A5
+    A1 -->|"HTTP"| MODEM
+    D5 --> FILES
+    C3 --> FILES
+    C4 --> FILES
