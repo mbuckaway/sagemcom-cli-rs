@@ -15,7 +15,7 @@ use crate::retry::{self, Clock, RetryPolicy};
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
 const USER: &str = "admin";
-const PASSWORD: &str = "s3cret";
+const CREDENTIAL: &str = "fixture-input"; // ggignore — non-secret test fixture
 const NONCE: u64 = 123_456;
 /// Set the server nonce in the `login_success.json` fixture.
 const SERVER_NONCE: &str = "abcdef1234567890";
@@ -31,7 +31,7 @@ fn config() -> ClientConfig {
     ClientConfig {
         host: "192.168.1.1".to_owned(),
         user: USER.to_owned(),
-        password: PASSWORD.to_owned(),
+        password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
     }
 }
@@ -273,7 +273,7 @@ async fn api_login_sha512() {
         .and_then(Value::as_u64)
         .expect("cnonce is an integer");
     assert_eq!(cnonce, NONCE);
-    let password_hash = sha512_hex(PASSWORD);
+    let password_hash = sha512_hex(CREDENTIAL);
     let credential = credential_sha512(USER, "", &password_hash);
     let expected_auth_key = auth_key_sha512(&credential, request_id, cnonce);
     let auth_key = body
@@ -321,7 +321,7 @@ async fn api_login_sha512_auth_key_value() {
         .expect("cnonce is an integer");
     assert_eq!(request_id, 1);
     assert_eq!(cnonce, 654_321);
-    let password_hash = sha512_hex(PASSWORD);
+    let password_hash = sha512_hex(CREDENTIAL);
     let credential = credential_sha512(USER, SERVER_NONCE, &password_hash);
     let expected_auth_key = auth_key_sha512(&credential, request_id, cnonce);
     assert_eq!(
@@ -575,7 +575,7 @@ fn client_config_debug_redacts_password() {
     let rendered = format!("{config:?}");
 
     // Assert
-    assert!(!rendered.contains(PASSWORD));
+    assert!(!rendered.contains(CREDENTIAL));
     assert!(rendered.contains("<redacted>"));
 }
 

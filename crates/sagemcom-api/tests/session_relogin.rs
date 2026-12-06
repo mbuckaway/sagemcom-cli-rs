@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const USER: &str = "admin";
-const PASSWORD: &str = "s3cret";
+const CREDENTIAL: &str = "fixture-input"; // ggignore — non-secret test fixture
 const SESSION_ID: i64 = 12_345;
 const LOGIN_NONCE: &str = "abcdef1234567890";
 
@@ -78,7 +78,7 @@ fn config(address: SocketAddr) -> ClientConfig {
     ClientConfig {
         host: format!("http://{address}"),
         user: USER.to_owned(),
-        password: PASSWORD.to_owned(),
+        password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
     }
 }
@@ -304,7 +304,7 @@ async fn invalid_session_relogin() -> Result<(), Box<dyn std::error::Error + Sen
 
     // The invalid-session reset emptied the nonce, so the login credential is
     // derived from "" rather than from the previous session nonce.
-    let password_hash = sha512_hex(PASSWORD);
+    let password_hash = sha512_hex(CREDENTIAL);
     let credential = credential_sha512(USER, "", &password_hash);
     let expected = auth_key_sha512(&credential, request_id, cnonce);
     assert_eq!(
