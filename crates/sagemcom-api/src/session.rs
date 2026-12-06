@@ -5,8 +5,6 @@
 use std::fmt;
 
 /// Select the active API family.
-///
-/// `Auto` arrives with its legacy-first fallback in RE2.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApiMode {
     /// Use the legacy `/cgi/json-req` endpoint.
@@ -14,6 +12,9 @@ pub enum ApiMode {
     Legacy,
     /// Use the REST `/api/v1` endpoints.
     Rest,
+    /// Try the legacy API first and fall back to REST for a REST-only firmware
+    /// (`client.py:90,544-573`).
+    Auto,
 }
 
 /// Hold the REST cookies in insertion order.

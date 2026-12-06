@@ -26,7 +26,8 @@ pub struct ClientConfig {
     pub saltrouter_compat: bool,
     /// Select the digest used to sign each request.
     pub authentication_method: EncryptionMethod,
-    /// Select the active API family: legacy `/cgi/json-req` or REST `/api/v1`.
+    /// Select the active API family: legacy `/cgi/json-req`, REST `/api/v1`,
+    /// or `Auto` to try legacy first and fall back to REST.
     pub api_mode: ApiMode,
 }
 
@@ -110,12 +111,16 @@ impl<T: Transport> fmt::Debug for Client<T> {
 impl<T: Transport> Client<T> {
     /// Build one client around a transport and a nonce source.
     ///
-    /// The active mode starts as the configured mode; `AUTO` will start at
-    /// legacy when it lands in RT33 (`client.py:90`).
+    /// The active mode starts as the configured mode, except that `AUTO` starts
+    /// on the legacy API and falls back later (`client.py:90`).
     pub fn new(transport: T, config: ClientConfig, nonce: impl NonceSource + 'static) -> Self {
         let authentication_method = config.authentication_method;
         let mut session = Session::default();
-        session.set_mode(config.api_mode);
+        let mode = match config.api_mode {
+            ApiMode::Auto => ApiMode::Legacy,
+            mode => mode,
+        };
+        session.set_mode(mode);
         Self {
             transport,
             config,
@@ -135,7 +140,9 @@ impl<T: Transport> Client<T> {
     /// Log in with the configured API family (`client.py:555-573`).
     ///
     /// The legacy mode sends the `logIn` action. The REST mode posts
-    /// `/api/v1/login`. `AUTO` lands in RT33.
+    /// `/api/v1/login`. `AUTO` tries the legacy `logIn` first and falls back to
+    /// REST only when the failure indicates a REST-only firmware. When REST
+    /// also fails, the active mode returns to legacy.
     ///
     /// # Errors
     ///
@@ -151,6 +158,16 @@ impl<T: Transport> Client<T> {
                 self.legacy_login().await
             }
             ApiMode::Rest => self.rest_login().await,
+            ApiMode::Auto => {
+                self.session.set_mode(ApiMode::Legacy);
+                match self.legacy_login().await {
+                    Ok(()) => Ok(()),
+                    Err(error) if should_fallback_to_rest(&error) => {
+                        self.fallback_to_rest_login(error).await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
         }
     }
 
@@ -204,13 +221,14 @@ impl<T: Transport> Client<T> {
     /// `NONE`, and stops at the first successful `logIn` (`client.py:594-640`).
     /// REST firmware always answers `NONE` without a request. A lockout reply
     /// stops the probe because extending it is harmful; any other failure
-    /// propagates unchanged. The successful probe's session is then cleared so
-    /// the caller logs in again with the detected method.
+    /// propagates unchanged, except that `AUTO` falls back to REST when the
+    /// failure indicates a REST-only firmware. The successful probe's session
+    /// is then cleared so the caller logs in again with the detected method.
     ///
     /// # Errors
     ///
     /// Return the first [`ApiError`] that is neither an authentication failure
-    /// nor a login timeout.
+    /// nor a login timeout, including a failed `AUTO` fallback.
     pub async fn detect_encryption_method(&mut self) -> Result<Option<EncryptionMethod>, ApiError> {
         if self.session.mode() == ApiMode::Rest {
             return Ok(Some(EncryptionMethod::None));
@@ -227,10 +245,30 @@ impl<T: Transport> Client<T> {
                     return Ok(Some(method));
                 }
                 Err(ApiError::Authentication(_) | ApiError::LoginTimeout) => {}
-                Err(error) => return Err(error),
+                Err(error) => return self.probe_fallback(error).await,
             }
         }
         Ok(None)
+    }
+
+    /// Handle a probe failure, falling back to REST in `AUTO` mode.
+    ///
+    /// A failure that does not indicate a REST-only firmware propagates
+    /// unchanged. A successful fallback logs out the REST session and reports
+    /// `NONE`; a failed fallback propagates its error.
+    async fn probe_fallback(
+        &mut self,
+        error: ApiError,
+    ) -> Result<Option<EncryptionMethod>, ApiError> {
+        if self.config.api_mode != ApiMode::Auto || !should_fallback_to_rest(&error) {
+            return Err(error);
+        }
+        self.fallback_to_rest_login(error).await?;
+        self.authentication_method = EncryptionMethod::None;
+        // A REST-only firmware has logged in; a failed logout must not turn a
+        // successful detection into an error.
+        let _ = self.logout().await;
+        Ok(Some(EncryptionMethod::None))
     }
 
     /// Log in over REST (`client.py:404-414`).
@@ -257,6 +295,32 @@ impl<T: Transport> Client<T> {
             Ok(_) => Ok(()),
             Err(ApiError::Unauthorized(text)) => Err(ApiError::Authentication(text)),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Fall back to the REST login after a legacy failure (`client.py:416-427`).
+    ///
+    /// The active mode becomes REST. A successful REST login leaves it there.
+    /// A REST authentication failure returns that error and restores legacy.
+    /// Every other REST failure restores legacy and returns the original
+    /// legacy error, because a host without a REST endpoint is a legacy host.
+    ///
+    /// # Errors
+    ///
+    /// Return the REST [`ApiError::Authentication`] on rejected credentials, or
+    /// `legacy_error` for any other REST failure.
+    async fn fallback_to_rest_login(&mut self, legacy_error: ApiError) -> Result<(), ApiError> {
+        self.session.set_mode(ApiMode::Rest);
+        match self.rest_login().await {
+            Ok(()) => Ok(()),
+            Err(ApiError::Authentication(text)) => {
+                self.session.set_mode(ApiMode::Legacy);
+                Err(ApiError::Authentication(text))
+            }
+            Err(_) => {
+                self.session.set_mode(ApiMode::Legacy);
+                Err(legacy_error)
+            }
         }
     }
 
@@ -493,6 +557,23 @@ fn base_url(host: &str) -> String {
         host.to_owned()
     } else {
         format!("http://{host}")
+    }
+}
+
+/// Return whether a legacy failure indicates a REST-only firmware.
+///
+/// Only a missing legacy endpoint, or an unknown/bad-request reply whose text
+/// carries a service-unavailable or HTML marker, triggers the fallback. An
+/// authentication failure, a lockout, a login timeout or an invalid session
+/// never does (`client.py:544-553`).
+fn should_fallback_to_rest(error: &ApiError) -> bool {
+    match error {
+        ApiError::UnsupportedHost(_) => true,
+        ApiError::Unknown(text) | ApiError::BadRequest(text) => {
+            let content = text.to_lowercase();
+            content.contains("service unavailable") || content.contains("<html")
+        }
+        _ => false,
     }
 }
 
