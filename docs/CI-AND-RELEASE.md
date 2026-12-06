@@ -192,9 +192,10 @@ is 1.88, where it silently no-ops (`rules/porting-python-to-rust.md` §8).
 
 ```sh
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 ```
 
-A broken intra-doc link is a failure.
+A broken intra-doc link is a failure; a failing doctest is a failure.
 
 ### 4.4 `unit`
 
@@ -282,12 +283,16 @@ hunt for a gate that was never meant to exist.
 fails with `BLOCKING: fixtures/python-sagemcom-api/manifest.json is missing` — which is the correct
 state, because there is nothing to verify.
 
+`parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads
+the row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from
+`cargo nextest list -P <profile>` is a red drift job.
+
 ### 4.9 Suites outside the merge gate
 
 The vendored Rust standard fixes the schedule: unit in every CI sweep; integration and scaling never
-in CI; functional by hand (a project may add a CI job). `DESIGN.md` §15.3 says `-P integration` also
-runs in CI. That is a real conflict, recorded as `BLOCKING` in §13; this document takes the
-conservative reading so no test is silently dropped:
+in CI; functional by hand. The merge gate is **unit-only**, and functional/integration are local
+release gates; `DESIGN.md` §15.3 now states the same schedule (the former conflict is resolved in
+§13). No test is silently dropped:
 
 | Profile | Where it runs | Command |
 |---|---|---|
@@ -297,9 +302,9 @@ conservative reading so no test is silently dropped:
 | `smoke` | operator only, live hardware; never CI | `cargo nextest run -P smoke --locked`, one test: `operator_live_reboot` |
 
 "Release gate" means the pre-tag checklist in `docs/runbooks/release.md` requires the functional and
-integration suites green on the candidate SHA. It does not mean a GitHub Actions job. If §13 resolves
-in favour of CI integration tests, the change is a new `integration` job plus this table — not a
-silent edit.
+integration suites green on the candidate SHA. It does not mean a GitHub Actions job. The owner
+decision is recorded in §13: keep the unit-only merge gate and `DESIGN.md` §15.3 now agrees; a later
+integration job would be a new job plus this table — not a silent edit.
 
 ---
 
@@ -881,6 +886,7 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
@@ -944,13 +950,11 @@ quietly diverged is how a required check rots.
 
 Recorded gaps and decisions:
 
-- **BLOCKING — test-category schedule vs `DESIGN.md` §15.3.** `DESIGN.md` §15.3 schedules
-  `-P integration` in CI; the vendored `CODINGSTANDARDS-RUST.md` forbids integration tests in CI.
-  This document takes the conservative reading: the merge gate is unit-only, and
-  functional/integration are local release gates (§4.9). The owner must decide before epic F:
-  (A) keep this reading and amend `DESIGN.md` §15.3; or (B) add an `integration` job and record an
-  explicit deviation from the standard. Until then no integration test is silently dropped — it is
-  required before the release, not before the merge.
+- **Resolved — test-category schedule.** `DESIGN.md` §15.3 was amended to match this document: the
+  merge gate is unit-only, and functional/integration are local release gates (§4.9). The vendored
+  `CODINGSTANDARDS-RUST.md` forbids integration tests in CI, so no `integration` job is added. This
+  is the owner decision; a future change is option (B) — a new `integration` job plus §4.9 and an
+  explicit recorded deviation — never a silent edit.
 - **OPEN — arm64 GitHub-hosted runner.** The `ubuntu-24.04-arm` label is not yet confirmed for this
   account. Confirm at epic G, or provide a self-hosted `[self-hosted, linux, ARM64]` runner. The
   build must be native arm64; a cross-build is not a substitute.

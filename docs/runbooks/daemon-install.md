@@ -25,13 +25,14 @@ the modem.
 3. **The password never goes in a config file, a plist, or a unit.** It lives in
    `~/.config/sagemcom/.env` (mode 0600) or the environment, as `SAGEMCOM_PASSWORD`
    (`SAGEMCOM_PW` is the fallback).
-4. **The daemon may reboot the modem; the operator is the only one who may install it.** Once running
-   with its default config it reboots after 5 consecutive failed minutes and no more than 12 times per
-   rolling 24 h (`DESIGN.md` §10.3). Read §5 before enabling it.
-5. **No agent may issue a live reboot.** Installing or inspecting the service is fine; triggering
-   `POST /v1/reboot`, `sagemcom system reboot`, or `client.reboot()` is operator-only
-   (`AGENTS.md`). The daemon's automatic reboot is the product working as configured, not an agent
-   action.
+4. **The daemon may reboot the modem; the operator installs and starts it.** An agent may inspect the
+   config but never starts a rebooting ladder. With its default config the daemon reboots after 5
+   consecutive failed minutes, subject to a cap of 12 reboots **per daemon lifetime**; the rolling
+   24 h window is in-memory and is cleared when the daemon restarts (`DESIGN.md` §10.3). Read §5
+   before enabling it.
+5. **No agent may issue a live reboot.** Triggering `POST /v1/reboot`, `sagemcom system reboot`, or
+   `client.reboot()` is operator-only (`AGENTS.md`). The daemon's automatic reboot is the product
+   working as configured, not an agent action.
 6. **A user-level service stops at logout.** That is the accepted default. 24/7 coverage is an
    explicit opt-in (`loginctl enable-linger` on Linux; a root LaunchDaemon or system unit on macOS,
    documented as an alternative, not provided by the package).
@@ -248,12 +249,14 @@ journalctl --user -u sagemcom-daemon -f
 The ladder runs once per `interval_secs` and evaluates, in order: local link → modem TCP → modem WAN
 via the API → internet sites. A link-down cycle changes nothing. Otherwise the cycle counts **one**
 failure if any of modem/WAN/sites failed. A success resets the counter. At `failure_threshold`
-consecutive failures it calls `reboot()`, resets the counter, and enters `reboot_cooldown_secs`. A
-rolling 24 h cap refuses the next reboot at `max_reboots_per_day`.
+consecutive failures it calls `reboot()`, resets the counter, and enters `reboot_cooldown_secs`. An
+in-memory rolling 24 h window refuses the next reboot at `max_reboots_per_day`; because the window is
+in memory, a daemon restart clears it and the cap resets (**per daemon lifetime**, `DESIGN.md` §10.3).
 
 With defaults that is **5 minutes of sustained failure** before a reboot, at most once per 30 minutes,
-at most 12 per day. Confirm those numbers are what you want before enabling; a wrong `modem.host`
-looks exactly like a dead modem, and the daemon will reboot a healthy one after five minutes.
+and at most 12 reboots per daemon lifetime before a restart resets the count. Confirm those numbers
+are what you want before enabling; a wrong `modem.host` looks exactly like a dead modem, and the
+daemon will reboot a healthy one after five minutes.
 
 The daemon never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. It also
 does not reboot on an auth error mid-run; it logs, re-logs in, and takes no failure count.

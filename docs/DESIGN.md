@@ -557,7 +557,7 @@ silently ignored.
 | `modem.port` | int | `80` | 1..=65535 |
 | `modem.user` | string | `"admin"` | non-empty |
 | `probes.sites` | array | see below | non-empty; each an absolute URL |
-| `control.socket_path` | string | platform default | parent writable |
+| `control.socket_path` | string | platform default | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
 
 Default sites:
 
@@ -634,6 +634,11 @@ same arithmetic over `u64` seconds, so the proof does not need a clock.
 - On success: set counter 0. Do not clear the cooldown; it protects the modem even if a probe
   succeeds early.
 
+The cap is **in-memory**: `reboot_times` is a `VecDeque` that is empty when the daemon process
+starts, so `max_reboots_per_day` bounds reboots **per daemon lifetime**, not across a restart.
+There is no absolute "no more than 12 per rolling 24 h" guarantee once the daemon restarts; every
+restart begins a fresh window (and `reboots_last_24h` likewise counts only since process start).
+
 A cycle can take up to 5 + 15 + 5 = 25 s. If `interval_secs` is below 30, log a warning at
 startup; cycles never overlap regardless.
 
@@ -701,7 +706,8 @@ command. This keeps the operator in control and makes the install auditable.
 ### 11.1 Transport and lifecycle
 
 - `tokio::net::UnixListener` at `control.socket_path`.
-- Parent directory created 0700 if missing.
+- Parent directory validated: it must be 0700 and owned by the daemon's uid; created 0700 if
+  missing. A group/other-accessible or foreign-owned parent is rejected with exit 2 before bind.
 - Best-effort unlink of a stale socket; bind; `chmod 0600`.
 - `axum` router served over the listener. Pin the axum version in the first code PR; if its
   `serve` does not accept a `UnixListener`, use a short hyper `http1` accept loop. This is a
@@ -746,9 +752,20 @@ Timestamps are UTC RFC 3339. The daemon stores `SystemTime`/`Instant` and format
 no `chrono` (banned). Use `time` only if needed, or format with `std::time` plus a small helper.
 This is a design detail to settle in the control-plane PR.
 
-`PUT /v1/config`:
+`POST /v1/check` runs one cycle synchronously and returns the check result (same shape as
+`last_check`):
 
-- Body is a partial patch: absent fields keep their value; `null` is rejected (use a full value).
+```json
+{"at":"2026-12-05T12:00:00Z","ok":true,"steps":{"link":"up","modem":"ok","wan":"up","sites":"ok"}}
+```
+
+`PUT /v1/config` takes a partial object of `daemon.toml` keys; a key that is absent is unchanged:
+
+```json
+{"daemon":{"interval_secs":30},"modem":{"host":"192.168.1.1"}}
+```
+
+- `null` is rejected (use a full value).
 - Merge, validate, persist atomically to `daemon.toml`, swap the in-memory config.
 - Interval, timeout, threshold, cooldown, cap, interface, sites and modem fields apply live.
 - A `control.socket_path` change returns `"restart_required": true`; the current socket stays
@@ -759,10 +776,14 @@ This is a design detail to settle in the control-plane PR.
 
 - The CLI sends the body only after `--yes`; the daemon also requires `confirm: true`, so a
   stray `curl` cannot reboot the modem.
+- Success is `202 Accepted` with `{"accepted":true}`.
 - Manual reboot ignores the failure threshold and cooldown, but is recorded in the rolling
   window and refused with 409 when the cap is reached. The operator can raise the cap in config.
 - **Agent rule:** no agent runs this against a live modem. Tests call the handler with a mocked
   client and assert the call; the live exercise is operator-only (`PINS.md:42-47`).
+
+`POST /v1/stop` returns `200 OK` with `{"stopping":true}`, then unlinks the socket and exits 0
+through the same shutdown path as SIGTERM/SIGINT.
 
 ### 11.3 Socket path discovery in the CLI
 
@@ -783,14 +804,16 @@ One `commands.rs`. The tree mirrors `saltrouter-cli`: 70 leaf commands plus 10 g
 | Group | Leaves (representative) |
 |---|---|
 | Flat top level | `status`, `info`, `wan`, `fiber`, `lan`, `time`, `voice`, `usb`, `hosts`, `dns`, `leds on/off`, `get`, `tree`, `describe`, `set`, `add`, `delete`, `rpc`, `batch`, `commands`, `paths`, `login`, `logout` |
-| `host` | list, show, add, delete, … |
-| `wifi` | status, ssid, security, … |
+| `host` | show, rename, set-type, forget |
+| `wifi` | list, show, set, radios, radio-set, clients, wps, scan, neighbors |
 | `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
 
 Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
 `--show-secrets`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`, `--config`,
-`--env-file`. Flags are accepted globally and after the subcommand, matching the oracle's
-`output_options` on every command (`cli.py:59-97`).
+`--env-file`, `--ca-cert <path>`, `--insecure`. Flags are accepted globally and after the
+subcommand, matching the oracle's `output_options` on every command (`cli.py:59-97`).
+`--ca-cert` adds a PEM trust anchor and `--insecure` disables certificate verification; both are
+target-only surface (the oracle exposes only `verify_ssl`), and neither changes oracle bytes.
 
 `sagemcom daemon …` is **new surface**, not saltrouter parity:
 
@@ -802,6 +825,12 @@ Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--lim
 | `daemon check-now` | `POST /v1/check` |
 | `daemon reboot --yes` | `POST /v1/reboot` |
 | `daemon stop` | `POST /v1/stop` |
+
+`daemon config set KEY VALUE` sends a one-key `PUT /v1/config` built from a dotted key: `KEY` is
+`section.key` (for example `daemon.interval_secs` or `modem.host`), and `VALUE` is coerced to the
+target type — int, float, bool (`true`/`false`), string, or a comma-separated list for
+`probes.sites`. A key outside the `daemon.toml` schema or a value that fails coercion is a usage
+error (exit 2) and sends nothing; a valid value prints the returned config and `restart_required`.
 
 ### 12.2 Output pipeline
 
@@ -821,6 +850,9 @@ Order is fixed: **redact → filter → limit → project → render** (`output.
   - `tsv`: header from the union of keys in first-seen order; cells replace tab/newline.
   - `raw`: a string as-is; other values through the cell renderer.
 - Empty render writes nothing (`output.py:137-138`).
+- `system logs --save PATH`: the downloaded log text is written with mode 0600 (created 0600, never
+  widened) and is passed through the same redaction pass before it is written. This is target
+  hardening; the oracle writes the raw text, and the row stays `semantic` (`PARITY.md` §4.3).
 
 Redaction is oracle-exact on byte surfaces. XPath-aware hardening is only for debug output; it
 must not change user-visible output.
@@ -878,11 +910,15 @@ user = "admin"
 
 [output]
 format = "json"        # json | pretty | jsonl | tsv | raw
+
+[tls]
+ca_cert = "/path/to/root.pem"   # optional extra PEM trust anchor
+insecure = false                # disable verification; target-only, never shipped true
 ```
 
 Resolution:
 
-1. Flags (`--host`, `--user`, `--password`, `--output`).
+1. Flags (`--host`, `--user`, `--password`, `--output`, `--ca-cert`, `--insecure`).
 2. Real environment: `SAGEMCOM_HOST`, `SAGEMCOM_USER`, `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW`;
    legacy `SALTROUTER_*` names are read as a fallback during migration.
 3. `.env`: `--env-file`, then `./.env`, then `~/.config/sagemcom/.env`. Values do not override
@@ -1005,10 +1041,12 @@ Kani needs nightly and a separate CI job; it does not gate the normal test job.
 
 ### 15.3 Coverage and CI gates
 
-- `cargo nextest run -P unit` and `-P integration`.
-- `cargo llvm-cov nextest --fail-under-lines 90 --fail-under-regions 90`.
-- `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo deny`,
-  `cargo machete`, `cargo hack --rust-version`.
+- The CI **merge gate** runs `cargo nextest run -P unit` only. `-P functional` and `-P integration`
+  are **local release gates** (run before a tag per `CI-AND-RELEASE.md` §4.9), not CI jobs.
+- Coverage is line **and** branch: `cargo llvm-cov nextest -P unit --branch --fail-under-lines 90`
+  plus a `branches.percent >= 90` assert on the JSON report (`CI-AND-RELEASE.md` §4.5).
+- `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo test --doc`,
+  `cargo deny`, `cargo machete`, `cargo hack --rust-version`.
 - A live SHA512 smoke test is operator-run, not CI.
 - Byte-exact golden tests only where the three conditions hold; otherwise shape assertions.
 

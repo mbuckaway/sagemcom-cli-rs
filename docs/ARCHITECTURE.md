@@ -44,8 +44,8 @@ In scope:
   legacy `/cgi/json-req` and REST `/api/v1`, `ApiMode::AUTO`.
 - Full command-surface parity with `saltrouter-cli` (70 leaf commands, 10 groups), including
   output formats, exit codes, redaction and config resolution.
-- A daemon ladder (link → modem → WAN → sites), cooldown, rolling reboot cap, and a REST
-  control plane over a Unix socket.
+- A daemon ladder (link → modem → WAN → sites), cooldown, in-memory rolling reboot cap (per
+  daemon lifetime), and a REST control plane over a Unix socket.
 
 Out of scope:
 
@@ -77,10 +77,10 @@ to be measured, not yet proven.
 |---|---|---|---|
 | Functional parity | Operator runs any oracle command with the same inputs | Byte-exact where the three tier conditions hold; otherwise semantic equality | Typed models, fixture tests, oracle-exact redaction, parity tiers (`DESIGN.md` §5.6) |
 | Correctness of auth | Login against SHA512, MD5, MD5_NONCE and NONE firmware | Digest and envelope accepted on hardware or fixture | One auth module with an explicit formula per method; Kani proofs on the pure digest functions |
-| Security: secrets | Password, auth key, session id appear in output, logs or cache | Never in plaintext on disk or in a log | Redaction by key suffix; `SecretString` in the daemon; cache file 0600; keyed-HMAC cache name |
+| Security: secrets | Password and auth key appear in output, logs or cache | Password and auth key never in plaintext on disk or in a log | Redaction by key suffix; `SecretString` in the daemon; cache file 0600; keyed-HMAC cache name. The session id and nonce live only in the 0600 cache and the oracle-parity `login` output. |
 | Security: local control | Another local user tries to drive the daemon | Request refused | Socket mode 0600 plus peer-uid check where the OS exposes it |
 | Reliability: no false reboot | Local cable/Wi-Fi unplugged | No reboot, ever | Link probe gates the ladder; link-down skips the cycle and leaves the counter unchanged |
-| Reliability: bounded damage | Modem is genuinely down | At most one reboot per cooldown, at most 12 per rolling 24 h | Consecutive-failure counter, cooldown freeze, rolling cap |
+| Reliability: bounded damage | Modem is genuinely down | At most one reboot per cooldown, at most 12 per rolling 24 h **per daemon lifetime** | Consecutive-failure counter, cooldown freeze, rolling cap (in-memory; cleared on restart) |
 | Operability | Operator asks "what is the daemon doing?" | Answer in one command | `GET /v1/status`, structured logs, `sagemcom daemon status` |
 | Maintainability | API transport changes | CLI and daemon need no edit | One-way dependency: both binaries depend on the library, never on each other |
 | Portability | Build for macOS ARM, Linux ARM, Linux x86 | One source tree, no system TLS library | `reqwest` with a pure-Rust TLS backend; no OpenSSL, no platform-specific crypto |
@@ -203,7 +203,7 @@ library.
 |---|---|
 | Scheduler | Ticks every `daemon.interval_secs`; runs one cycle at a time |
 | Ladder | Link gate, modem TCP probe, WAN via API, site probes |
-| Policy | Failure counter, cooldown, rolling 24 h reboot cap |
+| Policy | Failure counter, cooldown, in-memory rolling 24 h reboot cap (cleared on restart) |
 | Control plane | `axum` router over `UnixListener`; `/v1/*` endpoints |
 | Service | Writes and installs a LaunchAgent plist or a `systemd --user` unit |
 | Logging | `tracing` to journald on Linux, a 0600 file on macOS |
@@ -408,8 +408,8 @@ Each record is an ADR in miniature: context, decision, options, consequences.
 ### ADR-008 — Two config files, one secret source
 
 - **Context:** The CLI and daemon are separate artifacts with different parameter sets.
-- **Decision:** `cli.toml` (`[modem] host`, `user`; optional `[output] format`) and
-  `daemon.toml` (the full daemon schema). The password comes from `SAGEMCOM_PASSWORD` /
+- **Decision:** `cli.toml` (`[modem] host`, `user`; optional `[output] format` and `[tls] ca_cert`/
+  `insecure`) and `daemon.toml` (the full daemon schema). The password comes from `SAGEMCOM_PASSWORD` /
   `SAGEMCOM_PW` in the environment or `.env`.
 - **Options:** One shared file — rejected: a daemon config change could break CLI commands and
   vice versa. Password in the file — rejected: secrets on disk.

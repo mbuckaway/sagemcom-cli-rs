@@ -10,7 +10,7 @@ Available now:
   control plane, config schemas, testing, migration.
 - [`architecture/`](architecture/) — Mermaid sources (`.mmd`) and rendered `.svg`/`.png`;
   indexed in `DESIGN.md` §0.
-- [`PROJECTPLAN.md`](PROJECTPLAN.md) — 16 epics / 34 phases / 126 tasks (RE0–RE15), WBS-100%,
+- [`PROJECTPLAN.md`](PROJECTPLAN.md) — 16 epics / 34 phases / 127 tasks (RE0–RE15), WBS-100%,
   the RFR register, and TDD-worded exits.
 - [`00-README.md`](00-README.md) — epic index + status board.
 - [`epic-task-sheets/`](epic-task-sheets/) — one 12-section sheet per epic.

@@ -34,8 +34,8 @@ Non-goals: no scheduler, no policy actuator (RE11), no control plane (RE12), no 
 
 ### RT95 — `daemon.toml` schema and validation [PORT]
 
-- **Build:** The strict schema (13 fields, defaults, ranges), reject unknown keys, and validate before
-  any probe.
+- **Build:** The strict schema (11 fields, defaults, ranges); the unknown-key rejection and the
+  password-source check are separate validation rows, and all of it validates before any probe.
 - **Dev-steps:**
   - Red: one unit test per §6.1 row and the unknown-key test.
   - Green: implement the schema and `validate`.

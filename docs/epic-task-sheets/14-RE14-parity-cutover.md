@@ -26,7 +26,7 @@ The operator performs any read-only live capture; the live reboot remains operat
 
 ## 2 Prerequisites & entry criteria
 
-- `RE1`–`RE13` mostly green; RT07's manifest/procedure result available.
+- `RE1`–`RE13` every feeder green; RT07's manifest/procedure result available.
 - The eight carried `BLOCKING:` items are either closed by evidence or recorded as cutover blockers;
   this epic does not silently close one.
 - Scope guards: no fixture from memory; no secret in any fixture or transcript; a synthesized fixture
@@ -60,7 +60,8 @@ The operator performs any read-only live capture; the live reboot remains operat
   - Refactor: one redaction function shared with the fixture writer.
   - Validate: it refuses to write a value matching the secret regex.
 - **Acceptance:** a dry-run of the harness exits 0 and sends nothing; it refuses to write a value
-  matching the secret regex; every captured file is listed in the manifest (`PINS.md` §5.4–§5.7).
+  matching the secret regex; every captured file is listed in the manifest (`PARITY.md`
+  §5.4–§5.7).
 - **RFR-trace:** `RFR-72` — `PARITY.md` §5.2–§5.4.
 - **Agent:** `shell-code-writer`.
 

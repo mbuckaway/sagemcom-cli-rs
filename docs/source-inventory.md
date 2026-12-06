@@ -48,10 +48,30 @@ is handled in `client.__send` (`client.py:279-283`). Transport → `BadRequest`/
 `AuthenticationException <: UnauthorizedException` (`exceptions.py:30`) — preserve catch-equivalence.
 
 ### A4. Models (all `@dataclass`, custom `**kwargs` drops unknown keys)
-- `Device` (37 fields, `models.py:11-69`); derived `id`=`phys_address.upper()`, `name`=`user_host_name or host_name`.
-- `DeviceInfo` (37 fields, `mac_address` required, `models.py:74-127`).
-- `PortMapping` (19 fields, `uid`/`enable` required, `models.py:132-167`) — **no fixture/test**.
-- `SpeedTestResult` (6 required, `models.py:171-190`) — **no fixture/test**; local-time timestamp.
+- `Device` (37 fields, `models.py:11-69`; `uid`, `alias`, `phys_address`, `ip_address`,
+  `address_source`, `dhcp_client`, `lease_time_remaining`, `associated_device`, `layer1_interface`,
+  `layer3_interface`, `vendor_class_id`, `client_id`, `user_class_id`, `host_name`, `active`,
+  `lease_start`, `lease_duration`, `interface_type`, `detected_device_type`, `active_last_change`,
+  `user_friendly_name`, `user_host_name`, `user_device_type`, `icon`, `room`, `blacklist_enable`,
+  `blacklisted`, `unblock_hours_count`, `blacklist_status`, `blacklisted_according_to_schedule`,
+  `blacklisted_schedule`, `hidden`, `options`, `vendor_class_idv6`, `ipv4_addresses`,
+  `ipv6_addresses`, `device_type_association`); derived `id`=`phys_address.upper()`,
+  `name`=`user_host_name or host_name`.
+- `DeviceInfo` (37 fields, `mac_address` required, `models.py:74-127`; `mac_address`, `serial_number`,
+  `manufacturer`, `model_name`, `model_number`, `software_version`, `hardware_version`,
+  `bootloader_version`, `device_category`, `manufacturer_oui`, `product_class`, `description`,
+  `additional_hardware_version`, `additional_software_version`, `external_firmware_version`,
+  `internal_firmware_version`, `gui_firmware_version`, `guiapi_version`, `provisioning_code`,
+  `up_time`, `first_use_date`, `mode`, `country`, `reboot_count`, `nodes_to_restore`, `router_name`,
+  `reboot_status`, `reset_status`, `update_status`, `SNMP`, `first_connection`, `build_date`,
+  `spec_version`, `CLID`, `flush_device_log`, `locations`, `api_version`).
+- `PortMapping` (19 fields, `uid`/`enable` required, `models.py:132-167`; `uid`, `enable`, `status`,
+  `alias`, `external_interface`, `all_external_interfaces`, `lease_duration`, `external_port`,
+  `external_port_end_range`, `internal_interface`, `internal_port`, `protocol`, `service`,
+  `internal_client`, `public_ip`, `description`, `creator`, `target`, `lease_start`) — **no
+  fixture/test**.
+- `SpeedTestResult` (6 fields, `models.py:171-190`; `timestamp`, `selected_server_address`,
+  `block_traffic`, `latency`, `upload`, `download`) — **no fixture/test**; local-time timestamp.
 - Legacy responses decamelized by `humps.decamelize` (`client.py:228`). **[verified caveat]** fields
   `SNMP`/`CLID`/`gui_firmware_version`/`guiapi_version` only populate if pyhumps emits those exact
   strings — settle with `uv run python -c "import humps; …"` before the Rust serde mapping.

@@ -5,7 +5,7 @@
 | Epic | `RE0` |
 | Phase(s) | `RE0.P0`, `RE0.P1`, `RE0.P2` |
 | Milestone | `M0`, `M1` |
-| Size | M (19 tasks) |
+| Size | M (20 tasks) |
 | Owner role(s) | Migration Lead; `tdd-rust-writer`; `config-writer`; `shell-code-writer`; operator |
 | Status | `pending` |
 | Topic branch | `topic/re0-walking-skeleton` |
@@ -233,6 +233,22 @@ in tests or probes.
 - **RFR-trace:** `RFR-14` — row `Legacy envelope` (§3.2).
 - **Agent:** `tdd-rust-writer`.
 
+### RT11A — CLI TLS flags [PORT]
+
+- **Build:** The target-only global flags `--ca-cert <path>` (extra PEM trust anchor) and
+  `--insecure` (disable certificate verification), plumbed through `cli.rs::GlobalArgs` into
+  `ReqwestTransport`.
+- **Dev-steps:**
+  - Red: write the flag-wiring unit test and the unreadable-PEM test.
+  - Green: add the flags and the TLS builder.
+  - Refactor: one TLS-config builder shared by every command.
+  - Validate: neither flag changes the rendered stdout bytes.
+- **Acceptance:** a unit test proves `--ca-cert` adds the anchor and `--insecure` sets
+  `danger_accept_invalid_certs`; an unreadable `--ca-cert` path exits 2 (`DESIGN.md` §3.2, §12.1,
+  §12.6).
+- **RFR-trace:** `RFR-38` — row `global flags` (§4.4).
+- **Agent:** `tdd-rust-writer`.
+
 ### RT12 — SHA512 digest and envelope serializer [PORT]
 
 - **Build:** `sha512(password)`, `sha512(user:nonce:pass_hash)` and
@@ -248,18 +264,20 @@ in tests or probes.
 - **RFR-trace:** `RFR-12`, `RFR-14` — rows `SHA512`, `Legacy envelope` (§3.2).
 - **Agent:** `tdd-rust-writer`.
 
-### RT13 — Minimal `Client`: `login` and `get_value_by_xpath` [PORT]
+### RT13 — Minimal `Client`: `login`, `logout` and `get_value_by_xpath` [PORT]
 
 - **Build:** Wire the envelope, send via `Transport`, decode the reply, return the single-key value,
-  and set the session id/nonce.
+  set the session id/nonce; `logout` sends the legacy `logOut` action and leaves `session_id=-1`,
+  `nonce=""`, `request_id=-1`.
 - **Dev-steps:**
-  - Red: replay `login_success` and `xpath_value` fixtures in failing unit tests.
-  - Green: implement the two methods.
+  - Red: replay `login_success`, `xpath_value` and `api_logout_legacy` fixtures in failing unit tests.
+  - Green: implement the three methods.
   - Refactor: move the single-key unwrap behind one helper.
   - Validate: a 401 reply maps to `Authentication`.
-- **Acceptance:** a unit test replays `login_success` and `xpath_value`; a 401 reply maps to
-  `Authentication`; `login` sends one `logIn` action with `priority: true` (`client.py:555-642`).
-- **RFR-trace:** `RFR-1`, `RFR-3` — rows `login`, `get_value_by_xpath` (§3.1).
+- **Acceptance:** a unit test replays `login_success`, `xpath_value` and `api_logout_legacy`; a 401
+  reply maps to `Authentication`; `login` sends one `logIn` action with `priority: true`
+  (`client.py:555-642,575-585`).
+- **RFR-trace:** `RFR-1`, `RFR-3` — rows `login`, `logout`, `get_value_by_xpath` (§3.1).
 - **Agent:** `tdd-rust-writer`.
 
 ### RT14 — Fake-modem harness [TEST]
@@ -332,8 +350,7 @@ in tests or probes.
   - Refactor: split the redaction into a tested function.
   - Validate: `--help` and `--dry-run` exit 0 with no network.
 - **Acceptance:** `--help` and `--dry-run` exit 0 without network; the **operator** runs the live
-  mode and commits the redacted transcript; no agent runs the live mode (`PINS.md` §5.4,
-  `PARITY.md` §5.4).
+  mode and commits the redacted transcript; no agent runs the live mode (`PARITY.md` §5.4–§5.7).
 - **RFR-trace:** `RFR-1`, `RFR-3` — rows `login`, `get_value_by_xpath`, `get_wan_status`.
 - **Agent:** `shell-code-writer` (operator executes).
 
@@ -357,7 +374,7 @@ in tests or probes.
 | RFR | Tasks in this epic | Parity rows covered |
 |---|---|---|
 | `RFR-0` | RT01, RT08, RT09, RT14 | none (enablement) |
-| `RFR-1` | RT13, RT18 | §3.1 `login`, `logout` |
+| `RFR-1` | RT13, RT18 | §3.1 `login`, `logout` (legacy owned by RT13; REST by RT32) |
 | `RFR-3` | RT13, RT17, RT18 | §3.1 `get_value_by_xpath` |
 | `RFR-7` | RT06 | §3.1 `reboot` (shape only) |
 | `RFR-12` | RT12 | §3.2 `SHA512` |
@@ -367,7 +384,7 @@ in tests or probes.
 | `RFR-32` | RT16 | §4.4 `errors` |
 | `RFR-35` | RT16 | §4.4 `exit codes` |
 | `RFR-36` | RT15 | §4.4 `config` |
-| `RFR-38` | RT15 | §4.4 `global flags` |
+| `RFR-38` | RT11A, RT15 | §4.4 `global flags` |
 | `RFR-51` | RT05 | §4.2 `commands`, `paths` (provenance only) |
 | `RFR-69` | RT02 | §6.4 control plane (shape only) |
 | `RFR-72` | RT07 | `PARITY.md` §5 procedure |
@@ -487,7 +504,7 @@ the `RE0.P0` `git status` check, which must print nothing.
 
 | Agent | Tasks |
 |---|---|
-| `tdd-rust-writer` | RT01, RT02, RT04, RT06, RT11, RT12, RT13, RT14, RT15, RT16, RT17 |
+| `tdd-rust-writer` | RT01, RT02, RT04, RT06, RT11, RT11A, RT12, RT13, RT14, RT15, RT16, RT17 |
 | `python-code-writer` | RT03 |
 | `shell-code-writer` | RT07, RT18 |
 | `config-writer` | RT08, RT09, RT10 |
@@ -496,7 +513,7 @@ the `RE0.P0` `git status` check, which must print nothing.
 
 Sequential-writer rule: one writer at a time within a compile unit (crate, module, project); parallel
 only across disjoint units. RT08–RT10 touch the workspace manifests and configs and land before the
-crate code that depends on them. RT11 and RT12 are serial inside `sagemcom-api`; RT13 follows RT12.
+crate code that depends on them. RT11 → RT11A → RT12 are serial inside `sagemcom-api`; RT13 follows RT12.
 RT15/RT16 are serial inside `sagemcom-cli`. RT17 depends on RT13, RT14, RT15 and RT16 all being
 green.
 
