@@ -1,0 +1,43 @@
+# Virtual workspace root. The crates live in crates/.
+[workspace]
+resolver = "3"
+members = ["crates/sagemcom-api", "crates/sagemcom-cli", "crates/sagemcom-daemon"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/mbuckaway/sagemcom-cli-rs"
+
+[workspace.dependencies]
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+indexing_slicing = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+mem_forget = "deny"
+allow_attributes_without_reason = "deny"
+cognitive_complexity = "warn"
+
+[workspace.lints.rust]
+unstable_features = "forbid"
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

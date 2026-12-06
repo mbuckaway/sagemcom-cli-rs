@@ -1,0 +1,77 @@
+name: Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build docs and deny warnings
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Assert the unit profile selects at least one test
+        run: |
+          cargo nextest list -P unit --locked --message-format json > "$RUNNER_TEMP/unit-list.json"
+          jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "$RUNNER_TEMP/unit-list.json"
+      - name: Run unit tests
+        run: cargo nextest run -P unit --locked --no-fail-fast
+
+  coverage:
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-05
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the nightly toolchain
+        run: rustup toolchain install nightly-2026-11-05 --profile minimal --component llvm-tools
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.2
+      - name: Run coverage
+        run: |
+          cargo llvm-cov nextest -P unit --locked --branch \
+            --ignore-filename-regex 'src/main\.rs$' \
+            --fail-under-lines 90
+          cargo llvm-cov report --branch --json \
+            --ignore-filename-regex 'src/main\.rs$' \
+            --output-path target/llvm-cov.json
+          jq -e '.data[0].totals.lines.percent >= 90
+            and .data[0].totals.branches.percent >= 90
+            and .data[0].totals.branches.count > 0' target/llvm-cov.json
+
+  gate-success:
+    name: Gate success
+    if: always()
+    needs: [lint, docs, unit, coverage]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Assert every gate job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          printf 'needs results: %s\n' "$RESULTS"
+          case "$RESULTS" in
+            "success success success success") ;;
+            *) echo "a gate job did not succeed; refusing to report green" >&2; exit 1 ;;
+          esac

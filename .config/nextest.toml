@@ -1,0 +1,20 @@
+# The default profile selects no test. Every run names a profile.
+[profile.default]
+default-filter = "none()"
+
+# Unit tests: the merge gate and the coverage job run this profile.
+[profile.unit]
+default-filter = "kind(lib) + kind(bin)"
+
+# Integration tests: loopback and Unix-socket checks. Run locally, not in CI.
+[profile.integration]
+default-filter = "kind(test)"
+
+# Functional tests: the end-to-end CLI slice against the fake modem.
+[profile.functional]
+default-filter = "kind(test)"
+
+# Smoke tests: live hardware, operator only. RE0 has no smoke test.
+# The operator live test is added in a later epic.
+[profile.smoke]
+default-filter = "kind(test)"
