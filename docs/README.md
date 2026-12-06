@@ -12,7 +12,10 @@ Available now:
   indexed in `DESIGN.md` §0.
 - [`GROUND.md`](GROUND.md) — ground truth.
 - [`PINS.md`](PINS.md) — oracle pins and fixture-capture procedure.
+- [`PARITY.md`](PARITY.md) — frozen-oracle parity matrix and cutover gate: the pin table, the
+  byte/semantic rows for the API and CLI, the fixture capture-and-promotion procedure, and the
+  daemon self-spec criterion.
 - [`source-inventory.md`](source-inventory.md) — `file:line` fact base for both oracles.
 
-Still to come in Phase 2: `PROJECTPLAN.md`, `PARITY.md`, `CI-AND-RELEASE.md`, `runbooks/`,
+Still to come in Phase 2: `PROJECTPLAN.md`, `CI-AND-RELEASE.md`, `runbooks/`,
 `epic-task-sheets/`, `execution-prompts/`, `REVIEW-FINDINGS.md`.
