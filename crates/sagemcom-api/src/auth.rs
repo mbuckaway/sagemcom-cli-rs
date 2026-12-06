@@ -80,6 +80,15 @@ pub(crate) fn digest_md5_nonce(user: &str, password: &str, cnonce: u64) -> Strin
     digest_md5(&format!("{inner}:0:{cnonce}:JSON:{API_ENDPOINT}"))
 }
 
+/// Return the `NONE` value, which is the composed input unchanged.
+///
+/// The oracle's passthrough performs no hash (`client.py:184-187`), so this
+/// helper exists to make the dispatch arm explicit and testable.
+#[must_use]
+pub(crate) fn digest_none(value: &str) -> String {
+    value.to_owned()
+}
+
 /// Return the auth key for one legacy encryption method.
 ///
 /// `Md5` and `Md5Nonce` follow `client.py:159-197`; `Sha512` reuses the
@@ -113,9 +122,9 @@ pub fn auth_key(
             let credential = credential_sha512(user, server_nonce, &password_hash);
             auth_key_sha512(&credential, request_id, cnonce)
         }
-        EncryptionMethod::None => {
-            format!("{user}:{server_nonce}:{password}:{request_id}:{cnonce}:JSON:{API_ENDPOINT}")
-        }
+        EncryptionMethod::None => digest_none(&format!(
+            "{user}:{server_nonce}:{password}:{request_id}:{cnonce}:JSON:{API_ENDPOINT}"
+        )),
     }
 }
 

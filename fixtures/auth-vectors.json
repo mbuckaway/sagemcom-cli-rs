@@ -18,6 +18,14 @@
       "password_hash": "4e4f0d887794c5b8469450ad2628c3f5",
       "credential": "72abe3f48d348fd880212a519f2e969a",
       "auth_key": "72abe3f48d348fd880212a519f2e969a"
+    },
+    "SHA512": {
+      "password_hash": "52feb38340728fe735f7f307fed28e7766c50591bcce0d736ca9f82eac1735f4973858c98ef6fc86a3d8b74b01cd977dba3c6a394bbd235c6108d749b61afd04",
+      "credential": "001fab065c4943328fcfc9fbb4e10cfbebd39b0c0cacf5c21e75cf2f4865a7d9ebffbec2b56f4545314fc31b95c294f576ba3e2fbaf47b4ef595815e2159930b",
+      "auth_key": "dae250bf2f38d33fd3b74d4f20da776b2e2634f46def4796c4c07ac4a019c5b6010f9a159e32497df825aaf991c0c28b3821611e2740a756e2fee41e0d9b7230"
+    },
+    "NONE": {
+      "auth_key": "admin:1717171717:fixture-input:0:123456:JSON:/cgi/json-req"
     }
   }
 }

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, digest_md5, digest_md5_nonce,
-    next_request_id, sha512_hex,
+    digest_none, next_request_id, sha512_hex,
 };
 
 const USER: &str = "admin";
@@ -54,16 +54,25 @@ fn test_auth_sha512_known_vector() {
     let actual = {
         let password_hash = sha512_hex(CREDENTIAL);
         let credential = credential_sha512(USER, SERVER_NONCE, &password_hash);
-        let auth_key = auth_key_sha512(&credential, REQUEST_ID, CNONCE);
-        (password_hash, credential, auth_key)
+        let key = auth_key_sha512(&credential, REQUEST_ID, CNONCE);
+        let dispatched = auth_key(
+            EncryptionMethod::Sha512,
+            USER,
+            CREDENTIAL,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        );
+        (password_hash, credential, key, dispatched)
     };
 
-    // Assert
+    // Assert — the method dispatch reuses the helper chain, so both agree.
     assert_eq!(
         actual,
         (
             EXPECTED_INPUT_HASH.to_owned(),
             EXPECTED_CREDENTIAL.to_owned(),
+            EXPECTED_AUTH_KEY.to_owned(),
             EXPECTED_AUTH_KEY.to_owned(),
         )
     );
@@ -198,4 +207,95 @@ fn test_auth_md5_nonce_uses_envelope_cnonce() {
     // function never draws a nonce of its own.
     assert_ne!(value, changed);
     assert_ne!(key, changed_key);
+}
+
+#[test]
+fn test_auth_none_passthrough() {
+    // Arrange
+    let vectors = vectors();
+    let expected = method_field(&vectors, "NONE", "auth_key");
+    let literal = "admin:1717171717:fixture-input:0:123456:JSON:/cgi/json-req";
+
+    // Act
+    let actual = auth_key(
+        EncryptionMethod::None,
+        USER,
+        CREDENTIAL,
+        SERVER_NONCE,
+        REQUEST_ID,
+        CNONCE,
+    );
+
+    // Assert — the composed input comes back unchanged, with no hash.
+    assert_eq!(actual, expected);
+    assert_eq!(actual, literal);
+}
+
+#[test]
+fn test_digest_none_returns_input_unchanged() {
+    // Arrange
+    let composed = "admin:1717171717:fixture-input:0:123456:JSON:/cgi/json-req";
+
+    // Act
+    let actual = digest_none(composed);
+
+    // Assert
+    assert_eq!(actual, composed);
+}
+
+#[test]
+fn test_auth_dispatch_table() {
+    // Arrange
+    let vectors = vectors();
+    let expected = [
+        method_field(&vectors, "MD5", "auth_key"),
+        method_field(&vectors, "MD5_NONCE", "auth_key"),
+        method_field(&vectors, "SHA512", "auth_key"),
+        method_field(&vectors, "NONE", "auth_key"),
+    ];
+
+    // Act — one call per method, all on the same tuple.
+    let actual = [
+        auth_key(
+            EncryptionMethod::Md5,
+            USER,
+            CREDENTIAL,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::Md5Nonce,
+            USER,
+            CREDENTIAL,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::Sha512,
+            USER,
+            CREDENTIAL,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+        auth_key(
+            EncryptionMethod::None,
+            USER,
+            CREDENTIAL,
+            SERVER_NONCE,
+            REQUEST_ID,
+            CNONCE,
+        ),
+    ];
+
+    // Assert — each method selects its own vector, and no two agree.
+    assert_eq!(actual, expected);
+    assert_ne!(actual[0], actual[1]);
+    assert_ne!(actual[0], actual[2]);
+    assert_ne!(actual[0], actual[3]);
+    assert_ne!(actual[1], actual[2]);
+    assert_ne!(actual[1], actual[3]);
+    assert_ne!(actual[2], actual[3]);
 }

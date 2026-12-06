@@ -3,10 +3,10 @@
 # Copyright (c) 2026 Mark Buckaway. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for
 # full text.
-"""Emit the MD5 and MD5_NONCE authentication vectors.
+"""Emit the MD5, MD5_NONCE, SHA512 and NONE authentication vectors.
 
 Oracle: python-sagemcom-api v1.6.0 = 3759c4c7c9d17a7d104587655f59173128aa16d1
-Source: sagemcom_api/client.py:159-197 (RT28)
+Source: sagemcom_api/client.py:159-197 (RT28, RT29)
 Command: python3 scripts/auth-vectors.py > fixtures/auth-vectors.json
 
 The script is deterministic: fixed inputs, no randomness, hashlib digests.
@@ -68,6 +68,37 @@ def md5_nonce_vectors() -> dict[str, str]:
     }
 
 
+def sha512_vectors() -> dict[str, str]:
+    """Return the SHA512 password hash, credential and auth key."""
+    password_hash = hashlib.sha512(CREDENTIAL.encode()).hexdigest()
+    credential = hashlib.sha512(
+        f"{USER}:{SERVER_NONCE}:{password_hash}".encode()
+    ).hexdigest()
+    auth_key = hashlib.sha512(
+        f"{credential}:{REQUEST_ID}:{CNONCE}:JSON:{API_ENDPOINT}".encode()
+    ).hexdigest()
+    return {
+        "password_hash": password_hash,
+        "credential": credential,
+        "auth_key": auth_key,
+    }
+
+
+def none_vectors() -> dict[str, str]:
+    """Return the NONE auth key, which is the composed input unchanged.
+
+    The oracle's passthrough performs no hash, so only the auth key is
+    recorded (client.py:184-187).
+    """
+    auth_key = (
+        f"{USER}:{SERVER_NONCE}:{CREDENTIAL}:"
+        f"{REQUEST_ID}:{CNONCE}:JSON:{API_ENDPOINT}"
+    )
+    return {
+        "auth_key": auth_key,
+    }
+
+
 def main() -> None:
     """Write the vector document to standard output."""
     document = {
@@ -83,6 +114,8 @@ def main() -> None:
         "methods": {
             "MD5": md5_vectors(),
             "MD5_NONCE": md5_nonce_vectors(),
+            "SHA512": sha512_vectors(),
+            "NONE": none_vectors(),
         },
     }
     sys.stdout.write(json.dumps(document, indent=2) + "\n")
