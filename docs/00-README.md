@@ -50,7 +50,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | Epic | Status | Branch / PR | Dependencies green? |
 |---|---|---|---|
 | `RE0` | `merged` | [#10](https://github.com/mbuckaway/sagemcom-cli-rs/pull/10) (squash `a6443af`, branch deleted) | `yes` (no dependency) |
-| `RE1` | `pending` | — | `no` (`RE0`) |
+| `RE1` | `in-progress` | `topic/re1-request-pipeline` | `yes` (`RE0`) |
 | `RE2` | `pending` | — | `no` (`RE1`) |
 | `RE3` | `pending` | — | `no` (`RE1`, `RE2`) |
 | `RE4` | `pending` | — | `no` (`RE3`) |

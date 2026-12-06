@@ -956,6 +956,8 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
 | `time`/`usb` arbitrary payloads | `time`, `usb` | Semantic; a read-only capture gives shape, not byte. |
 | `get_logs` text | `get_logs` | Semantic; redacted shape fixture. |
 | 61 untested CLI leaves | §4.3 | Synthesized cases from the source command functions; `--dry-run` for writes, read-only for reads. |
+| Legacy HTTP 401 mapping | `transport status` (§3.3) | Legacy 401 maps to `Unknown`: every non-200 status except 400 and 404 (`vendor/python-sagemcom-api/sagemcom_api/client.py:254-266`). The RE0 sheet's earlier `Authentication` wording was wrong and is corrected. |
+| Non-ASCII envelope escaping | `Legacy envelope` (§3.2) | The oracle's `json.dumps` uses the default `ensure_ascii=True` (`vendor/python-sagemcom-api/sagemcom_api/client.py:310`); `serde_json` emits raw UTF-8. The target does not emulate escaping because credentials and xpaths are ASCII in the supported surface; a decoded non-ASCII round-trip is proven instead. |
 
 ---
 

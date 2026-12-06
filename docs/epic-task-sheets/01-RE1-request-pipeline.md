@@ -65,8 +65,12 @@ Non-goals: no new digest method (RE2), no models (RE3), no reboot/speed test (RE
   - Green: implement the action-level map with the suppression predicate.
   - Refactor: express suppression as one predicate, not nested `if`s.
   - Validate: a non-path action error is never suppressed.
-- **Acceptance:** a mixed-error fixture produces one `UnknownPath` suppressed and one
-  `NonWritableParameter` raised; a non-path action error is never suppressed
+- **Acceptance:** `xpaths_mixed_errors.json` holds one `XMO_NO_ERR` success action and one
+  `XMO_UNKNOWN_PATH_ERR` action, and no `XMO_NON_WRITABLE_PARAMETER_ERR`; replayed through the
+  action-level map it proves the path error is suppressed, while the `NonWritableParameter` variant
+  is proven with a synthetic reply (as `vendor/python-sagemcom-api/tests/unit/test_client_basic.py:1238`
+  does); a non-path action error is never suppressed. The action-level map runs only when the request
+  description is `XMO_REQUEST_ACTION_ERR` and skips `XMO_NO_ERR`
   (`action_error_exception_handler.py:50-66`).
 - **RFR-trace:** `RFR-23`, `RFR-26` — rows `XMO_NON_WRITABLE_PARAMETER_ERR`, `XMO_INVALID_PATH_ERR`,
   `XMO_UNKNOWN_PATH_ERR`, `ignore_unknown_paths` (§3.3).
@@ -253,7 +257,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -262,9 +266,11 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific assertions:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 cargo nextest run -P integration --locked --no-fail-fast
 ```
+
+Note: `#[expect(` lint attributes are not panic sites, so the pattern requires the leading `.`.
 
 All must exit 0; the `rg` check must find no match. The PR body records the mutation check: rename
 `auth-key` to `auth_key` in the envelope and confirm the contract suite fails; revert it.
@@ -310,7 +316,7 @@ compatibility policy in `auth.rs` (RT24), `retry.rs` (RT25–RT26), the contract
 - [ ] The reboot-shaped test asserts exactly one send.
 - [ ] `PARITY.md` §3.2 retry rows are promotable (test in the gate, green, same PR).
 
-Status line: `2026-12-06 — RE1 pending; depends on RE0; no task started.`
+Status line: `2026-12-06 — RE1 in progress on topic/re1-request-pipeline; RE0 merged; RT20 not started.`
 
 ## 12 Open questions & risks
 
