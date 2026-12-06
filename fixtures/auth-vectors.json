@@ -1,0 +1,23 @@
+{
+  "oracle": "python-sagemcom-api v1.6.0 = 3759c4c7c9d17a7d104587655f59173128aa16d1",
+  "command": "python3 scripts/auth-vectors.py",
+  "input": {
+    "user": "admin",
+    "credential": "fixture-input",
+    "server_nonce": "1717171717",
+    "request_id": 0,
+    "cnonce": 123456
+  },
+  "methods": {
+    "MD5": {
+      "password_hash": "4e4f0d887794c5b8469450ad2628c3f5",
+      "credential": "943f8427db4db6ed2ae76205f22892c1",
+      "auth_key": "948886cc4ee764f0879b35688ce1411b"
+    },
+    "MD5_NONCE": {
+      "password_hash": "4e4f0d887794c5b8469450ad2628c3f5",
+      "credential": "72abe3f48d348fd880212a519f2e969a",
+      "auth_key": "72abe3f48d348fd880212a519f2e969a"
+    }
+  }
+}

@@ -12,6 +12,7 @@ doctest = false
 path = "src/lib.rs"
 
 [dependencies]
+md-5 = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
