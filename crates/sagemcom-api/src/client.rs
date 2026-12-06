@@ -6,11 +6,11 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::action;
+use crate::action::{self, Envelope, EnvelopeBody, WireAction};
 use crate::auth::{API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
 use crate::errors::{ApiError, from_legacy_status, from_transport};
 use crate::session::Session;
-use crate::transport::{Envelope, EnvelopeBody, HttpRequest, Transport, WireAction};
+use crate::transport::{HttpRequest, Transport};
 
 /// Set the exclusive upper bound of the client nonce (`client.py:151`).
 const NONCE_UPPER_LIMIT: u32 = 500_000;
@@ -56,6 +56,15 @@ impl NonceSource for RandNonceSource {
     }
 }
 
+/// Hold the per-request flags that shape one legacy envelope.
+#[derive(Debug, Clone, Copy)]
+struct SendOptions {
+    /// Set the priority flag; `logIn` sends `true`.
+    priority: bool,
+    /// Skip action errors for a path that does not exist.
+    ignore_unknown_paths: bool,
+}
+
 /// Hold one legacy API session.
 pub struct Client<T: Transport> {
     transport: T,
@@ -99,7 +108,13 @@ impl<T: Transport> Client<T> {
     /// id or nonce.
     pub async fn login(&mut self) -> Result<(), ApiError> {
         let reply = self
-            .send(vec![WireAction::log_in(&self.config.user)], true)
+            .send(
+                vec![WireAction::log_in(&self.config.user)],
+                SendOptions {
+                    priority: true,
+                    ignore_unknown_paths: false,
+                },
+            )
             .await
             .map_err(|error| match error {
                 ApiError::Timeout => ApiError::LoginTimeout,
@@ -130,7 +145,14 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError`] for an HTTP status, a reply error, a transport
     /// failure, or an undecodable reply.
     pub async fn logout(&mut self) -> Result<(), ApiError> {
-        self.send(vec![WireAction::log_out()], false).await?;
+        self.send(
+            vec![WireAction::log_out()],
+            SendOptions {
+                priority: false,
+                ignore_unknown_paths: false,
+            },
+        )
+        .await?;
         self.session.reset_after_logout();
         Ok(())
     }
@@ -148,7 +170,15 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError`] for an HTTP status, a reply error, a transport
     /// failure, an undecodable reply, or a reply without the requested value.
     pub async fn get_value_by_xpath(&mut self, xpath: &str) -> Result<Value, ApiError> {
-        let reply = self.send(vec![WireAction::get_value(xpath)], false).await?;
+        let reply = self
+            .send(
+                vec![WireAction::get_value(xpath)],
+                SendOptions {
+                    priority: false,
+                    ignore_unknown_paths: false,
+                },
+            )
+            .await?;
         reply
             .pointer("/reply/actions/0/callbacks/0/parameters/value")
             .cloned()
@@ -156,8 +186,12 @@ impl<T: Transport> Client<T> {
     }
 
     /// Advance the request counters and send one envelope.
-    async fn send(&mut self, actions: Vec<WireAction>, priority: bool) -> Result<Value, ApiError> {
-        let envelope = self.begin_request(actions, priority);
+    async fn send(
+        &mut self,
+        actions: Vec<WireAction>,
+        options: SendOptions,
+    ) -> Result<Value, ApiError> {
+        let envelope = self.begin_request(actions, options.priority);
         let request = HttpRequest {
             method: reqwest::Method::POST,
             url: endpoint(&self.config.host),
@@ -174,7 +208,7 @@ impl<T: Transport> Client<T> {
             return Err(from_legacy_status(response.status));
         }
         let reply = decode_reply(&response.body)?;
-        action::check_reply(&reply, &mut self.session)?;
+        action::check_reply(&reply, &mut self.session, options.ignore_unknown_paths)?;
         Ok(reply)
     }
 
@@ -186,14 +220,14 @@ impl<T: Transport> Client<T> {
         let credential = credential_sha512(&self.config.user, &self.session.nonce, &password_hash);
         let auth_key = auth_key_sha512(&credential, request_id, cnonce);
         Envelope {
-            request: EnvelopeBody {
-                id: request_id,
-                session_id: self.session.id,
+            request: EnvelopeBody::new(
+                request_id,
+                self.session.id,
                 priority,
                 actions,
                 cnonce,
                 auth_key,
-            },
+            ),
         }
     }
 }
