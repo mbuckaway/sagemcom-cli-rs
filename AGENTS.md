@@ -12,6 +12,13 @@ Guidance for agents and contributors. Read `docs/` (the plan-create doc set) and
    `CODINGSTANDARDS-SIMPLELANG.md`.
 4. `${HOME}/.agents/runbooks/porting-python-to-rust.md`.
 
+## Hard rule — never reboot the modem
+
+**No agent may issue a live reboot** of the modem — not `client.reboot()`, not the daemon's
+`POST /v1/reboot`, not `sagemcom system reboot`. Live reboots are **operator-only**. Agent-run tests
+must mock the reboot; the operator runs the live reboot acceptance test. The daemon, once the user
+starts it, is the only thing that may reboot automatically (per its config).
+
 ## Standards
 
 - Rust edition 2024, `resolver = "3"`, virtual-root workspace with members in `crates/*`.
