@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MIT
+
+//! Provide an in-process fake modem for loopback integration tests.
+//!
+//! The fake modem binds `127.0.0.1:0`, answers `POST /cgi/json-req`, records
+//! every decoded request, and can be switched into one of five failure modes.
+//! Fixture bodies are compiled in from `fixtures/python-sagemcom-api/`; the
+//! `logOut` reply is the only synthesized body because the pin has no closed
+//! `logOut` fixture.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Router, serve};
+use serde_json::Value;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+/// Set the legacy request path.
+pub const REQUEST_PATH: &str = "/cgi/json-req";
+
+/// Bind only the loopback interface on an ephemeral port.
+const LOOPBACK: &str = "127.0.0.1:0";
+
+/// Hold the committed `login_success` fixture.
+const LOGIN_SUCCESS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/login_success.json"
+));
+
+/// Hold the committed `xpath_value` fixture.
+const XPATH_VALUE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/xpath_value.json"
+));
+
+/// Hold the synthesized `logOut` success reply.
+///
+/// The pin has no closed `logOut` fixture, so the harness answers the legacy
+/// request-level success description that `Client::logout` accepts.
+const LOGGED_OUT: &str = r#"{"reply":{"uid":0,"id":0,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[],"events":[]}}"#;
+
+/// Name one harness reply body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fixture {
+    /// Answer a `logIn` action with the committed `login_success` fixture.
+    LoginSuccess,
+    /// Answer a `logOut` action with the synthesized success reply.
+    LoggedOut,
+    /// Answer a `getValue` action with the committed `xpath_value` fixture.
+    XpathValue,
+}
+
+impl Fixture {
+    /// Return the reply body.
+    #[must_use]
+    pub fn body(self) -> &'static str {
+        match self {
+            Self::LoginSuccess => LOGIN_SUCCESS,
+            Self::LoggedOut => LOGGED_OUT,
+            Self::XpathValue => XPATH_VALUE,
+        }
+    }
+}
+
+/// Select one behaviour of the fake modem.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Serve the dispatched fixture reply.
+    #[default]
+    Normal,
+    /// Stop the listener so the next connection is refused.
+    Refused,
+    /// Hold the request without replying.
+    Timeout,
+    /// Reply with HTTP 500.
+    Status500,
+    /// Reply with the plain text `not json`.
+    InvalidJson,
+    /// Reply with a JSON body that holds a `0xff` byte.
+    NonUtf8,
+}
+
+/// Hold one decoded request as typed data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedRequest {
+    /// Hold the first action method.
+    pub method: String,
+    /// Hold the percent-decoded xpath of the first action, if any.
+    pub xpath: Option<String>,
+    /// Hold the number of actions in the envelope.
+    pub action_count: usize,
+    /// Hold the decoded `req` envelope.
+    pub request: Value,
+}
+
+/// Share the mode and the recording between the server and the test.
+#[derive(Debug, Clone, Default)]
+struct Shared {
+    /// Set the current behaviour.
+    mode: Arc<Mutex<Mode>>,
+    /// Hold every decoded request in arrival order.
+    recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+}
+
+/// Hold one running fake modem.
+#[derive(Debug)]
+pub struct FakeModem {
+    /// Set the bound loopback address.
+    address: SocketAddr,
+    /// Share the mode and the recording with the server.
+    shared: Shared,
+    /// Hold the server task while it runs.
+    server: Option<JoinHandle<()>>,
+}
+
+impl FakeModem {
+    /// Start the fake modem on an ephemeral loopback port.
+    ///
+    /// # Errors
+    ///
+    /// Return the loopback bind error or the local address error.
+    pub async fn start() -> Result<Self, std::io::Error> {
+        let listener = TcpListener::bind(LOOPBACK).await?;
+        let address = listener.local_addr()?;
+        let shared = Shared::default();
+        let router = Router::new()
+            .route(REQUEST_PATH, post(handle))
+            .with_state(shared.clone());
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        Ok(Self {
+            address,
+            shared,
+            server: Some(server),
+        })
+    }
+
+    /// Return the base URL, such as `http://127.0.0.1:PORT`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Return every request recorded so far.
+    pub async fn recording(&self) -> Vec<RecordedRequest> {
+        tokio::task::yield_now().await;
+        lock(&self.shared.recorded).clone()
+    }
+
+    /// Switch the fake modem into one behaviour mode.
+    pub fn set_mode(&mut self, mode: Mode) {
+        *lock(&self.shared.mode) = mode;
+        if mode != Mode::Refused {
+            return;
+        }
+        if let Some(server) = self.server.take() {
+            server.abort();
+        }
+    }
+}
+
+impl Drop for FakeModem {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.abort();
+        }
+    }
+}
+
+/// Lock one mutex and recover from a poisoned lock.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Answer one legacy request.
+async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
+    let mode = *lock(&shared.mode);
+    match mode {
+        Mode::Status500 => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Mode::InvalidJson => return (StatusCode::OK, "not json").into_response(),
+        Mode::NonUtf8 => return non_utf8_reply(),
+        Mode::Timeout => return std::future::pending::<Response>().await,
+        Mode::Normal | Mode::Refused => {}
+    }
+    let Some(record) = parse_request(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(fixture) = fixture_for(&record.method) else {
+        record_request(&shared, record);
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    record_request(&shared, record);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        fixture.body(),
+    )
+        .into_response()
+}
+
+/// Reply with a JSON body that holds one `0xff` byte.
+fn non_utf8_reply() -> Response {
+    let mut body = b"{\"reply\":{\"result\":\"".to_vec();
+    body.push(0xff);
+    body.extend_from_slice(b"\"}}");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+/// Parse the form body into one recorded request, or return `None`.
+fn parse_request(body: &[u8]) -> Option<RecordedRequest> {
+    let text = std::str::from_utf8(body).ok()?;
+    let decoded = form_field(text, "req")?;
+    let request: Value = serde_json::from_str(&decoded).ok()?;
+    let actions = request.pointer("/request/actions")?.as_array()?;
+    let first = actions.first()?;
+    let method = first.get("method")?.as_str()?.to_owned();
+    let xpath = first
+        .get("xpath")
+        .and_then(Value::as_str)
+        .map(percent_decode);
+    Some(RecordedRequest {
+        method,
+        xpath,
+        action_count: actions.len(),
+        request,
+    })
+}
+
+/// Append one decoded request to the recording.
+fn record_request(shared: &Shared, record: RecordedRequest) {
+    lock(&shared.recorded).push(record);
+}
+
+/// Select the reply fixture for one action method.
+fn fixture_for(method: &str) -> Option<Fixture> {
+    match method {
+        "logIn" => Some(Fixture::LoginSuccess),
+        "logOut" => Some(Fixture::LoggedOut),
+        "getValue" => Some(Fixture::XpathValue),
+        _ => None,
+    }
+}
+
+/// Return the value of one form field.
+fn form_field(body: &str, name: &str) -> Option<String> {
+    body.split('&').find_map(|pair| {
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        (percent_decode(key) == name).then(|| percent_decode(value))
+    })
+}
+
+/// Percent-decode one form component, turning `+` into a space.
+fn percent_decode(input: &str) -> String {
+    let source = input.as_bytes();
+    let mut decoded = Vec::with_capacity(source.len());
+    let mut index = 0;
+    while index < source.len() {
+        match source.get(index) {
+            Some(b'%') => {
+                let high = source.get(index + 1).copied().and_then(hex_value);
+                let low = source.get(index + 2).copied().and_then(hex_value);
+                if let (Some(high), Some(low)) = (high, low) {
+                    decoded.push((high << 4) | low);
+                    index += 3;
+                } else {
+                    decoded.push(b'%');
+                    index += 1;
+                }
+            }
+            Some(b'+') => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            Some(byte) => {
+                decoded.push(*byte);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Return the value of one hexadecimal digit.
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
