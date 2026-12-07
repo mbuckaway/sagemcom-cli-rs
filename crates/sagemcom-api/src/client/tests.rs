@@ -46,7 +46,7 @@ use crate::errors::ApiError;
 use crate::retry::{self, Clock, RetryPolicy};
 use crate::session::ApiMode;
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use crate::{DeviceInfo, SpeedTestResult};
+use crate::{Action, DeviceInfo, SpeedTestResult};
 
 const USER: &str = "admin";
 const CREDENTIAL: &str = "fixture-input"; // ggignore — non-secret test fixture
@@ -5269,4 +5269,345 @@ async fn api_wan_status_rest_is_not_supported() {
         ))
     );
     assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn request_partial_results() {
+    // Arrange — a fresh session logs in first, then the mixed batch reply keeps
+    // one action error and leaves its neighbours successful
+    // (`saltrouter_cli/client.py:245-283`).
+    let partial = json!({
+        "reply": {
+            "error": {"description": "XMO_REQUEST_ACTION_ERR"},
+            "actions": [
+                no_err_action(json!({"value": {"Status": "UP"}})),
+                json!({
+                    "error": {"code": 16_777_248_i64, "description": "XMO_INVALID_PATH_ERR"}
+                }),
+                no_err_action(json!({})),
+            ],
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_success.json")),
+        ok_response(partial),
+    ]);
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client
+        .execute_actions(vec![
+            Action::get_value("Device/Status"),
+            Action::set_value("Device/Name", json!("Home")),
+            Action::delete_child("Device/Child[@uid='1']"),
+        ])
+        .await;
+
+    // Assert
+    let outcomes = result.expect("the mixed batch returns one outcome per action");
+    assert_eq!(outcomes.len(), 3);
+    let first = outcomes.first().expect("position 0");
+    let second = outcomes.get(1).expect("position 1");
+    let third = outcomes.get(2).expect("position 2");
+    assert_eq!((first.ok, second.ok, third.ok), (true, false, true));
+    assert_eq!(
+        second
+            .error
+            .as_ref()
+            .and_then(|error| error.description.as_deref()),
+        Some("XMO_INVALID_PATH_ERR")
+    );
+    assert_eq!(first.xpath.as_deref(), Some("Device/Status"));
+    assert_eq!(third.xpath.as_deref(), Some("Device/Child[@uid='1']"));
+}
+
+#[tokio::test]
+async fn request_level_error_aborts_batch() {
+    // Arrange — the session is already logged in, so the batch is the only
+    // request; a request-level error aborts it with no outcomes.
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_ACCESS_RESTRICTION_ERR",
+        Vec::new(),
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![
+            Action::get_value("Device/Status"),
+            Action::get_value("Device/Name"),
+        ])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::AccessRestriction(
+            "XMO_ACCESS_RESTRICTION_ERR".to_owned()
+        ))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_session_relogin() {
+    // Arrange — a logged-in session receives an invalid-session reply that
+    // carries only the description, so the client clears the session, logs in
+    // again with `session-id: 0`, and resends once
+    // (`saltrouter_cli/client.py:255-260`).
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![no_err_action(json!({"value": {"Status": "UP"}}))],
+        )),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    let outcomes = result.expect("the re-login retry succeeds");
+    assert_eq!(outcomes.first().map(|outcome| outcome.ok), Some(true));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let relogin = request_body(requests.get(1).expect("the second request is the re-login"));
+    assert_eq!(relogin.get("session-id").and_then(Value::as_i64), Some(0));
+    assert_eq!(
+        relogin.pointer("/actions/0/method").and_then(Value::as_str),
+        Some("logIn")
+    );
+}
+
+#[tokio::test]
+async fn request_timeout_error_relogins() {
+    // Arrange — the session error arrives as the numeric timeout code with an
+    // arbitrary description, which the numeric match takes first
+    // (`saltrouter_cli/client.py:43-48`).
+    let timeout = json!({
+        "reply": {
+            "error": {"code": 16_777_220_i64, "description": "session timed out"},
+            "actions": [],
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let transport = RecordingTransport::new(vec![
+        ok_response(timeout),
+        ok_response(fixture("login_success.json")),
+        ok_response(reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![no_err_action(json!({"value": {"Status": "UP"}}))],
+        )),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    let outcomes = result.expect("the timeout re-login retry succeeds");
+    assert_eq!(outcomes.first().map(|outcome| outcome.ok), Some(true));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let relogin = request_body(requests.get(1).expect("the second request is the re-login"));
+    assert_eq!(relogin.get("session-id").and_then(Value::as_i64), Some(0));
+}
+
+#[tokio::test]
+async fn request_auth_error_clears_session() {
+    // Arrange — a logged-in session gets a request-level authentication error,
+    // which clears the session (`saltrouter_cli/client.py:261-264`).
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_AUTHENTICATION_ERR",
+        Vec::new(),
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+    assert_eq!(client.session.id(), 0);
+}
+
+#[tokio::test]
+async fn action_batch_no_retry() {
+    // Arrange — a connect failure on a logged-in session.
+    let connect_transport =
+        RecordingTransport::new(vec![Err(TransportError::Connect("refused".to_owned()))]);
+    let connect_recorder = connect_transport.recorder();
+    let mut connect_client = Client::new(
+        connect_transport,
+        config(),
+        SequenceNonceSource::new(vec![111]),
+    );
+    connect_client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let connect_result = connect_client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert — the batch is never retried.
+    assert_eq!(
+        connect_result,
+        Err(ApiError::Connection("refused".to_owned()))
+    );
+    assert_eq!(sent_requests(&connect_recorder).len(), 1);
+
+    // Arrange — an I/O failure in a separate client.
+    let io_transport = RecordingTransport::new(vec![Err(TransportError::Io("dropped".to_owned()))]);
+    let io_recorder = io_transport.recorder();
+    let mut io_client = Client::new(io_transport, config(), SequenceNonceSource::new(vec![111]));
+    io_client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let io_result = io_client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert — one send under each failure kind.
+    assert_eq!(io_result, Err(ApiError::Connection("dropped".to_owned())));
+    assert_eq!(sent_requests(&io_recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_empty_sends_nothing() {
+    // Arrange — no response is queued, so any send would panic.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+
+    // Act
+    let result = client.execute_actions(Vec::new()).await;
+
+    // Assert
+    assert_eq!(result, Ok(Vec::new()));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn request_rest_is_not_supported() {
+    // Arrange — no response is queued, so any send would panic.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::NotSupportedInRest(
+            "execute_actions is not available with REST API mode".to_owned()
+        ))
+    );
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn request_second_session_error_is_err() {
+    // Arrange — invalid session, a successful re-login, then a second invalid
+    // session, which must be returned without a third send.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("login_invalid_session.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::InvalidSession(
+            "XMO_INVALID_SESSION_ERR".to_owned()
+        ))
+    );
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let relogin = request_body(requests.get(1).expect("the second request is the re-login"));
+    assert_eq!(relogin.get("session-id").and_then(Value::as_i64), Some(0));
+}
+
+#[tokio::test]
+async fn request_missing_actions_is_protocol() {
+    // Arrange — a logged-in session gets a request-action error with no
+    // `reply.actions` array, so the outcome mapping cannot start.
+    let body = json!({
+        "reply": {"error": {"description": "XMO_REQUEST_ACTION_ERR"}}
+    })
+    .to_string()
+    .into_bytes();
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol("reply.actions is missing".to_owned()))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
 }

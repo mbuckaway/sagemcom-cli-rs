@@ -2,9 +2,10 @@
 
 use super::{
     ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_PATH_ERR,
-    XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR, XMO_NON_WRITABLE_PARAMETER_ERR,
-    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_rest_status,
-    from_transport,
+    XMO_INVALID_SESSION_ERR, XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR,
+    XMO_NON_WRITABLE_PARAMETER_ERR, XMO_REQUEST_ID_ERR, XMO_SESSION_LOGOUT_ERR,
+    XMO_SESSION_TIMEOUT_ERR, XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status,
+    from_rest_status, from_transport,
 };
 use crate::transport::TransportError;
 
@@ -93,6 +94,44 @@ fn from_error_description_other_is_unknown() {
 
     // Assert
     assert_eq!(error, ApiError::Unknown("SOMETHING_UNEXPECTED".to_owned()));
+}
+
+#[test]
+fn from_error_description_invalid_session() {
+    // Act
+    let error = from_error_description(XMO_INVALID_SESSION_ERR);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::InvalidSession(XMO_INVALID_SESSION_ERR.to_owned())
+    );
+}
+
+#[test]
+fn from_error_description_session_variants_are_unknown() {
+    // Arrange — the three other session descriptions have no typed variant.
+    let descriptions = [
+        XMO_SESSION_TIMEOUT_ERR,
+        XMO_SESSION_LOGOUT_ERR,
+        XMO_REQUEST_ID_ERR,
+    ];
+
+    // Act
+    let mapped: Vec<ApiError> = descriptions
+        .iter()
+        .map(|description| from_error_description(description))
+        .collect();
+
+    // Assert — each keeps its description.
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::Unknown(XMO_SESSION_TIMEOUT_ERR.to_owned()),
+            ApiError::Unknown(XMO_SESSION_LOGOUT_ERR.to_owned()),
+            ApiError::Unknown(XMO_REQUEST_ID_ERR.to_owned()),
+        ]
+    );
 }
 
 #[test]

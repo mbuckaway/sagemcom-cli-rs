@@ -21,10 +21,6 @@ pub(crate) enum RetryPolicy {
     /// Retry only a failure to open the connection.
     ConnectorOnly,
     /// Make one attempt and never retry.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the saltrouter caller arrives with RE5/RE6")
-    )]
     None,
 }
 

@@ -115,6 +115,42 @@ pub struct WireAction {
     pub options: Option<serde_json::Value>,
 }
 
+/// Report one action-level error with its optional wire fields.
+///
+/// The oracle reads both fields with `.get`, so each stays `Option`
+/// (`saltrouter_cli/client.py:280-287`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireError {
+    /// Set the numeric XMO error code; absent when the reply carries none.
+    pub code: Option<i64>,
+    /// Set the error description; absent when the reply carries none.
+    pub description: Option<String>,
+}
+
+/// Report the outcome of one sent action at its input position.
+///
+/// The fields mirror the saltrouter oracle's per-action result
+/// (`saltrouter_cli/client.py:274-299`). `value` is set only for `getValue`,
+/// `parameters` only for another method, and `error` only when `ok` is false.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionOutcome {
+    /// Set the method that was sent, such as `getValue`.
+    pub method: String,
+    /// Set the xpath that was sent, when the action carried one.
+    pub xpath: Option<String>,
+    /// Report whether the action succeeded.
+    pub ok: bool,
+    /// Set the unwrapped `getValue` result; `None` for another method or no
+    /// callback.
+    pub value: Option<Value>,
+    /// Set the first callback parameters of a non-`getValue` action.
+    pub parameters: Option<Value>,
+    /// Set the first `getValue` callback capability when it carries one.
+    pub capability: Option<Value>,
+    /// Set the action error when `ok` is false.
+    pub error: Option<WireError>,
+}
+
 /// Hold one raw XMO action before the envelope assigns its id.
 ///
 /// The variant fields follow the saltrouter oracle's `action()` dict order
@@ -583,6 +619,16 @@ fn error_description(reply: &Value) -> Result<&str, ApiError> {
         .ok_or_else(|| ApiError::Protocol("reply.error.description is missing".to_owned()))
 }
 
+/// Return the request-level error code and description of one reply.
+///
+/// The code stays optional because a reply may carry only the description
+/// (`fixtures/python-sagemcom-api/login_invalid_session.json`).
+pub(crate) fn reply_error(reply: &Value) -> Result<(Option<i64>, &str), ApiError> {
+    let code = reply.pointer("/reply/error/code").and_then(Value::as_i64);
+    let description = error_description(reply)?;
+    Ok((code, description))
+}
+
 /// Raise for a request-level error, otherwise for the first failed action.
 ///
 /// A request-level error wins before any action is inspected and is never
@@ -635,6 +681,151 @@ fn is_request_error(description: &str) -> bool {
 /// raises (`action_error_exception_handler.py:26,64-65`).
 fn is_ignored_path_error(description: &str, ignore_unknown_paths: bool) -> bool {
     ignore_unknown_paths && matches!(description, XMO_INVALID_PATH_ERR | XMO_UNKNOWN_PATH_ERR)
+}
+
+/// Set the numeric `XMO_NO_ERR` code the oracle compares against
+/// (`saltrouter_cli/client.py:40`).
+const XMO_NO_ERR_CODE: i64 = 16_777_238;
+
+/// Build one positional outcome from the sent action and its reply action.
+///
+/// Mirror the oracle's `_parse_action` (`saltrouter_cli/client.py:274-299`). A
+/// callback `result.code` that is not `XMO_NO_ERR` takes precedence over the
+/// action `error.code`. A `getValue` maps every callback value through
+/// [`unwrap_value`] and returns one scalar, a JSON array for several matches,
+/// or `None` for no callback, plus the first callback capability when present.
+/// Another method exposes its first callback parameters. The `code` and
+/// `description` fields stay `Option` because the oracle reads them with
+/// `.get`.
+#[must_use]
+pub(crate) fn parse_outcome(sent: &WireAction, got: &Value) -> ActionOutcome {
+    let callbacks = callbacks_of(got);
+    let action_error = got.get("error");
+    if is_action_error(action_error) {
+        return error_outcome(sent, &callbacks, action_error);
+    }
+    let first_parameters = callbacks
+        .first()
+        .and_then(|callback| callback.get("parameters"));
+    if sent.method == "getValue" {
+        value_outcome(sent, &callbacks, first_parameters)
+    } else {
+        parameters_outcome(sent, first_parameters)
+    }
+}
+
+/// Build the failed outcome of one action, preferring a callback result error.
+fn error_outcome(
+    sent: &WireAction,
+    callbacks: &[&Value],
+    action_error: Option<&Value>,
+) -> ActionOutcome {
+    let error_node = callbacks
+        .iter()
+        .map(|callback| callback.get("result"))
+        .find(|result| is_action_error(*result))
+        .unwrap_or(action_error);
+    ActionOutcome {
+        method: sent.method.clone(),
+        xpath: sent.xpath.clone(),
+        ok: false,
+        value: None,
+        parameters: None,
+        capability: None,
+        error: Some(wire_error(error_node)),
+    }
+}
+
+/// Build the successful outcome of one `getValue`.
+fn value_outcome(
+    sent: &WireAction,
+    callbacks: &[&Value],
+    first_parameters: Option<&Value>,
+) -> ActionOutcome {
+    let values = callbacks
+        .iter()
+        .map(|callback| {
+            callback
+                .pointer("/parameters/value")
+                .map_or(Value::Null, unwrap_value)
+        })
+        .collect::<Vec<_>>();
+    let value = if values.len() > 1 {
+        Some(Value::Array(values))
+    } else {
+        values.into_iter().next()
+    };
+    ActionOutcome {
+        method: sent.method.clone(),
+        xpath: sent.xpath.clone(),
+        ok: true,
+        value,
+        parameters: None,
+        capability: first_parameters
+            .and_then(|parameters| parameters.get("capability"))
+            .cloned(),
+        error: None,
+    }
+}
+
+/// Build the successful outcome of a non-`getValue` action.
+fn parameters_outcome(sent: &WireAction, first_parameters: Option<&Value>) -> ActionOutcome {
+    ActionOutcome {
+        method: sent.method.clone(),
+        xpath: sent.xpath.clone(),
+        ok: true,
+        value: None,
+        parameters: Some(first_parameters.cloned().unwrap_or_else(empty_object)),
+        capability: None,
+        error: None,
+    }
+}
+
+/// Return the callback list of one reply action.
+fn callbacks_of(got: &Value) -> Vec<&Value> {
+    got.get("callbacks")
+        .and_then(Value::as_array)
+        .map(|callbacks| callbacks.iter().collect())
+        .unwrap_or_default()
+}
+
+/// Return whether a node carries a numeric code other than `XMO_NO_ERR`.
+fn is_action_error(node: Option<&Value>) -> bool {
+    matches!(
+        node.and_then(|value| value.get("code"))
+            .and_then(Value::as_i64),
+        Some(code) if code != XMO_NO_ERR_CODE
+    )
+}
+
+/// Read the optional numeric code and description of one error node.
+fn wire_error(node: Option<&Value>) -> WireError {
+    WireError {
+        code: node
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_i64),
+        description: node
+            .and_then(|value| value.get("description"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+/// Strip the single `{LeafName: value}` wrapper of a `getValue` result.
+///
+/// A single-key object yields its only value; every other value — an object
+/// with zero or several keys, a scalar, an array or null — returns unchanged
+/// (`saltrouter_cli/client.py:343-347`).
+fn unwrap_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) if map.len() == 1 => map.values().next().cloned().unwrap_or(Value::Null),
+        other => other.clone(),
+    }
+}
+
+/// Return one empty JSON object for an action without callback parameters.
+fn empty_object() -> Value {
+    Value::Object(serde_json::Map::new())
 }
 
 /// Return the upper-case hexadecimal digit for a nibble.
