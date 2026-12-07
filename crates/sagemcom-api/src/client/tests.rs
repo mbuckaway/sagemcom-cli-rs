@@ -22,6 +22,10 @@
 //! numbering. `value_suite_decoded_req` decodes the recorded `req` form field
 //! for one plural read and one plural write, so the wire actions are asserted
 //! after JSON decoding rather than as raw form text.
+//!
+//! The REST hosts suite covers the `/api/v1/home` then `/api/v1/hosts` parsers:
+//! the explicit field map, the interface detection, the mixed-boolean
+//! coercion, and every fallback rule (`client.py:429-542,805-825`).
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -130,6 +134,14 @@ fn response(
             .collect(),
         body: body.to_vec(),
     })
+}
+
+fn json_response(body: &str) -> Result<HttpResponse, TransportError> {
+    response(
+        200,
+        &[("content-type", "application/json")],
+        body.as_bytes(),
+    )
 }
 
 #[expect(
@@ -1536,11 +1548,18 @@ async fn rest_port_mappings_not_supported() {
 }
 
 #[tokio::test]
-async fn rest_hosts_not_supported_in_rt43() {
-    // Arrange — RT44 replaces this REST branch with the `/api/v1/home` then
-    // `/api/v1/hosts` parsers (`client.py:805-819`). Until then REST hosts are
-    // explicitly unsupported rather than silently empty.
-    let transport = RecordingTransport::new(Vec::new());
+async fn rest_hosts_home_wireless_ethernet() {
+    // Arrange — a 200 `/api/v1/home` reply whose two interface lists map
+    // explicitly, the list supplying the interface type
+    // (`client.py:450-503,810-816`).
+    let payload = json!([{
+        "wirelessListDevice": [{"id": 1, "macAddress": "AA", "active": true}],
+        "ethernetListDevice": [
+            {"id": 2, "macAddress": "BB", "isActive": "false", "interfaceType": "Ethernet"}
+        ],
+    }])
+    .to_string();
+    let transport = RecordingTransport::new(vec![json_response(&payload)]);
     let recorder = transport.recorder();
     let mut client = Client::new(
         transport,
@@ -1552,8 +1571,448 @@ async fn rest_hosts_not_supported_in_rt43() {
     let result = client.get_hosts(false).await;
 
     // Assert
-    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
-    assert_eq!(recorder.requests().len(), 0);
+    let devices = result.expect("the home payload maps");
+    assert_eq!(devices.len(), 2);
+    let wireless = devices.first().expect("the wireless host");
+    assert_eq!(wireless.uid, Some(1));
+    assert_eq!(wireless.phys_address.as_deref(), Some("AA"));
+    assert_eq!(wireless.interface_type.as_deref(), Some("wifi"));
+    assert_eq!(wireless.active, Some(true));
+    let ethernet = devices.get(1).expect("the ethernet host");
+    assert_eq!(ethernet.uid, Some(2));
+    assert_eq!(ethernet.phys_address.as_deref(), Some("BB"));
+    assert_eq!(ethernet.interface_type.as_deref(), Some("ethernet"));
+    assert_eq!(ethernet.active, Some(false));
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn rest_hosts_home_unsupported_falls_back() {
+    // Arrange — a 404 home endpoint is unsupported, so the read falls back to
+    // `/api/v1/hosts` (`client.py:810-820`).
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        json_response(&hosts),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the hosts fallback maps");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices.first().and_then(|device| device.uid), Some(3));
+    let urls = recorder
+        .requests()
+        .iter()
+        .map(|request| request.url.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        vec![
+            "http://192.168.1.1/api/v1/home".to_owned(),
+            "http://192.168.1.1/api/v1/hosts".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rest_hosts_home_empty_shape_falls_back() {
+    // Arrange — a home reply without either interface list carries no hosts,
+    // so the read falls back (`client.py:481-503,818-820`).
+    let home = json!([{"unexpected": "shape"}]).to_string();
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport = RecordingTransport::new(vec![json_response(&home), json_response(&hosts)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the hosts fallback maps");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn rest_hosts_home_204_falls_back() {
+    // Arrange — a 204 home reply has no payload to parse, so the read falls
+    // back (`client.py:810-820`).
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport = RecordingTransport::new(vec![response(204, &[], b""), json_response(&hosts)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the hosts fallback maps");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn rest_hosts_home_text_falls_back() {
+    // Arrange — a home reply that is not JSON decodes as text, which carries
+    // no host lists, so the read falls back (`client.py:384-391,810-820`).
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport = RecordingTransport::new(vec![
+        response(200, &[("content-type", "text/plain")], b"not json"),
+        json_response(&hosts),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the hosts fallback maps");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn rest_hosts_direct_payload() {
+    // Arrange — the fallback payload is a dict whose `hosts` list holds the
+    // entries (`client.py:505-526`).
+    let home = json!([{"unexpected": "shape"}]).to_string();
+    let hosts =
+        json!({"hosts": [{"id": 4, "macAddress": "DD", "friendlyname": "Phone"}]}).to_string();
+    let transport = RecordingTransport::new(vec![json_response(&home), json_response(&hosts)]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the dict payload maps");
+    let device = devices.first().expect("the one host");
+    assert_eq!(device.uid, Some(4));
+    assert_eq!(device.user_host_name.as_deref(), Some("Phone"));
+}
+
+#[tokio::test]
+async fn rest_hosts_204_is_unknown() {
+    // Arrange — a 204 hosts fallback carries no payload, which the oracle
+    // rejects as an unknown response (`client.py:505-526,819-820`).
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        response(204, &[], b""),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unknown(
+            "Invalid response from /api/v1/hosts".to_owned()
+        ))
+    );
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn rest_hosts_home_401_does_not_fall_back() {
+    // Arrange — only a 400 or 404 home reply falls back; an unauthorized one
+    // propagates and never triggers the re-login layer
+    // (`client.py:810-816`).
+    let transport = RecordingTransport::new(vec![status_response(401, "unauthorized body")]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unauthorized("unauthorized body".to_owned()))
+    );
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(count_rest_logins(&recorder), 0);
+}
+
+#[tokio::test]
+async fn rest_hosts_home_bad_request_domain_falls_back() {
+    // Arrange — a 400 whose `exception.domain` names `/api/v1/home` is an
+    // unsupported endpoint, so the hosts fallback runs
+    // (`client.py:528-542,810-816`).
+    let body = r#"{"exception":{"domain":"/api/v1/home"}}"#;
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport =
+        RecordingTransport::new(vec![status_response(400, body), json_response(&hosts)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the home rejection falls back");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(recorder.requests().len(), 2);
+
+    // A 400 naming another domain is not an unsupported endpoint, so it
+    // propagates unchanged.
+    let other = r#"{"exception":{"domain":"/api/v1/other"}}"#;
+    let transport = RecordingTransport::new(vec![status_response(400, other)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::BadRequest(other.to_owned())));
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn rest_hosts_active_filter_keeps_active() {
+    // Arrange — the active filter keeps only the rows whose `active` field is
+    // true (`client.py:822-823`).
+    let payload = json!([{
+        "wirelessListDevice": [
+            {"id": 1, "macAddress": "AA", "active": true},
+            {"id": 2, "macAddress": "BB", "active": false},
+        ],
+    }])
+    .to_string();
+    let transport = RecordingTransport::new(vec![json_response(&payload)]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(true).await;
+
+    // Assert
+    let devices = result.expect("the filtered read succeeds");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices.first().and_then(|device| device.uid), Some(1));
+}
+
+#[tokio::test]
+async fn rest_hosts_home_boolean_coercion() {
+    // Arrange — the oracle coerces the mixed boolean spellings a firmware
+    // sends: a missing or null value is true, a number is true unless zero, a
+    // string is true only for its five tokens, and any other value is true
+    // (`client.py:437-448`).
+    let payload = json!([{
+        "wirelessListDevice": [
+            {"id": 1, "active": 2},
+            {"id": 2, "active": 0},
+            {"id": 3, "active": "up"},
+            {"id": 4, "active": null},
+            {"id": 5, "active": {}},
+            {"id": 6},
+        ],
+    }])
+    .to_string();
+    let transport = RecordingTransport::new(vec![json_response(&payload)]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the mixed booleans coerce");
+    let actives = devices
+        .iter()
+        .map(|device| device.active)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actives,
+        vec![
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(true),
+            Some(true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rest_hosts_home_payload_variants() {
+    // Arrange — the home payload may be the object itself, and an interface
+    // key that is not a list is ignored (`client.py:481-496`).
+    let payload = json!({
+        "wirelessListDevice": [{"id": 1, "macAddress": "AA"}],
+        "ethernetListDevice": "not a list",
+    })
+    .to_string();
+    let transport = RecordingTransport::new(vec![json_response(&payload)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the object payload maps");
+    assert_eq!(devices.len(), 1);
+    let device = devices.first().expect("the wireless host");
+    assert_eq!(device.uid, Some(1));
+    assert_eq!(device.interface_type.as_deref(), Some("wifi"));
+    assert_eq!(recorder.requests().len(), 1);
+
+    // An empty array carries no home object, so the read falls back.
+    let hosts = json!([{"id": 3, "macAddress": "CC"}]).to_string();
+    let transport = RecordingTransport::new(vec![json_response("[]"), json_response(&hosts)]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert_eq!(result.expect("the fallback maps").len(), 1);
+}
+
+#[tokio::test]
+async fn rest_hosts_interface_detection() {
+    // Arrange — the direct list supplies no interface type, so each entry's
+    // first interface-ish key is normalised, and a non-object entry is
+    // dropped (`client.py:450-468,505-526`).
+    let hosts = json!([
+        {"id": 5, "connectionType": "Wireless"},
+        {"id": 6, "type": "eth0"},
+        {"id": 7, "interface": "Bluetooth"},
+        "junk",
+    ])
+    .to_string();
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        json_response(&hosts),
+    ]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the direct list maps");
+    let interfaces = devices
+        .iter()
+        .map(|device| device.interface_type.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        interfaces,
+        vec![Some("wifi"), Some("ethernet"), Some("Bluetooth")]
+    );
+}
+
+#[tokio::test]
+async fn rest_hosts_dict_payload_shapes() {
+    // Arrange — a dict list key that is not a list is an unknown response
+    // (`client.py:505-526`).
+    let invalid = json!({"hosts": "not a list"}).to_string();
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        json_response(&invalid),
+    ]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unknown(
+            "Invalid response from /api/v1/hosts".to_owned()
+        ))
+    );
+
+    // A null first key is skipped in favour of the next present list
+    // (`client.py:429-435,511-522`).
+    let nested = json!({"hosts": null, "devices": [{"id": 9, "macAddress": "EE"}]}).to_string();
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        json_response(&nested),
+    ]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    let devices = result.expect("the later list maps");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices.first().and_then(|device| device.uid), Some(9));
 }
 
 #[tokio::test]

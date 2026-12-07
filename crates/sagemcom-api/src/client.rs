@@ -697,10 +697,10 @@ impl<T: Transport> Client<T> {
 
     /// Retrieve the hosts connected to the router (`client.py:805-834`).
     ///
-    /// The REST mode is not wired yet: RT44 replaces this branch with the
-    /// `/api/v1/home` then `/api/v1/hosts` parsers (`client.py:807-825`). Until
-    /// then a REST client reports [`ApiError::NotSupportedInRest`] rather than
-    /// a silent empty list.
+    /// The REST mode reads `/api/v1/home` and maps its `wirelessListDevice`
+    /// and `ethernetListDevice` lists; a home endpoint that is missing or
+    /// carries no host lists falls back to `/api/v1/hosts`
+    /// (`client.py:807-825`).
     ///
     /// The legacy mode reads `Device/Hosts/Hosts` with the interface
     /// capability flag and deserializes the walked list into [`Device`]. The
@@ -713,9 +713,10 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// Return [`ApiError::NotSupportedInRest`] when REST is active. Return
-    /// [`ApiError::Protocol`] when the reply value is not a list of hosts.
-    /// Return [`ApiError`] for any request, HTTP status or re-login failure.
+    /// Return [`ApiError::Unknown`] when the hosts fallback is not the
+    /// expected JSON shape. Return [`ApiError::Protocol`] when a legacy reply
+    /// value is not a list of hosts. Return [`ApiError`] for any request, HTTP
+    /// status or re-login failure.
     pub async fn get_hosts(&mut self, only_active: bool) -> Result<Vec<Device>, ApiError> {
         match self.read_hosts(only_active).await {
             Err(error) if error.is_relogin_trigger() => {
@@ -728,22 +729,20 @@ impl<T: Transport> Client<T> {
 
     /// Perform one hosts read without the auth re-login layer.
     async fn read_hosts(&mut self, only_active: bool) -> Result<Vec<Device>, ApiError> {
-        if self.session.mode() == ApiMode::Rest {
-            return Err(ApiError::NotSupportedInRest(
-                "get_hosts is not available with REST API mode".to_owned(),
-            ));
-        }
-        let xpaths = [("hosts".to_owned(), HOSTS_XPATH.to_owned())];
-        let options = serde_json::json!({"capability-flags": {"interface": true}});
-        let values = self
-            .get_values_by_xpaths(&xpaths, Some(options), false)
-            .await?;
-        let value = values
-            .into_iter()
-            .next()
-            .map_or(Value::Null, |(_, value)| value);
-        let devices: Vec<Device> =
-            serde_json::from_value(value).map_err(|error| ApiError::Protocol(error.to_string()))?;
+        let devices = if self.session.mode() == ApiMode::Rest {
+            self.rest_hosts().await?
+        } else {
+            let xpaths = [("hosts".to_owned(), HOSTS_XPATH.to_owned())];
+            let options = serde_json::json!({"capability-flags": {"interface": true}});
+            let values = self
+                .get_values_by_xpaths(&xpaths, Some(options), false)
+                .await?;
+            let value = values
+                .into_iter()
+                .next()
+                .map_or(Value::Null, |(_, value)| value);
+            serde_json::from_value(value).map_err(|error| ApiError::Protocol(error.to_string()))?
+        };
         if only_active {
             return Ok(devices
                 .into_iter()
@@ -751,6 +750,36 @@ impl<T: Transport> Client<T> {
                 .collect());
         }
         Ok(devices)
+    }
+
+    /// Read `/api/v1/home`, falling back to `/api/v1/hosts`
+    /// (`client.py:807-825`).
+    ///
+    /// An unsupported home endpoint or a home reply without host lists falls
+    /// through to the hosts read. Any other failure propagates unchanged.
+    async fn rest_hosts(&mut self) -> Result<Vec<Device>, ApiError> {
+        let home = self
+            .rest_request(reqwest::Method::GET, REST_HOME_PATH, Vec::new())
+            .await;
+        match home {
+            Ok(RestBody::Json(data)) => {
+                if let Some(devices) = extract_rest_home_hosts(&data) {
+                    return Ok(devices);
+                }
+            }
+            Ok(RestBody::Empty | RestBody::Text(_)) => {}
+            Err(error) if is_unsupported_rest_endpoint(&error, REST_HOME_PATH) => {}
+            Err(error) => return Err(error),
+        }
+        match self
+            .rest_request(reqwest::Method::GET, REST_HOSTS_PATH, Vec::new())
+            .await?
+        {
+            RestBody::Json(data) => extract_rest_hosts(&data),
+            RestBody::Empty | RestBody::Text(_) => {
+                Err(ApiError::Unknown(INVALID_HOSTS_RESPONSE.to_owned()))
+            }
+        }
     }
 
     /// Retrieve the configured port mappings (`client.py:847-853`).
@@ -970,6 +999,166 @@ fn device_info_from_aggregate(value: Value) -> Result<DeviceInfo, ApiError> {
     serde_json::from_value(device_info).map_err(|error| ApiError::Protocol(error.to_string()))
 }
 
+/// Return the first present, non-null value of `keys` (`client.py:429-435`).
+fn first_value<'map>(map: &'map Map<String, Value>, keys: &[&str]) -> Option<&'map Value> {
+    keys.iter()
+        .find_map(|key| map.get(*key).filter(|value| !value.is_null()))
+}
+
+/// Coerce one mixed payload boolean to the oracle's value
+/// (`client.py:437-448`).
+///
+/// A missing value reads as `true`, as do a non-string, non-number JSON value
+/// and a number other than zero. A string is true only when it spells one of
+/// the oracle's five affirmative tokens.
+fn to_bool(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(value)) => *value,
+        Some(value) if value.is_number() => value.as_f64().is_some_and(|number| number != 0.0),
+        Some(Value::String(text)) => matches!(
+            text.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "up"
+        ),
+        None | Some(_) => true,
+    }
+}
+
+/// Return whether a REST failure rejects one endpoint
+/// (`client.py:528-542`).
+///
+/// A missing endpoint is unsupported. A 400 is unsupported only when its JSON
+/// body names the endpoint under `exception.domain`; an undecodable body and
+/// every other error are not.
+fn is_unsupported_rest_endpoint(error: &ApiError, endpoint: &str) -> bool {
+    match error {
+        ApiError::UnsupportedHost(_) => true,
+        ApiError::BadRequest(body) => serde_json::from_str::<Value>(body).is_ok_and(|payload| {
+            payload
+                .get("exception")
+                .and_then(|details| details.get("domain"))
+                .and_then(Value::as_str)
+                == Some(endpoint)
+        }),
+        _ => false,
+    }
+}
+
+/// Parse one `/api/v1/home` payload (`client.py:481-503`).
+///
+/// The payload is either the home object or a list whose first entry is the
+/// home object. A payload with neither interface list carries no hosts, which
+/// makes the caller fall back to `/api/v1/hosts`.
+fn extract_rest_home_hosts(data: &Value) -> Option<Vec<Device>> {
+    let home = match data {
+        Value::Array(entries) if !entries.is_empty() => entries.first()?,
+        _ => data,
+    };
+    let home = home.as_object()?;
+    let mut hosts = Vec::new();
+    let mut found = false;
+    for (key, interface) in [
+        ("wirelessListDevice", "wifi"),
+        ("ethernetListDevice", "ethernet"),
+    ] {
+        let Some(Value::Array(entries)) = home.get(key) else {
+            continue;
+        };
+        found = true;
+        hosts.extend(entries.iter().filter_map(|entry| {
+            entry
+                .as_object()
+                .map(|entry| build_rest_device(entry, Some(interface.to_owned())))
+        }));
+    }
+    found.then_some(hosts)
+}
+
+/// Parse one `/api/v1/hosts` payload (`client.py:505-526`).
+///
+/// A list is read directly; an object must carry one of the oracle's six host
+/// list keys. Anything else is an unknown response.
+fn extract_rest_hosts(data: &Value) -> Result<Vec<Device>, ApiError> {
+    let invalid = || ApiError::Unknown(INVALID_HOSTS_RESPONSE.to_owned());
+    let entries: Vec<&Map<String, Value>> = match data {
+        Value::Array(values) => values.iter().filter_map(Value::as_object).collect(),
+        Value::Object(map) => {
+            let Some(Value::Array(values)) = first_value(
+                map,
+                &[
+                    "hosts",
+                    "Hosts",
+                    "list",
+                    "listDevice",
+                    "list_device",
+                    "devices",
+                ],
+            ) else {
+                return Err(invalid());
+            };
+            values.iter().filter_map(Value::as_object).collect()
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(entries
+        .into_iter()
+        .map(|entry| build_rest_device(entry, None))
+        .collect())
+}
+
+/// Map one REST host entry to a [`Device`] (`client.py:450-479`).
+///
+/// The field map is explicit per payload; no decamelize walk applies. The
+/// interface type comes from the home list when given, otherwise it is
+/// detected from the entry's first interface-ish key and normalised.
+fn build_rest_device(entry: &Map<String, Value>, interface_type: Option<String>) -> Device {
+    let text = |keys: &[&str]| {
+        first_value(entry, keys)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let interface_type = interface_type.or_else(|| {
+        let detected = first_value(
+            entry,
+            &[
+                "interface_type",
+                "interfaceType",
+                "interface",
+                "connectionType",
+                "connection_type",
+                "type",
+            ],
+        )
+        .and_then(Value::as_str)?;
+        let normalized = detected.to_lowercase();
+        Some(
+            if normalized.contains("wifi")
+                || normalized.contains("wireless")
+                || normalized.contains("wlan")
+            {
+                "wifi".to_owned()
+            } else if normalized.contains("ethernet")
+                || normalized.contains("eth")
+                || normalized.contains("lan")
+            {
+                "ethernet".to_owned()
+            } else {
+                detected.to_owned()
+            },
+        )
+    });
+    Device {
+        uid: first_value(entry, &["id", "uid"]).and_then(Value::as_i64),
+        phys_address: text(&["macAddress", "mac_address", "phys_address"]),
+        ip_address: text(&["ipAddress", "ip_address"]),
+        host_name: first_value(entry, &["hostname", "host_name", "name"]).cloned(),
+        user_host_name: text(&["friendlyname", "friendly_name", "user_host_name"]),
+        active: Some(to_bool(first_value(entry, &["active", "isActive"]))),
+        interface_type,
+        detected_device_type: text(&["devicetype", "deviceType", "detected_device_type"]),
+        ..Device::default()
+    }
+}
+
 /// Decode one REST 200 reply (`client.py:384-391`).
 ///
 /// The oracle calls `response.json()`, which raises `ContentTypeError` when
@@ -1068,6 +1257,15 @@ const REST_LOGOUT_PATH: &str = "/api/v1/logout";
 
 /// Set the REST device-info path (`client.py:746`).
 const REST_DEVICE_PATH: &str = "/api/v1/device";
+
+/// Set the REST home path (`client.py:808`).
+const REST_HOME_PATH: &str = "/api/v1/home";
+
+/// Set the REST hosts path (`client.py:819`).
+const REST_HOSTS_PATH: &str = "/api/v1/hosts";
+
+/// Set the REST hosts reply shape error (`client.py:521,524`).
+const INVALID_HOSTS_RESPONSE: &str = "Invalid response from /api/v1/hosts";
 
 /// Set the legacy hosts xpath (`client.py:827`).
 const HOSTS_XPATH: &str = "Device/Hosts/Hosts";
