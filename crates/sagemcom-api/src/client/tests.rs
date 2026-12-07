@@ -5611,3 +5611,180 @@ async fn request_missing_actions_is_protocol() {
     );
     assert_eq!(sent_requests(&recorder).len(), 1);
 }
+
+fn action_count(request: &Value) -> Option<usize> {
+    request_body(request)
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+}
+
+fn coded_error_action(description: &str) -> Value {
+    json!({"error": {"code": 16_777_248_i64, "description": description}})
+}
+
+#[tokio::test]
+async fn get_many_chunks() {
+    // Arrange — 91 keys need one request of 90 and one of 1
+    // (`saltrouter_cli/client.py:305-314`).
+    let xpaths = (0..91)
+        .map(|index| (format!("key{index}"), format!("Device/Leaf{index}")))
+        .collect::<Vec<_>>();
+    let first_reply = reply(
+        "XMO_REQUEST_NO_ERR",
+        (0..90)
+            .map(|index| no_err_action(json!({"value": index})))
+            .collect(),
+    );
+    let second_reply = reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({"value": 90}))],
+    );
+    let transport =
+        RecordingTransport::new(vec![ok_response(first_reply), ok_response(second_reply)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let values = client
+        .get_many(&xpaths, false)
+        .await
+        .expect("both chunks read");
+
+    // Assert
+    assert_eq!(values.len(), 91);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        action_count(requests.first().expect("the first chunk")),
+        Some(90)
+    );
+    assert_eq!(
+        action_count(requests.get(1).expect("the second chunk")),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn get_many_records_failure_as_none() {
+    // Arrange — the middle action fails, so its key reads as `None` while its
+    // neighbours keep their values (`saltrouter_cli/client.py:305-314`).
+    let xpaths = vec![
+        ("first".to_owned(), "Device/First".to_owned()),
+        ("second".to_owned(), "Device/Second".to_owned()),
+        ("third".to_owned(), "Device/Third".to_owned()),
+    ];
+    let body = reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![
+            no_err_action(json!({"value": "one"})),
+            coded_error_action("XMO_INVALID_PATH_ERR"),
+            no_err_action(json!({"value": "three"})),
+        ],
+    );
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client.get_many(&xpaths, false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(vec![
+            ("first".to_owned(), Some(json!("one"))),
+            ("second".to_owned(), None),
+            ("third".to_owned(), Some(json!("three"))),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn get_many_raise_on_error() {
+    // Arrange — the same mixed reply with `raise_on_error` maps the first failed
+    // action through `from_error_description` (`sr_client.py:311-314`).
+    let xpaths = vec![
+        ("first".to_owned(), "Device/First".to_owned()),
+        ("second".to_owned(), "Device/Second".to_owned()),
+        ("third".to_owned(), "Device/Third".to_owned()),
+    ];
+    let body = reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![
+            no_err_action(json!({"value": "one"})),
+            coded_error_action("XMO_INVALID_PATH_ERR"),
+            no_err_action(json!({"value": "three"})),
+        ],
+    );
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client.get_many(&xpaths, true).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnknownPath("XMO_INVALID_PATH_ERR".to_owned()))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn get_many_preserves_order() {
+    // Arrange — every action succeeds, so `raise_on_error` changes nothing and
+    // the reply order follows the input order (`sr_client.py:305-314`).
+    let xpaths = vec![
+        ("zeta".to_owned(), "Device/Zeta".to_owned()),
+        ("alpha".to_owned(), "Device/Alpha".to_owned()),
+        ("mike".to_owned(), "Device/Mike".to_owned()),
+    ];
+    let body = reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![
+            no_err_action(json!({"value": "z"})),
+            no_err_action(json!({"value": "a"})),
+            no_err_action(json!({"value": "m"})),
+        ],
+    );
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client.get_many(&xpaths, true).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(vec![
+            ("zeta".to_owned(), Some(json!("z"))),
+            ("alpha".to_owned(), Some(json!("a"))),
+            ("mike".to_owned(), Some(json!("m"))),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn get_many_empty_sends_nothing() {
+    // Arrange — no response is queued, so any send would fail.
+    let xpaths: Vec<(String, String)> = Vec::new();
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+
+    // Act
+    let result = client.get_many(&xpaths, false).await;
+
+    // Assert
+    assert_eq!(result, Ok(Vec::new()));
+    assert_eq!(recorder.requests().len(), 0);
+}

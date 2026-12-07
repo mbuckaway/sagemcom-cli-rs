@@ -18,7 +18,9 @@ use crate::errors::{
 use crate::models::{self, Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
-use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
+use crate::transport::{
+    COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport, parse_json_lenient,
+};
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -1192,6 +1194,43 @@ impl<T: Transport> Client<T> {
         Ok(reply)
     }
 
+    /// Read several xpath expressions in chunks of 90
+    /// (`saltrouter_cli/client.py:305-314`).
+    ///
+    /// Each `(key, xpath)` pair emits one `getValue` action, and one
+    /// [`Self::execute_actions`] call carries at most 90 actions. The result
+    /// repeats the input order. An action that failed reads as `None` for its
+    /// key; when `raise_on_error` is set, the first failed action returns its
+    /// mapped error instead. An empty input sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Return the [`ApiError`] of a failed chunk: a request-level error, a
+    /// transport failure, or, with `raise_on_error`, the first failed action's
+    /// mapped description. A failed action without a description maps to
+    /// [`ApiError::Unknown`].
+    pub async fn get_many(
+        &mut self,
+        xpaths: &[(String, String)],
+        raise_on_error: bool,
+    ) -> Result<Vec<(String, Option<Value>)>, ApiError> {
+        let mut values = Vec::with_capacity(xpaths.len());
+        for chunk in xpaths.chunks(GET_MANY_CHUNK) {
+            let actions = chunk
+                .iter()
+                .map(|(_, xpath)| Action::get_value(xpath))
+                .collect();
+            let outcomes = self.execute_actions(actions).await?;
+            if raise_on_error && let Some(failed) = outcomes.iter().find(|outcome| !outcome.ok) {
+                return Err(failed_action_error(failed));
+            }
+            values.extend(chunk.iter().zip(outcomes).map(|((key, _), outcome)| {
+                (key.clone(), outcome.ok.then_some(outcome.value).flatten())
+            }));
+        }
+        Ok(values)
+    }
+
     /// Send one REST request and decode its reply (`client.py:368-402`).
     ///
     /// The cookie header is the stored REST cookie map, so a cookie set by an
@@ -1713,6 +1752,29 @@ const JSON_CONTENT_TYPE_MARKER: &str = "application/json";
 /// Set the structured-syntax suffix that also selects the JSON decoder.
 const JSON_SUFFIX_CONTENT_TYPE_MARKER: &str = "+json";
 
+/// Set the number of actions in one `get_many` request
+/// (`saltrouter_cli/client.py:306`).
+const GET_MANY_CHUNK: usize = 90;
+
+/// Set the fallback error of a failed action without a description.
+const GET_MANY_MISSING_DESCRIPTION: &str = "action failed without a description";
+
+/// Map one failed action outcome to its typed error.
+///
+/// The oracle builds `XmoError` from the error code and description
+/// (`saltrouter_cli/client.py:311-314`); the typed target maps the description
+/// and falls back to [`ApiError::Unknown`] when it is absent.
+fn failed_action_error(outcome: &ActionOutcome) -> ApiError {
+    outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.as_deref())
+        .map_or_else(
+            || ApiError::Unknown(GET_MANY_MISSING_DESCRIPTION.to_owned()),
+            from_error_description,
+        )
+}
+
 /// Return whether a request-level description lets a batch map its outcomes.
 ///
 /// The oracle maps the actions only for `XMO_REQUEST_NO_ERR` and
@@ -1728,14 +1790,10 @@ fn is_batch_success(description: &str) -> bool {
 /// Decode the reply body the way the oracle does.
 ///
 /// Some firmware emits valid JSON around non-UTF-8 bytes, so the body is
-/// decoded with replacement characters (`client.py:270-272`).
+/// decoded with replacement characters (`client.py:270-272`). A trailing
+/// comma is tolerated through [`parse_json_lenient`] (`sr_client.py:350-358`).
 pub(crate) fn decode_reply(body: &[u8]) -> Result<Value, ApiError> {
-    parse_reply(&String::from_utf8_lossy(body))
-}
-
-/// Parse one JSON reply.
-fn parse_reply(text: &str) -> Result<Value, ApiError> {
-    serde_json::from_str(text).map_err(|error| ApiError::Protocol(error.to_string()))
+    parse_json_lenient(&String::from_utf8_lossy(body))
 }
 
 #[cfg(test)]

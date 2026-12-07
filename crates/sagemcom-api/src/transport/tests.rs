@@ -5,12 +5,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use reqwest::Method;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
     HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError, classify_error,
 };
+use crate::errors::ApiError;
 
 fn http_response_with_headers(status_line: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut response = format!(
@@ -635,4 +637,54 @@ fn test_reqwest_transport_with_insecure_reports_verification_disabled() -> Resul
     // Assert
     assert!(accepts_invalid);
     Ok(())
+}
+
+#[test]
+fn parse_json_lenient() {
+    // Arrange — a trailing comma before `]`, one before `}`, and an escaped
+    // quote whose string holds `,}` that the scanner must not touch.
+    let text = r#"{"a": [1, 2,], "b": "q\"x,}",}"#;
+
+    // Act
+    let result = super::parse_json_lenient(text);
+
+    // Assert
+    assert_eq!(result, Ok(json!({"a": [1, 2], "b": "q\"x,}"})));
+}
+
+#[test]
+fn parse_json_lenient_string_with_comma_untouched() {
+    // Arrange — the only comma sits inside a string, right before `}`.
+    let text = r#"{"a":"x,}"}"#;
+
+    // Act
+    let result = super::parse_json_lenient(text);
+
+    // Assert
+    assert_eq!(result, Ok(json!({"a": "x,}"})));
+}
+
+#[test]
+fn parse_json_lenient_single_pass() {
+    // Arrange — one pass drops the last comma before `]` and leaves `[1,]`,
+    // which is still invalid (`sr_client.py:350-358`).
+    let text = "[1,,]";
+
+    // Act
+    let result = super::parse_json_lenient(text);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn parse_json_strict_wins() {
+    // Arrange — valid JSON that a string-blind comma stripper would corrupt.
+    let text = r#"{"a": "x,}", "b": 2}"#;
+
+    // Act
+    let result = super::parse_json_lenient(text);
+
+    // Assert
+    assert_eq!(result, Ok(json!({"a": "x,}", "b": 2})));
 }
