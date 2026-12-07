@@ -443,6 +443,66 @@ async fn api_get_value_roundtrip() {
 }
 
 #[tokio::test]
+async fn get_value_by_xpath_reserved_byte_encoding() {
+    // Arrange — every printable ASCII byte. The oracle keeps the RFC 3986
+    // unreserved bytes and the explicit safe set `/=[]'@"`; every other
+    // printable byte is `%XX` with upper-case hex (`client.py:678`).
+    let xpath: String = (0x20u8..=0x7e).map(char::from).collect();
+    let expected = r#"%20%21"%23%24%25%26'%28%29%2A%2B%2C-./0123456789%3A%3B%3C=%3E%3F@ABCDEFGHIJKLMNOPQRSTUVWXYZ[%5C]%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D~"#;
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpath_value.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath(&xpath).await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let body = request_body(requests.first().expect("one request"));
+    let action = body
+        .get("actions")
+        .and_then(Value::as_array)
+        .and_then(|actions| actions.first())
+        .expect("one action");
+    assert_eq!(action.get("xpath").and_then(Value::as_str), Some(expected));
+}
+
+#[tokio::test]
+async fn get_value_by_xpath_replays_xpath_value() {
+    // Arrange — the committed fixture is the oracle's one-action `getValue`
+    // reply, so the read replays it and unwraps `parameters.value`.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpath_value.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_value_by_xpath("Device").await;
+
+    // Assert
+    assert_eq!(result, Ok(json!("UP")));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let body = request_body(requests.first().expect("one request"));
+    let actions = body
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    assert_eq!(actions.len(), 1);
+    let action = actions.first().expect("one action");
+    assert_eq!(
+        action,
+        &json!({
+            "id": 0,
+            "method": "getValue",
+            "xpath": "Device",
+            "options": {},
+        })
+    );
+}
+
+#[tokio::test]
 async fn api_logout_legacy() {
     // Arrange
     let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);
