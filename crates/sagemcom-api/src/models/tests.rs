@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::{decamelize, decamelize_key};
+use super::{Device, DeviceInfo, decamelize, decamelize_key};
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -236,4 +236,194 @@ fn decamelize_leaves_up_unchanged() {
 
     // Assert
     assert_eq!(value, json!("UP"));
+}
+
+/// Set the first host's `PhysAddress` from `hosts.json`.
+const HOST_MAC: &str = "11:22:33:AA:BB:CC";
+/// Set the aggregate `DeviceInfo`'s `MACAddress` from `device_info.json`.
+const DEVICE_INFO_MAC: &str = "01:23:45:67:89:AB";
+
+/// Clone one fixture pointer and decamelize it like the oracle does.
+fn decamelized_pointer(reply: &Value, pointer: &str) -> Value {
+    let mut value = reply
+        .pointer(pointer)
+        .expect("fixture pointer resolves")
+        .clone();
+    decamelize(&mut value);
+    value
+}
+
+#[test]
+fn device_parses_first_host() {
+    // Arrange — the first host map of the committed fixture, walked the way
+    // the oracle walks one action value (`client.py:228`).
+    let reply = fixture("hosts.json");
+    let value = decamelized_pointer(&reply, "/reply/actions/0/callbacks/0/parameters/value/0");
+
+    // Act
+    let device: Device = serde_json::from_value(value).expect("host parses as Device");
+
+    // Assert
+    assert_eq!(device.uid, Some(1));
+    assert_eq!(device.alias.as_deref(), Some("cpe-1"));
+    assert_eq!(device.phys_address.as_deref(), Some(HOST_MAC));
+    assert_eq!(device.active, Some(false));
+    assert_eq!(device.interface_type.as_deref(), Some("Ethernet"));
+    assert_eq!(device.id(), Some(HOST_MAC.to_uppercase()));
+    assert_eq!(device.name(), Some("MyPhone"));
+}
+
+#[test]
+fn device_parses_hosts_fixture() {
+    // Arrange — the whole host list, decamelized in one walk.
+    let reply = fixture("hosts.json");
+    let value = decamelized_pointer(&reply, "/reply/actions/0/callbacks/0/parameters/value");
+
+    // Act
+    let devices: Vec<Device> = serde_json::from_value(value).expect("hosts parse as devices");
+
+    // Assert
+    assert_eq!(devices.len(), 2);
+}
+
+#[test]
+fn device_info_parses_fixture() {
+    // Arrange — the aggregate `DeviceInfo` object inside the callback value.
+    let reply = fixture("device_info.json");
+    let value = decamelized_pointer(
+        &reply,
+        "/reply/actions/0/callbacks/0/parameters/value/DeviceInfo",
+    );
+
+    // Act
+    let info: DeviceInfo = serde_json::from_value(value).expect("DeviceInfo parses");
+
+    // Assert
+    assert_eq!(info.mac_address.as_deref(), Some(DEVICE_INFO_MAC));
+    assert_eq!(info.model_name, Some(json!("FAST3896_CUSTOM")));
+    assert_eq!(
+        info.software_version.as_deref(),
+        Some("FAST3896_CUSTOM_sw12.34.56.78i-9")
+    );
+    assert_eq!(info.snmp, Some(false));
+    assert_eq!(info.clid.as_deref(), Some(""));
+    assert_eq!(info.id(), Some(DEVICE_INFO_MAC));
+}
+
+#[test]
+fn device_info_aggregate_allows_missing_mac() {
+    // Arrange — an aggregate reply with no `MACAddress` key.
+    let value = json!({});
+
+    // Act
+    let info: DeviceInfo = serde_json::from_value(value).expect("empty aggregate parses");
+
+    // Assert
+    assert_eq!(info.mac_address, None);
+}
+
+#[test]
+fn device_unknown_keys_are_dropped() {
+    // Arrange — both models omit `deny_unknown_fields`, like the oracle's
+    // filtering `**kwargs` constructors (`models.py:54,117`).
+    let device_value = json!({"uid": 1, "SomeUnknownKey": 1});
+    let info_value = json!({"mac_address": DEVICE_INFO_MAC, "SomeUnknownKey": 1});
+
+    // Act
+    let device: Device = serde_json::from_value(device_value).expect("device drops the key");
+    let info: DeviceInfo = serde_json::from_value(info_value).expect("DeviceInfo drops the key");
+
+    // Assert
+    assert_eq!(device.uid, Some(1));
+    assert_eq!(info.mac_address.as_deref(), Some(DEVICE_INFO_MAC));
+}
+
+#[test]
+fn device_info_snmp_clid_renames() {
+    // Arrange — decamelize leaves these two keys unchanged, so the model needs
+    // an explicit rename (`models.py:106,110`; spike §5.4).
+    let value = json!({"SNMP": true, "CLID": "abc"});
+
+    // Act
+    let info: DeviceInfo = serde_json::from_value(value).expect("renamed keys parse");
+
+    // Assert
+    assert_eq!(info.snmp, Some(true));
+    assert_eq!(info.clid.as_deref(), Some("abc"));
+}
+
+#[test]
+fn device_info_tolerates_aggregate_type_drift() {
+    // Arrange — the oracle's `**kwargs` constructor stores the value each
+    // wire leaf carries without enforcing the dataclass annotation
+    // (`models.py:117-121`), so the model keeps a `Value`. The committed
+    // fixture carries a string `GUIAPIVersion` and an array `Locations`.
+    let reply = fixture("device_info.json");
+    let value = decamelized_pointer(
+        &reply,
+        "/reply/actions/0/callbacks/0/parameters/value/DeviceInfo",
+    );
+
+    // Act
+    let fixture_info: DeviceInfo = serde_json::from_value(value).expect("fixture parses");
+
+    // Assert — the wire values survive verbatim, not coerced or dropped.
+    assert_eq!(fixture_info.guiapi_version, Some(json!("1.23")));
+    assert_eq!(fixture_info.locations, Some(json!([])));
+
+    // Arrange — a numeric `GUIAPIVersion` stays a JSON number, and a string
+    // `Locations` stays a string.
+    let direct = json!({"guiapi_version": 7.5, "locations": "Paris"});
+
+    // Act
+    let info: DeviceInfo = serde_json::from_value(direct).expect("direct values parse");
+
+    // Assert
+    assert_eq!(info.guiapi_version, Some(json!(7.5)));
+    assert_eq!(info.locations, Some(json!("Paris")));
+}
+
+#[test]
+fn device_ipv4_fields_stay_none() {
+    // Arrange — the walked form of the wire keys. The oracle's `**kwargs`
+    // constructor never matches `i_pv4_addresses` to `ipv4_addresses`, so the
+    // field stays unset (spike §5.3).
+    let value = json!({
+        "uid": 1,
+        "i_pv4_addresses": ["10.0.0.1"],
+        "i_pv6_addresses": ["::1"],
+        "vendor_class_i_dv6": "abc",
+    });
+
+    // Act
+    let device: Device = serde_json::from_value(value).expect("walked host parses");
+
+    // Assert
+    assert_eq!(device.ipv4_addresses, None);
+    assert_eq!(device.ipv6_addresses, None);
+    assert_eq!(device.vendor_class_idv6, None);
+}
+
+#[test]
+fn device_derived_id_and_name() {
+    // Arrange — no `phys_address`, and both name fields set.
+    let device = Device {
+        user_host_name: Some("MyPhone".to_owned()),
+        host_name: Some(json!("router")),
+        ..Device::default()
+    };
+
+    // Act and Assert
+    assert_eq!(device.id(), None);
+    assert_eq!(device.name(), Some("MyPhone"));
+
+    // Arrange — only the host name.
+    let fallback = Device {
+        host_name: Some(json!("router")),
+        ..Device::default()
+    };
+
+    // Act and Assert
+    assert_eq!(fallback.name(), Some("router"));
+    assert_eq!(Device::default().name(), None);
 }
