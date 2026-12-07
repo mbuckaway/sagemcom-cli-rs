@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-//! Model the router's hosts and device information, and normalise legacy reply
-//! keys with the pinned pyhumps 3.8.0 walker.
+//! Model the router's hosts, device information, port mappings and speed-test
+//! history, and normalise legacy reply keys with the pinned pyhumps 3.8.0
+//! walker.
 //!
 //! [`Device`] and [`DeviceInfo`] deserialize the walked value with plain
 //! `snake_case` field names. Only `SNMP` and `CLID` carry a rename, because
@@ -11,12 +12,23 @@
 //! (`client.py:228`). The literal outputs are pinned by
 //! `docs/spikes/03-pyhumps.md` §3.
 //!
+//! [`PortMapping`] carries the oracle's 19 fields with `uid` and `enable`
+//! required (`models.py:132-167`); it deliberately has no `remote_host`, which
+//! the CLI reads from the raw reply (`PARITY.md` §5.6). [`parse_speed_test_history`]
+//! splits the oracle's comma-separated history (`client.py:913-926`). It fixes
+//! RD-1 by parsing `block_traffic` as an explicit boolean instead of Python's
+//! truthy `bool("false")`, and formats the timestamp with
+//! [`format_timestamp`]'s explicit UTC offset instead of the host-local
+//! `time.localtime` (RD-3; `PARITY.md` §7.1).
+//!
 //! The `#[cfg(kani)]` harness in `kani.rs` runs in the scheduled verification
 //! lane. `.github/workflows/kani.yml` does not exist in the repository yet;
 //! RE15 owns that lane.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::errors::ApiError;
 
 #[cfg(kani)]
 mod kani;
@@ -225,6 +237,274 @@ impl DeviceInfo {
     pub fn id(&self) -> Option<&str> {
         self.mac_address.as_deref()
     }
+}
+
+/// Represent one port-mapping entry (`models.py:132-167`).
+///
+/// `uid` and `enable` are required; every other field follows the oracle's
+/// `T | None` annotation and is optional. Unknown keys are dropped, like the
+/// oracle's filtering `**kwargs` constructor. The model deliberately carries
+/// no `remote_host`: the oracle does not declare it, and the CLI reads it from
+/// the raw reply (`PARITY.md` §5.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortMapping {
+    /// Set the mapping identifier; required.
+    pub uid: i64,
+    /// Set whether the mapping is enabled; required.
+    pub enable: bool,
+    /// Set the mapping status.
+    pub status: Option<String>,
+    /// Set the display alias.
+    pub alias: Option<String>,
+    /// Set the external interface name.
+    pub external_interface: Option<String>,
+    /// Set whether the mapping applies to every external interface.
+    pub all_external_interfaces: Option<bool>,
+    /// Set the lease duration in seconds.
+    pub lease_duration: Option<i64>,
+    /// Set the external port.
+    pub external_port: Option<i64>,
+    /// Set the end of the external port range.
+    pub external_port_end_range: Option<i64>,
+    /// Set the internal interface name.
+    pub internal_interface: Option<String>,
+    /// Set the internal port.
+    pub internal_port: Option<i64>,
+    /// Set the transport protocol.
+    pub protocol: Option<String>,
+    /// Set the service name.
+    pub service: Option<String>,
+    /// Set the internal client address.
+    pub internal_client: Option<String>,
+    /// Set the public IP address.
+    pub public_ip: Option<String>,
+    /// Set the description.
+    pub description: Option<String>,
+    /// Set the creator.
+    pub creator: Option<String>,
+    /// Set the mapping target.
+    pub target: Option<String>,
+    /// Set the lease start timestamp.
+    pub lease_start: Option<String>,
+}
+
+/// Represent one speed-test history row (`models.py:171-190`).
+///
+/// Every field is required because the history columns align one-to-one
+/// (`client.py:913-926`). `parse_speed_test_history` builds the rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeedTestResult {
+    /// Set the rendered timestamp, `%Y-%m-%d %H:%M:%S` at an explicit offset.
+    pub timestamp: String,
+    /// Set the selected server address.
+    pub selected_server_address: String,
+    /// Set whether traffic was blocked during the test.
+    pub block_traffic: bool,
+    /// Set the latency reading.
+    pub latency: String,
+    /// Set the upload rate.
+    pub upload: f64,
+    /// Set the download rate.
+    pub download: f64,
+}
+
+/// Format a Unix epoch with an explicit offset as `%Y-%m-%d %H:%M:%S`.
+///
+/// This replaces the oracle's `time.localtime` rendering (RD-3): the caller
+/// supplies the offset in seconds, so the result never depends on the host
+/// timezone. The civil-date conversion is Howard Hinnant's `civil_from_days`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the typed speed-test read and the daemon status surface call the formatter later"
+    )
+)]
+#[must_use]
+pub(crate) fn format_timestamp(epoch: i64, offset_secs: i64) -> String {
+    let shifted = epoch.saturating_add(offset_secs);
+    let days = shifted.div_euclid(86_400);
+    let seconds = shifted.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds / 3_600;
+    let minute = seconds % 3_600 / 60;
+    let second = seconds % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+/// Convert days since 1970-01-01 to a proleptic Gregorian civil date.
+///
+/// This is Howard Hinnant's `civil_from_days`, with Euclidean division so a
+/// pre-epoch day still lands on the correct date.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the formatter calls the civil-date conversion")
+)]
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month, day)
+}
+
+/// Parse the oracle's textual boolean (`models.py:184`).
+///
+/// RD-1: the oracle applies `bool(value)` to a string, so `"false"` becomes
+/// `True`. The target accepts only `true`/`false`, case-insensitively, and
+/// reports every other spelling as a protocol error.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the history reader calls the boolean parser")
+)]
+pub(crate) fn parse_bool(value: &str) -> Result<bool, ApiError> {
+    if value.eq_ignore_ascii_case("true") {
+        return Ok(true);
+    }
+    if value.eq_ignore_ascii_case("false") {
+        return Ok(false);
+    }
+    Err(ApiError::Protocol(format!("invalid boolean: {value}")))
+}
+
+/// Parse the router's comma-separated speed-test history (`client.py:913-926`).
+///
+/// A null or empty-object history carries no rows. Each column is split on
+/// `,`; unequal column lengths, a missing column and an unparseable number are
+/// protocol errors. Timestamps render at offset zero (UTC) per RD-3.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the typed speed-test read that calls the parser arrives with RE4"
+    )
+)]
+pub(crate) fn parse_speed_test_history(history: &Value) -> Result<Vec<SpeedTestResult>, ApiError> {
+    let Value::Object(object) = history else {
+        if history.is_null() {
+            return Ok(Vec::new());
+        }
+        return Err(ApiError::Protocol(
+            "speed test history is not an object".to_owned(),
+        ));
+    };
+    if object.is_empty() {
+        return Ok(Vec::new());
+    }
+    history_rows(&history_columns(object)?)
+}
+
+/// Hold the six speed-test history columns after the length check.
+struct HistoryColumns<'a> {
+    /// Set the epoch column.
+    timestamps: Vec<&'a str>,
+    /// Set the selected-server-address column.
+    addresses: Vec<&'a str>,
+    /// Set the block-traffic column.
+    blocks: Vec<&'a str>,
+    /// Set the latency column.
+    latencies: Vec<&'a str>,
+    /// Set the upload column.
+    uploads: Vec<&'a str>,
+    /// Set the download column.
+    downloads: Vec<&'a str>,
+}
+
+/// Split the six history columns and reject unequal lengths.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the history parser calls the column splitter")
+)]
+fn history_columns(object: &Map<String, Value>) -> Result<HistoryColumns<'_>, ApiError> {
+    let columns = HistoryColumns {
+        timestamps: history_column(object, "timestamp")?.split(',').collect(),
+        addresses: history_column(object, "selected_server_address")?
+            .split(',')
+            .collect(),
+        blocks: history_column(object, "block_traffic")?
+            .split(',')
+            .collect(),
+        latencies: history_column(object, "latency")?.split(',').collect(),
+        uploads: history_column(object, "upload")?.split(',').collect(),
+        downloads: history_column(object, "download")?.split(',').collect(),
+    };
+    let lengths = [
+        columns.addresses.len(),
+        columns.blocks.len(),
+        columns.latencies.len(),
+        columns.uploads.len(),
+        columns.downloads.len(),
+    ];
+    if lengths
+        .iter()
+        .any(|&length| length != columns.timestamps.len())
+    {
+        return Err(ApiError::Protocol(format!(
+            "speed test history columns differ in length: {} timestamps",
+            columns.timestamps.len()
+        )));
+    }
+    Ok(columns)
+}
+
+/// Build one speed-test row per aligned column position.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the history parser calls the row builder")
+)]
+fn history_rows(columns: &HistoryColumns<'_>) -> Result<Vec<SpeedTestResult>, ApiError> {
+    let rows = columns
+        .timestamps
+        .iter()
+        .zip(&columns.addresses)
+        .zip(&columns.blocks)
+        .zip(&columns.latencies)
+        .zip(&columns.uploads)
+        .zip(&columns.downloads);
+    let mut results = Vec::with_capacity(columns.timestamps.len());
+    for (((((timestamp, address), block), latency), upload), download) in rows {
+        let epoch = timestamp.parse::<i64>().map_err(|error| {
+            ApiError::Protocol(format!(
+                "invalid speed test timestamp {timestamp:?}: {error}"
+            ))
+        })?;
+        results.push(SpeedTestResult {
+            timestamp: format_timestamp(epoch, 0),
+            selected_server_address: (*address).to_owned(),
+            block_traffic: parse_bool(block)?,
+            latency: (*latency).to_owned(),
+            upload: upload.parse::<f64>().map_err(|error| {
+                ApiError::Protocol(format!("invalid speed test upload {upload:?}: {error}"))
+            })?,
+            download: download.parse::<f64>().map_err(|error| {
+                ApiError::Protocol(format!("invalid speed test download {download:?}: {error}"))
+            })?,
+        });
+    }
+    Ok(results)
+}
+
+/// Return one comma-separated history column, or a protocol error.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the history reader calls the column helper")
+)]
+fn history_column<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, ApiError> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::Protocol(format!("speed test history has no string {key:?}")))
 }
 
 /// Convert one legacy wire key to the `snake_case` name pyhumps 3.8.0 produces.

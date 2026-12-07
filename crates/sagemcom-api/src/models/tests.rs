@@ -6,7 +6,12 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::{Device, DeviceInfo, decamelize, decamelize_key};
+use crate::ApiError;
+
+use super::{
+    Device, DeviceInfo, PortMapping, SpeedTestResult, decamelize, decamelize_key, format_timestamp,
+    parse_bool, parse_speed_test_history,
+};
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -426,4 +431,375 @@ fn device_derived_id_and_name() {
     // Act and Assert
     assert_eq!(fallback.name(), Some("router"));
     assert_eq!(Device::default().name(), None);
+}
+
+/// Set the first speed-test row's epoch from `speed_test_results_synthetic.json`.
+const SPEEDTEST_EPOCH: i64 = 1_700_000_000;
+/// Set the UTC rendering of [`SPEEDTEST_EPOCH`] at offset zero.
+const SPEEDTEST_EPOCH_UTC: &str = "2023-11-14 22:13:20";
+
+#[test]
+fn model_speedtest_synthetic() {
+    // Arrange — RD-3: the timestamp renders with an explicit offset, never
+    // the host timezone (`models.py:181-186`; `PARITY.md` §7.1).
+    let history = fixture("speed_test_results_synthetic.json");
+
+    // Act
+    let results = parse_speed_test_history(&history).expect("history parses");
+
+    // Assert — the fixture epoch at offset zero is UTC, and the same epoch
+    // shifts by one hour when the offset does.
+    let first = results.first().expect("the fixture has a first row");
+    assert_eq!(first.timestamp, SPEEDTEST_EPOCH_UTC);
+    assert_eq!(
+        format_timestamp(SPEEDTEST_EPOCH, 3_600),
+        "2023-11-14 23:13:20"
+    );
+}
+
+#[test]
+fn model_speedtest_block_traffic_false() {
+    // Arrange — the synthesized history object; its first row carries
+    // `"false"`, which the oracle's `bool("false")` would turn into `True`
+    // (RD-1, `models.py:181-186`).
+    let history = fixture("speed_test_results_synthetic.json");
+
+    // Act
+    let results = parse_speed_test_history(&history).expect("history parses");
+
+    // Assert
+    assert_eq!(results.len(), 2);
+    let first = results.first().expect("the fixture has a first row");
+    assert!(!first.block_traffic);
+}
+
+#[test]
+fn speedtest_empty_history_is_empty() {
+    // Arrange — an empty object and a null history both mean "no rows"
+    // (`client.py:913-926`).
+    let empty = json!({});
+    let null = Value::Null;
+
+    // Act
+    let from_object = parse_speed_test_history(&empty);
+    let from_null = parse_speed_test_history(&null);
+
+    // Assert
+    assert_eq!(from_object, Ok(Vec::new()));
+    assert_eq!(from_null, Ok(Vec::new()));
+}
+
+#[test]
+fn speedtest_history_non_object_is_protocol() {
+    // Arrange — a history that is neither null nor an object.
+    let history = json!("not an object");
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_missing_column_is_protocol() {
+    // Arrange — the `latency` column is absent.
+    let history = json!({
+        "timestamp": "1700000000",
+        "selected_server_address": "a",
+        "block_traffic": "false",
+        "upload": "1.5",
+        "download": "10.5"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_unequal_columns_is_protocol() {
+    // Arrange — two timestamps but one server address.
+    let history = json!({
+        "timestamp": "1700000000,1700000100",
+        "selected_server_address": "a",
+        "block_traffic": "false,true",
+        "latency": "10,20",
+        "upload": "1.5,2.5",
+        "download": "10.5,20.5"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_invalid_timestamp_is_protocol() {
+    // Arrange — a timestamp column that is not an integer.
+    let history = json!({
+        "timestamp": "not-an-epoch",
+        "selected_server_address": "a",
+        "block_traffic": "false",
+        "latency": "10",
+        "upload": "1.5",
+        "download": "10.5"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_invalid_float_is_protocol() {
+    // Arrange — an upload column that is not a float.
+    let history = json!({
+        "timestamp": "1700000000",
+        "selected_server_address": "a",
+        "block_traffic": "false",
+        "latency": "10",
+        "upload": "slow",
+        "download": "10.5"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_timestamp_utc() {
+    // Act and Assert — the pinned epoch, plus the Unix epoch and one second
+    // before it, which exercises the negative-day conversion.
+    assert_eq!(format_timestamp(SPEEDTEST_EPOCH, 0), SPEEDTEST_EPOCH_UTC);
+    assert_eq!(format_timestamp(0, 0), "1970-01-01 00:00:00");
+    assert_eq!(format_timestamp(-1, 0), "1969-12-31 23:59:59");
+}
+
+#[test]
+fn speedtest_timestamp_applies_offset() {
+    // Act and Assert — RD-3's explicit offset moves the wall clock, never the
+    // host timezone.
+    assert_eq!(
+        format_timestamp(SPEEDTEST_EPOCH, 3_600),
+        "2023-11-14 23:13:20"
+    );
+    assert_eq!(
+        format_timestamp(SPEEDTEST_EPOCH, -3_600),
+        "2023-11-14 21:13:20"
+    );
+}
+
+#[test]
+fn parse_bool_parses_both_spellings() {
+    // Arrange — the wire carries lowercase, but the oracle's truthiness never
+    // looks at case (`models.py:184`).
+    let table = [
+        ("true", true),
+        ("TRUE", true),
+        ("false", false),
+        ("False", false),
+    ];
+
+    // Act and Assert
+    for (input, expected) in table {
+        assert_eq!(parse_bool(input), Ok(expected), "input {input:?}");
+    }
+}
+
+#[test]
+fn parse_bool_rejects_unknown() {
+    // Arrange — an empty string and a non-boolean word.
+    let empty = parse_bool("");
+    let other = parse_bool("yes");
+
+    // Act and Assert — RD-1 replaces `bool(...)` truthiness with an explicit
+    // parse, so an unrecognised spelling is a protocol error.
+    assert!(matches!(empty, Err(ApiError::Protocol(_))));
+    assert!(matches!(other, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn port_mapping_requires_uid_enable() {
+    // Arrange — each required field is omitted in turn.
+    let missing_uid = json!({"enable": true});
+    let missing_enable = json!({"uid": 1});
+
+    // Act
+    let uid_result = serde_json::from_value::<PortMapping>(missing_uid);
+    let enable_result = serde_json::from_value::<PortMapping>(missing_enable);
+
+    // Assert
+    assert!(uid_result.is_err());
+    assert!(enable_result.is_err());
+}
+
+#[test]
+fn port_mapping_has_no_remote_host() {
+    // Arrange — a mapping built by hand, then the synthesized fixture whose
+    // first row carries a `remote_host` key the model must ignore
+    // (`PARITY.md` §5.6).
+    let mapping = PortMapping {
+        uid: 1,
+        enable: true,
+        status: Some("Enabled".to_owned()),
+        alias: Some("web".to_owned()),
+        external_interface: Some("WAN1".to_owned()),
+        all_external_interfaces: Some(false),
+        lease_duration: Some(3_600),
+        external_port: Some(8_080),
+        external_port_end_range: Some(8_080),
+        internal_interface: Some("LAN1".to_owned()),
+        internal_port: Some(80),
+        protocol: Some("TCP".to_owned()),
+        service: Some("HTTP".to_owned()),
+        internal_client: Some("192.168.1.10".to_owned()),
+        public_ip: Some("203.0.113.7".to_owned()),
+        description: Some("web server".to_owned()),
+        creator: Some("admin".to_owned()),
+        target: Some("192.168.1.10".to_owned()),
+        lease_start: Some("2026-12-06 10:00:00".to_owned()),
+    };
+
+    // Act
+    let value = serde_json::to_value(&mapping).expect("mapping serializes");
+    let map: Vec<PortMapping> =
+        serde_json::from_value(fixture("port_mappings_synthetic.json")).expect("fixture parses");
+
+    // Assert — the model never serialises `remote_host`, and the fixture's
+    // unknown key is dropped on the way in.
+    let object = value
+        .as_object()
+        .expect("a mapping serialises as an object");
+    assert!(!object.contains_key("remote_host"));
+    assert_eq!(map.len(), 2);
+}
+
+#[test]
+fn port_mappings_synthetic_parses() {
+    // Arrange — the synthesized two-row list (`models.py:132-167`).
+    let value = fixture("port_mappings_synthetic.json");
+    let expected_first = PortMapping {
+        uid: 1,
+        enable: true,
+        status: Some("Enabled".to_owned()),
+        alias: Some("web".to_owned()),
+        external_interface: Some("WAN1".to_owned()),
+        all_external_interfaces: Some(false),
+        lease_duration: Some(3_600),
+        external_port: Some(8_080),
+        external_port_end_range: Some(8_080),
+        internal_interface: Some("LAN1".to_owned()),
+        internal_port: Some(80),
+        protocol: Some("TCP".to_owned()),
+        service: Some("HTTP".to_owned()),
+        internal_client: Some("192.168.1.10".to_owned()),
+        public_ip: Some("203.0.113.7".to_owned()),
+        description: Some("web server".to_owned()),
+        creator: Some("admin".to_owned()),
+        target: Some("192.168.1.10".to_owned()),
+        lease_start: Some("2026-12-06 10:00:00".to_owned()),
+    };
+    let expected_second = PortMapping {
+        uid: 2,
+        enable: false,
+        status: Some("Disabled".to_owned()),
+        alias: Some("nas".to_owned()),
+        external_interface: Some("WAN1".to_owned()),
+        all_external_interfaces: Some(true),
+        lease_duration: Some(0),
+        external_port: Some(2_222),
+        external_port_end_range: Some(2_222),
+        internal_interface: Some("LAN2".to_owned()),
+        internal_port: Some(22),
+        protocol: Some("TCP".to_owned()),
+        service: Some("SSH".to_owned()),
+        internal_client: Some("192.168.1.20".to_owned()),
+        public_ip: Some("203.0.113.7".to_owned()),
+        description: Some("nas ssh".to_owned()),
+        creator: Some("admin".to_owned()),
+        target: Some("192.168.1.20".to_owned()),
+        lease_start: Some("2026-12-06 10:05:00".to_owned()),
+    };
+
+    // Act
+    let mappings: Vec<PortMapping> = serde_json::from_value(value).expect("fixture parses");
+
+    // Assert — every field of both rows, so a renamed serde field fails here.
+    assert_eq!(mappings.len(), 2);
+    assert_eq!(mappings.first(), Some(&expected_first));
+    assert_eq!(mappings.get(1), Some(&expected_second));
+}
+
+#[test]
+fn speedtest_history_invalid_boolean_is_protocol() {
+    // Arrange — a block-traffic column that is not `true`/`false`.
+    let history = json!({
+        "timestamp": "1700000000",
+        "selected_server_address": "a",
+        "block_traffic": "yes",
+        "latency": "10",
+        "upload": "1.5",
+        "download": "10.5"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_invalid_download_is_protocol() {
+    // Arrange — a download column that is not a float.
+    let history = json!({
+        "timestamp": "1700000000",
+        "selected_server_address": "a",
+        "block_traffic": "false",
+        "latency": "10",
+        "upload": "1.5",
+        "download": "fast"
+    });
+
+    // Act
+    let result = parse_speed_test_history(&history);
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[test]
+fn speedtest_history_fixture_parses() {
+    // Arrange — the synthesized history object (`client.py:913-926`).
+    let history = fixture("speed_test_results_synthetic.json");
+
+    // Act
+    let results: Vec<SpeedTestResult> = parse_speed_test_history(&history).expect("history parses");
+
+    // Assert
+    assert_eq!(results.len(), 2);
+    let first = results.first().expect("the fixture has a first row");
+    assert_eq!(first.timestamp, SPEEDTEST_EPOCH_UTC);
+    assert_eq!(first.selected_server_address, "a");
+    assert_eq!(first.latency, "10");
+    assert_eq!(first.upload, 1.5);
+    assert_eq!(first.download, 10.5);
+
+    let second = results.get(1).expect("the fixture has a second row");
+    assert_eq!(second.timestamp, "2023-11-14 22:15:00");
+    assert_eq!(second.selected_server_address, "b");
+    assert!(second.block_traffic);
+    assert_eq!(second.latency, "20");
+    assert_eq!(second.upload, 2.5);
+    assert_eq!(second.download, 20.5);
 }
