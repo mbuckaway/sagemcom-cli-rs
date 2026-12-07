@@ -53,13 +53,13 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE1` | `merged` | [#13](https://github.com/mbuckaway/sagemcom-cli-rs/pull/13) (squash `69f6977`, branch deleted) | `yes` (`RE0`) |
 | `RE2` | `merged` | [#16](https://github.com/mbuckaway/sagemcom-cli-rs/pull/16) (squash `ed6da96`, branch deleted) | `yes` (`RE1`) |
 | `RE3` | `merged` | [#18](https://github.com/mbuckaway/sagemcom-cli-rs/pull/18) (squash `a239490`, branch deleted) | `yes` (`RE1`, `RE2`) |
-| `RE4` | `merged` | [#20](https://github.com/mbuckaway/sagemcom-cli-rs/pull/20) (squash, branch deleted) | `yes` (`RE3`) |
-| `RE5` | `pending` | — | `no` (`RE1`, `RE3`) |
+| `RE4` | `merged` | [#20](https://github.com/mbuckaway/sagemcom-cli-rs/pull/20) (squash `1ef5370`, branch deleted) | `yes` (`RE3`) |
+| `RE5` | `pending` | — | `yes` (`RE1`, `RE3`) |
 | `RE6` | `pending` | — | `yes` (`RE0`) |
 | `RE7` | `pending` | — | `no` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `pending` | — | `no` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
-| `RE10` | `pending` | — | `no` (`RE0`) |
+| `RE10` | `pending` | — | `yes` (`RE0`) |
 | `RE11` | `pending` | — | `no` (`RE3`, `RE4`, `RE10`) |
 | `RE12` | `pending` | — | `no` (`RE11`) |
 | `RE13` | `pending` | — | `no` (`RE11`, `RE12`) |

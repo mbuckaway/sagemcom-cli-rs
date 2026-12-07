@@ -155,11 +155,13 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 - **Dev-steps:**
   - Red: write the fallback fixture test and the missing-MAC failure test.
   - Green: implement the aggregate and fallback paths.
-  - Refactor: both paths return the same model.
-  - Validate: aggregate and fallback produce equal models.
-- **Acceptance:** the fallback fixture parses; a missing MAC fails on the fallback path; aggregate and
-  fallback produce equal models; REST is exercised with the fake modem (`client.py:743-752`;
-  `PT test_client_basic.py:1108,1255`).
+  - Refactor: both paths return a `DeviceInfo`; the aggregate path leaves the nested
+    `software_version` untouched, the fallback decamelizes the top-level value.
+  - Validate: the two paths assert different `software_version` values (`client/tests.rs:1294,1377`).
+- **Acceptance:** the fallback fixture parses; a missing MAC fails on the fallback path; the aggregate
+  path leaves the nested `software_version` untouched and the fallback decamelizes the top-level
+  value, so the two tests assert different `software_version` values; REST is exercised with the fake
+  modem (`client.py:743-752`; `PT test_client_basic.py:1108,1255`).
 - **RFR-trace:** `RFR-5` — row `get_device_info` (§3.1).
 - **Agent:** `tdd-rust-writer`.
 

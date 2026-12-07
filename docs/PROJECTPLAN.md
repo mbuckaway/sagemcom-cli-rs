@@ -95,7 +95,7 @@ task it gates, never resolved by guessing):
 
 - `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06).
 - `BLOCKING: PortMapping and SpeedTestResult have no oracle fixture or test — operator captures a read-only live reply, or the rows become semantic exclusions with that reason.` Gates the flip of `RFR-29`; RT41/RT48 proceed with synthesized fixtures marked `oracle: false`.
-- `BLOCKING: the WanStatus xpath set is not fully specified — validate the IP_DATA reply on the live box; unknown leaves stay optional.` Gates RT50's flip and RE11's WAN step evidence.
+- **Closed 2026-12-06 (RE4): the WanStatus xpath set** — the leaf set is `cli.py:892-916` and the committed live-readonly capture `wan_ip_data.json` carries every projected leaf; unknown leaves stay `None` (`PARITY.md:955`, §7.3). This no longer gates RT50's flip or RE11's WAN step evidence; the row stays `unverified` only because no typed oracle method exists.
 - `BLOCKING: byte float formatting is unproven — run the float corpus on captured fixtures; downgrade any failing surface to semantic with a recorded reason.` RT04 decides; gates every `byte` claim in RT65/RT78/RT88.
 - `BLOCKING: gui_xpaths.json provenance is unresolved — clear the licensing assessment or make paths a named exclusion.` RT05 decides; gates RT77's bundle step.
 - `BLOCKING: pyhumps acronym mapping is unverified — pin SNMP/CLID/gui_firmware_version/guiapi_version with a uv run before locking serde.` RT03 decides; gates RT39/RT40 field names.
@@ -291,7 +291,8 @@ parse synthesized fixtures (marked `oracle: false`); REST device/home/hosts pars
 reboot posts `/api/v1/device/reboot`. The speed-test action asserts `BlockTraffic` and no retry after
 send.
 **Exit:** every reboot test in `DESIGN.md` §15.4 is present and mocked; no test opens a live
-connection; the reboot rows are promotable except the operator transcript.
+connection; the reboot rows are not promotable until a committed `reboot_dry_run.json` fixture exists
+(RE14 capture list), and the live operator transcript remains outstanding.
 
 ### RE4.P2 — Logs and WAN status
 
@@ -300,8 +301,10 @@ connection; the reboot rows are promotable except the operator transcript.
 **Prove:** `get_logs` performs the `getVendorLogDownloadURI` action then a separate unauthenticated,
 non-retried GET, asserted with a fake modem; `get_wan_status` parses an `IP_DATA` reply into
 `WanStatus` and treats unknown leaves as absent.
-**Exit:** logs and WAN rows have in-gate tests; a synthesized WAN fixture exists and is labelled
-`oracle: false`; RT52's operator procedure is documented and the agent never runs it.
+**Exit:** logs and WAN rows have in-gate tests; the WAN fixture is the landed live-readonly capture
+`fixtures/python-sagemcom-api/wan_ip_data.json` (`kind: live-readonly`,
+`docs/captures/live-read-20261206T160458.txt:34`), not a synthesized `oracle: false` shape; RT52's
+operator procedure is documented and the agent never runs it.
 
 ### RE5.P1 — Action primitive
 
@@ -944,7 +947,9 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 - **RT42 [PORT]** `get_device_info` with per-leaf fallback. Read the aggregate `Device/DeviceInfo`;
   on unknown aggregate, fetch leaves individually; require `mac_address`; support the REST
   `/api/v1/device` branch. *Acceptance:* the fallback fixture parses; a missing MAC fails; the
-  aggregate fixture and the fallback produce equal models; REST is exercised with the fake modem
+  aggregate path leaves the nested `software_version` untouched while the fallback decamelizes the
+  top-level value, and the two tests assert different `software_version` values
+  (`client/tests.rs:1294,1377`); REST is exercised with the fake modem
   (`client.py:743-752`; `PT test_client_basic.py:1108,1255`). *RFR-5.* `tdd-rust-writer`.
 - **RT43 [PORT]** `get_hosts` and `get_port_mappings`. Parse `Device/Hosts/Hosts` including
   `capability-flags.interface`, apply active-only filtering, and parse `Device/NAT/PortMappings`.

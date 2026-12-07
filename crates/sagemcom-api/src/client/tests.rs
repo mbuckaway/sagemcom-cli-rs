@@ -5158,13 +5158,13 @@ async fn api_wan_status_fixture() {
 
 #[tokio::test]
 async fn api_wan_status_unknown_leaf_is_none() {
-    // Arrange — the minimum reply: only `Status`. Every optional leaf stays
-    // absent, the arrays are empty, and `stats` defaults with no invented
-    // values (`DESIGN.md` §5.2).
+    // Arrange — the minimum reply: only `Status` plus an unmapped
+    // `UnknownLeaf`. Every optional leaf stays absent, the arrays are empty,
+    // and `stats` defaults with no invented values (`DESIGN.md` §5.2).
     let transport = RecordingTransport::new(vec![ok_response(reply(
         "XMO_REQUEST_NO_ERR",
         vec![no_err_action(
-            json!({"value": {"Interface": {"Status": "UP"}}}),
+            json!({"value": {"Interface": {"Status": "UP", "UnknownLeaf": 1}}}),
         )],
     ))]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
@@ -5172,7 +5172,8 @@ async fn api_wan_status_unknown_leaf_is_none() {
     // Act
     let result = client.get_wan_status().await;
 
-    // Assert
+    // Assert — the projection ignores `UnknownLeaf`: the model still parses
+    // and every known field is unaffected.
     let wan = result.expect("the minimal reply parses");
     assert_eq!(wan.status, "UP");
     assert_eq!(wan.ifname, None);
@@ -5186,6 +5187,11 @@ async fn api_wan_status_unknown_leaf_is_none() {
     assert_eq!(wan.stats.errors_received, None);
     assert_eq!(wan.stats.discard_packets_sent, None);
     assert_eq!(wan.stats.discard_packets_received, None);
+    // `WanStatus` has no field for `UnknownLeaf`, so it never reaches the
+    // projected output; the known leaves above stay exactly as supplied.
+    let projected = serde_json::to_value(&wan).expect("the projection serializes");
+    assert!(projected.get("UnknownLeaf").is_none());
+    assert_eq!(projected.get("status").and_then(Value::as_str), Some("UP"));
 }
 
 #[tokio::test]

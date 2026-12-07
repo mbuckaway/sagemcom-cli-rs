@@ -8,11 +8,12 @@ test-quality (5). Read-only review; fixes applied afterwards in the same branch.
 
 | Phase | critical | high | medium | low |
 |---|---:|---:|---:|---:|
-| 1–2 standards / ownership / type safety | 0 | 0 | 2 | 1 |
+| 1–2 standards / ownership / type safety | 0 | 0 | 1 | 1 |
 | 3 error handling / security | 0 | 1 | 1 | 0 |
-| 4a performance | 0 | 0 | 0 | 2 |
+| 4a performance | 0 | 0 | 0 | 1 |
 | 4c simplification | 0 | 0 | 0 | 2 |
-| 5 test quality / coverage | 0 | 1 | 7 | 1 |
+| 5 test quality / coverage | 0 | 1 | 5 | 1 |
+| **Total** | **0** | **2** | **7** | **5** |
 
 ## Findings and resolution
 
@@ -25,7 +26,7 @@ test-quality (5). Read-only review; fixes applied afterwards in the same branch.
 | 5 | LOW | unnecessary-clone | `client.rs::get_logs` body conversion | **FIXED**: `String::from_utf8` reuses the buffer, lossy only on invalid UTF-8 |
 | 6 | LOW | needless data model | `tests/logs_second_get.rs::RequestHead` | **FIXED**: `parse_head` populates the recorded request directly |
 | 7 | LOW | speculative-generality | `models.rs::WanStatus` serde aliases | **FIXED**: unreachable aliases dropped; `rename` + `default` kept |
-| 8 | HIGH | vacuous assertion | `retry/tests.rs::retry_policy_matrix` | **OUT_OF_SCOPE**: pre-existing RE1 test, untouched by RE4 |
+| 8 | HIGH | vacuous assertion | `retry/tests.rs::retry_policy_matrix` | **Not reproducible**: `retry/tests.rs:58-84` asserts both attempt counts and delays for every policy/error pair; the finding does not stand |
 | 9 | MEDIUM | multi-act test | new reboot/speed/log tests | **FIXED**: split into one-Act tests; contract names retained and new names added |
 | 10 | MEDIUM | missing branch test | `client.rs::get_logs` non-trigger error | **FIXED**: `api_logs_non_trigger_error_propagates` |
 | 11 | MEDIUM | mock-internal-logic | hand-rolled `RecordingTransport` | **OUT_OF_SCOPE**: the repo-wide seam since RE0; changing it is a project decision, not RE4 |

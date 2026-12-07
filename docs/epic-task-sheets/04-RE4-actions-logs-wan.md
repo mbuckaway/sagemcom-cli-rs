@@ -132,16 +132,19 @@ agent-run test, no log-text byte parity (semantic by design).
 ### RT52 — Operator reboot-acceptance procedure [DOC]
 
 - **Build:** The pre/post script and checklist for the live reboot (uptime/`reboot_count`, WAN up,
-  internet probe, ~5-minute return window), marked operator-only; it refuses to run when `AGENT=1`,
-  when `CI=1`, or without an explicit `--i-am-the-operator` flag.
+  internet probe, ~5-minute return window), marked operator-only; it refuses the **live** path when
+  `AGENT=1`, when `CI=1`, or without an explicit `--i-am-the-operator` flag. `--help` and `--dry-run`
+  stay available under those guards because they send nothing (matching
+  `docs/runbooks/live-acceptance.md`).
 - **Dev-steps:**
   - Red: write the refusal tests (`--help`, `--dry-run`, `AGENT=1`, `CI=1`).
   - Green: implement the script with the guard and a send-nothing dry run.
   - Refactor: one guard function, called before any client is constructed.
-  - Validate: `--help`/`--dry-run` exit 0 and send nothing; the `AGENT=1`/`CI=1` refusals exit
-    non-zero.
-- **Acceptance:** `--help`/`--dry-run` exit 0 and send nothing; the `AGENT=1` and `CI=1` refusals
-  exit non-zero; the script is linked from `docs/runbooks/live-acceptance.md`, `PINS.md`
+  - Validate: `--help`/`--dry-run` exit 0 and send nothing; the `AGENT=1`/`CI=1` refusals of the
+    live path exit non-zero.
+- **Acceptance:** `--help`/`--dry-run` exit 0 and send nothing; `AGENT=1` and `CI=1` refuse only the
+  live path (they still allow `--help`/`--dry-run`, which send nothing) and that refusal exits
+  non-zero; the script is linked from `docs/runbooks/live-acceptance.md`, `PINS.md`
   (`### Operator-only`) and `PARITY.md` §5.5; no agent task invokes the live mode (`AGENTS.md`;
   ADR-009). The live execution is the operator's, per `runbooks/live-acceptance.md`.
 - **RFR-trace:** `RFR-7` — row `reboot` (§3.1).
@@ -284,7 +287,8 @@ remains the authority for the live sequence.
 
 - [x] Every reboot test in `DESIGN.md` §15.4 is present and mocked.
 - [x] No test opens a live connection to the modem.
-- [x] The reboot rows are promotable except the operator transcript.
+- [ ] The reboot rows are promotable except the operator transcript. **Not promotable until** a
+  committed `reboot_dry_run.json` fixture exists (RE14 capture list).
 
 `RE4.P2` Exit:
 
@@ -302,14 +306,13 @@ WanStatus unverified; the live reboot acceptance has not been executed and remai
 
 **Open questions**
 
-- `OPEN: WanStatus xpath set — the plan fixes the IP_DATA interface but not every leaf
-  (PROJECTPLAN §1.4, PARITY.md §7.3) — options: treat unknown leaves as absent (plan default), or
-  capture the live reply to extend the set — evidence: cli.py:880-917, DESIGN.md §5.2.` Fallback:
-  keep unknown leaves `None`; record the optional set; do not invent a default.
-- `OPEN: operator-script location — PROJECTPLAN §3 RE4 names no path; the runbook is
-  docs/runbooks/live-acceptance.md — options: scripts/operator/reboot-acceptance.sh, or a name under
-  scripts/capture/ — evidence: RT52 says "pre/post script", `PARITY.md` §5.4–§5.7 links the doc.` Fallback:
-  `scripts/operator/reboot-acceptance.sh`; record the choice in the PR.
+- `Closed — WanStatus xpath set — the plan fixes the IP_DATA interface but not every leaf
+  (PROJECTPLAN §1.4, PARITY.md §7.3) — evidence: cli.py:880-917, DESIGN.md §5.2.` Decision: the set is
+  closed per `PARITY.md` §7.3 (`PARITY.md:955`); the committed live-readonly capture
+  `wan_ip_data.json` carries every projected leaf, and unknown leaves stay `None`.
+- `Closed — operator-script location — PROJECTPLAN §3 RE4 names no path; the runbook is
+  docs/runbooks/live-acceptance.md — evidence: RT52 says "pre/post script", `PARITY.md` §5.4–§5.7
+  links the doc.` Decision: `scripts/operator/reboot-acceptance.sh`.
 
 **Risks**
 
