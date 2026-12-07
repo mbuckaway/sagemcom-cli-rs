@@ -1401,6 +1401,213 @@ async fn device_info_rest_missing_mac_is_allowed() {
 }
 
 #[tokio::test]
+async fn hosts_fixture() {
+    // Arrange — the committed `getValue Device/Hosts/Hosts` reply. The oracle
+    // asks for the interface capability flag and walks the returned list with
+    // the pinned decamelizer (`client.py:820`).
+    let transport = RecordingTransport::new(vec![ok_response(fixture("hosts.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert — the first host's walked fields.
+    let devices = result.expect("the hosts fixture parses");
+    assert_eq!(devices.len(), 2);
+    let first = devices.first().expect("the first host");
+    assert_eq!(first.uid, Some(1));
+    assert_eq!(first.alias.as_deref(), Some("cpe-1"));
+    assert_eq!(first.phys_address.as_deref(), Some("11:22:33:AA:BB:CC"));
+    assert_eq!(first.active, Some(false));
+    assert_eq!(first.interface_type.as_deref(), Some("Ethernet"));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let action = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .and_then(|actions| actions.first())
+        .expect("one action");
+    assert_eq!(
+        action.get("xpath").and_then(Value::as_str),
+        Some("Device/Hosts/Hosts")
+    );
+    assert_eq!(
+        action.get("options"),
+        Some(&json!({"capability-flags": {"interface": true}}))
+    );
+}
+
+#[tokio::test]
+async fn hosts_active_filter() {
+    // Arrange — both committed hosts carry `"Active": false` (the second host
+    // at `hosts.json` is inactive too), so the active-only filter drops every
+    // row (`client.py:821-823`).
+    let transport = RecordingTransport::new(vec![ok_response(fixture("hosts.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_hosts(true).await;
+
+    // Assert
+    let devices = result.expect("the filtered read succeeds");
+    assert!(
+        devices.is_empty(),
+        "both fixture hosts are inactive, so none survives the filter"
+    );
+}
+
+#[tokio::test]
+async fn port_mappings_synthetic() {
+    // Arrange — the synthesized fixture is the walked
+    // `Device/NAT/PortMappings` value (`models.py:132-167`). The oracle has no
+    // capture, so the fixture is labelled `oracle: false`.
+    let mappings: Value =
+        serde_json::from_slice(&fixture("port_mappings_synthetic.json")).expect("fixture is JSON");
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({"value": mappings}))],
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_port_mappings().await;
+
+    // Assert
+    let port_mappings = result.expect("the synthesized fixture parses");
+    assert_eq!(port_mappings.len(), 2);
+    let first = port_mappings.first().expect("the first mapping");
+    assert_eq!(first.uid, 1);
+    assert!(first.enable);
+    assert_eq!(first.external_port, Some(8080));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        request_body(requests.first().expect("one request"))
+            .pointer("/actions/0/xpath")
+            .and_then(Value::as_str),
+        Some("Device/NAT/PortMappings")
+    );
+}
+
+#[tokio::test]
+async fn port_mapping_missing_uid_fails() {
+    // Arrange — `uid` is required on the model, so a mapping without it is a
+    // protocol error (`models.py:132-167`).
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({"value": [
+            {"enable": true, "external_port": 8080}
+        ]}))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_port_mappings().await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn rest_port_mappings_not_supported() {
+    // Arrange — the oracle's `__ensure_legacy_api` rejects this read in REST
+    // mode (`client.py:587-592`).
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_port_mappings().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::NotSupportedInRest(
+            "get_port_mappings is not available with REST API mode".to_owned()
+        ))
+    );
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn rest_hosts_not_supported_in_rt43() {
+    // Arrange — RT44 replaces this REST branch with the `/api/v1/home` then
+    // `/api/v1/hosts` parsers (`client.py:805-819`). Until then REST hosts are
+    // explicitly unsupported rather than silently empty.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn hosts_relogin_retries_once() {
+    // Arrange — the first hosts read reports an invalid session. The oracle
+    // decorates `get_hosts` with the one-re-login auth layer
+    // (`client.py:809-813`), so the read logs in once and retries.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("hosts.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321, 987_654]),
+    );
+
+    // Act
+    let result = client.get_hosts(false).await;
+
+    // Assert — the login sits between the two reads, and the retried read
+    // carries the fresh session id.
+    let devices = result.expect("the retried read succeeds");
+    assert_eq!(devices.len(), 2);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let methods = requests
+        .iter()
+        .map(|request| {
+            request_body(request)
+                .pointer("/actions/0/method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        vec![
+            Some("getValue".to_owned()),
+            Some("logIn".to_owned()),
+            Some("getValue".to_owned()),
+        ]
+    );
+    assert_eq!(
+        request_body(requests.get(2).expect("the retried read"))
+            .get("session-id")
+            .and_then(Value::as_i64),
+        Some(12_345)
+    );
+}
+
+#[tokio::test]
 async fn api_logout_legacy() {
     // Arrange
     let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
 use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
-use crate::models::{self, DeviceInfo};
+use crate::models::{self, Device, DeviceInfo, PortMapping};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
 use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
@@ -695,6 +695,101 @@ impl<T: Transport> Client<T> {
             .map_err(|error| ApiError::Protocol(error.to_string()))
     }
 
+    /// Retrieve the hosts connected to the router (`client.py:805-834`).
+    ///
+    /// The REST mode is not wired yet: RT44 replaces this branch with the
+    /// `/api/v1/home` then `/api/v1/hosts` parsers (`client.py:807-825`). Until
+    /// then a REST client reports [`ApiError::NotSupportedInRest`] rather than
+    /// a silent empty list.
+    ///
+    /// The legacy mode reads `Device/Hosts/Hosts` with the interface
+    /// capability flag and deserializes the walked list into [`Device`]. The
+    /// `only_active` flag keeps the rows whose `active` field is exactly
+    /// `true` (`client.py:830-832`).
+    ///
+    /// The oracle decorates this read with the one-re-login auth layer
+    /// (`client.py:794-804`): a re-login trigger logs in once and retries the
+    /// read once.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. Return
+    /// [`ApiError::Protocol`] when the reply value is not a list of hosts.
+    /// Return [`ApiError`] for any request, HTTP status or re-login failure.
+    pub async fn get_hosts(&mut self, only_active: bool) -> Result<Vec<Device>, ApiError> {
+        match self.read_hosts(only_active).await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.read_hosts(only_active).await
+            }
+            result => result,
+        }
+    }
+
+    /// Perform one hosts read without the auth re-login layer.
+    async fn read_hosts(&mut self, only_active: bool) -> Result<Vec<Device>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_hosts is not available with REST API mode".to_owned(),
+            ));
+        }
+        let xpaths = [("hosts".to_owned(), HOSTS_XPATH.to_owned())];
+        let options = serde_json::json!({"capability-flags": {"interface": true}});
+        let values = self
+            .get_values_by_xpaths(&xpaths, Some(options), false)
+            .await?;
+        let value = values
+            .into_iter()
+            .next()
+            .map_or(Value::Null, |(_, value)| value);
+        let devices: Vec<Device> =
+            serde_json::from_value(value).map_err(|error| ApiError::Protocol(error.to_string()))?;
+        if only_active {
+            return Ok(devices
+                .into_iter()
+                .filter(|device| device.active == Some(true))
+                .collect());
+        }
+        Ok(devices)
+    }
+
+    /// Retrieve the configured port mappings (`client.py:847-853`).
+    ///
+    /// This read is legacy-only: the oracle's `__ensure_legacy_api` rejects it
+    /// in REST mode (`client.py:587-592`). The walked value is a list of
+    /// mappings, deserialized into [`PortMapping`].
+    ///
+    /// The oracle decorates this read with the one-re-login auth layer
+    /// (`client.py:836-846`): a re-login trigger logs in once and retries the
+    /// read once.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. Return
+    /// [`ApiError::Protocol`] when the value is not a list of mappings with a
+    /// `uid` and an `enable` field. Return [`ApiError`] for any request, HTTP
+    /// status or re-login failure.
+    pub async fn get_port_mappings(&mut self) -> Result<Vec<PortMapping>, ApiError> {
+        match self.read_port_mappings().await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.read_port_mappings().await
+            }
+            result => result,
+        }
+    }
+
+    /// Perform one port-mapping read without the auth re-login layer.
+    async fn read_port_mappings(&mut self) -> Result<Vec<PortMapping>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_port_mappings is not available with REST API mode".to_owned(),
+            ));
+        }
+        let value = self.get_value_by_xpath(PORT_MAPPINGS_XPATH).await?;
+        serde_json::from_value(value).map_err(|error| ApiError::Protocol(error.to_string()))
+    }
+
     /// Advance the request counters and send one envelope.
     ///
     /// Return [`ApiError::NotSupportedInRest`] before building the envelope
@@ -973,6 +1068,12 @@ const REST_LOGOUT_PATH: &str = "/api/v1/logout";
 
 /// Set the REST device-info path (`client.py:746`).
 const REST_DEVICE_PATH: &str = "/api/v1/device";
+
+/// Set the legacy hosts xpath (`client.py:827`).
+const HOSTS_XPATH: &str = "Device/Hosts/Hosts";
+
+/// Set the legacy port-mappings xpath (`client.py:850`).
+const PORT_MAPPINGS_XPATH: &str = "Device/NAT/PortMappings";
 
 /// Set the legacy aggregate device-info xpath (`client.py:771`).
 const DEVICE_INFO_XPATH: &str = "Device/DeviceInfo";
