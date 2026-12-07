@@ -35,6 +35,7 @@ use super::{
     Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint,
     python_str,
 };
+use crate::DeviceInfo;
 use crate::auth::{
     EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
 };
@@ -1095,6 +1096,308 @@ async fn rest_mode_rejects_legacy_set() {
     assert!(matches!(multi, Err(ApiError::NotSupportedInRest(_))));
     assert!(matches!(single, Err(ApiError::NotSupportedInRest(_))));
     assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn device_info_aggregate_fixture() {
+    // Arrange — the committed aggregate `getValue Device/DeviceInfo` reply.
+    // The pinned walker renames the wire `DeviceInfo` object to `device_info`,
+    // so the model deserializes from that inner object.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("device_info.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert
+    let device = result.expect("the aggregate fixture parses");
+    assert_eq!(device.mac_address.as_deref(), Some("01:23:45:67:89:AB"));
+    assert_eq!(device.model_name, Some(json!("FAST3896_CUSTOM")));
+    assert_eq!(
+        device.software_version.as_deref(),
+        Some("FAST3896_CUSTOM_sw12.34.56.78i-9")
+    );
+    assert_eq!(device.manufacturer, Some(json!("Sagemcom")));
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn device_info_fallback_partial() {
+    // Arrange — the aggregate path reports an unknown path, so the read falls
+    // back to the six leaves. The second reply suppresses the missing
+    // `ModelNumber` action (the TalkTalk F5364 firmware) and leaves its value
+    // null (`client.py:773-786`).
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_unknown_path_error.json")),
+        ok_response(fixture("device_info_fallback_partial.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321]),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert — `model_name` mirrors `ModelNumber`, which this firmware lacks.
+    let device = result.expect("the fallback fixture parses");
+    assert_eq!(device.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(device.model_name, None);
+    assert_eq!(device.model_number, Some(json!("F5364")));
+    assert_eq!(device.product_class.as_deref(), Some("F5364"));
+    assert_eq!(device.serial_number.as_deref(), Some("SN123456789"));
+    assert_eq!(device.software_version.as_deref(), Some("1.2.3"));
+    assert_eq!(device.manufacturer, Some(json!("Sagemcom")));
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn device_info_fallback_missing_mac_fails() {
+    // Arrange — the aggregate path is unknown and the fallback reply carries a
+    // null MAC. The oracle's guard is fallback-only, so this must fail
+    // (`client.py:788-790`).
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_unknown_path_error.json")),
+        ok_response(reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![
+                no_err_action(json!({"value": null})),
+                no_err_action(json!({"value": "F5364"})),
+                no_err_action(json!({"value": "F5364"})),
+                no_err_action(json!({"value": "F5364"})),
+                no_err_action(json!({"value": "SN123456789"})),
+                no_err_action(json!({"value": "1.2.3"})),
+            ],
+        )),
+    ]);
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321]),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnknownPath(
+            "Device/DeviceInfo/MACAddress is not available".to_owned()
+        ))
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the aggregate and fallback replies are built and compared in one test"
+)]
+#[tokio::test]
+async fn device_info_aggregate_and_fallback_equal() {
+    // Arrange — both paths read the same values for the MAC, model, serial and
+    // software. The aggregate reply carries the walked `device_info` object;
+    // the fallback reply carries the six leave values.
+    let aggregate_reply = reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({
+            "value": {"DeviceInfo": {
+                "MACAddress": "01:23:45:67:89:AB",
+                "Manufacturer": "Sagemcom",
+                "ModelName": "FAST3896",
+                "ModelNumber": "FAST3896",
+                "ProductClass": "FAST3896",
+                "SerialNumber": "DM2229121000037",
+                "SoftwareVersion": "FAST3896_CUSTOM_sw12.34.56.78i-9",
+            }}
+        }))],
+    );
+    let fallback_reply = reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![
+            no_err_action(json!({"value": "01:23:45:67:89:AB"})),
+            no_err_action(json!({"value": "FAST3896"})),
+            no_err_action(json!({"value": "FAST3896"})),
+            no_err_action(json!({"value": "FAST3896"})),
+            no_err_action(json!({"value": "DM2229121000037"})),
+            no_err_action(json!({"value": "FAST3896_CUSTOM_sw12.34.56.78i-9"})),
+        ],
+    );
+    let aggregate_transport = RecordingTransport::new(vec![ok_response(aggregate_reply)]);
+    let fallback_transport = RecordingTransport::new(vec![
+        ok_response(fixture("xpath_unknown_path_error.json")),
+        ok_response(fallback_reply),
+    ]);
+    let mut aggregate_client = Client::new(
+        aggregate_transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+    let mut fallback_client = Client::new(
+        fallback_transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321]),
+    );
+
+    // Act
+    let aggregate = aggregate_client
+        .get_device_info()
+        .await
+        .expect("the aggregate read succeeds");
+    let fallback = fallback_client
+        .get_device_info()
+        .await
+        .expect("the fallback read succeeds");
+
+    // Assert
+    assert_eq!(aggregate, fallback);
+    assert_eq!(
+        aggregate,
+        DeviceInfo {
+            mac_address: Some("01:23:45:67:89:AB".to_owned()),
+            serial_number: Some("DM2229121000037".to_owned()),
+            manufacturer: Some(json!("Sagemcom")),
+            model_name: Some(json!("FAST3896")),
+            model_number: Some(json!("FAST3896")),
+            software_version: Some("FAST3896_CUSTOM_sw12.34.56.78i-9".to_owned()),
+            product_class: Some("FAST3896".to_owned()),
+            ..DeviceInfo::default()
+        }
+    );
+}
+
+#[tokio::test]
+async fn device_info_relogin_retries_once() {
+    // Arrange — the aggregate read reports an invalid session. The oracle
+    // decorates `get_device_info` with the same one-re-login auth layer as the
+    // reads (`client.py:732-742`), so the read logs in once and retries.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("device_info.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321, 987_654]),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert — the login sits between the two reads, and the retried read
+    // carries the fresh session id.
+    let device = result.expect("the retried read succeeds");
+    assert_eq!(device.mac_address.as_deref(), Some("01:23:45:67:89:AB"));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let methods = requests
+        .iter()
+        .map(|request| {
+            request_body(request)
+                .pointer("/actions/0/method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        vec![
+            Some("getValue".to_owned()),
+            Some("logIn".to_owned()),
+            Some("getValue".to_owned()),
+        ]
+    );
+    assert_eq!(
+        request_body(requests.get(2).expect("the retried read"))
+            .get("session-id")
+            .and_then(Value::as_i64),
+        Some(12_345)
+    );
+}
+
+#[tokio::test]
+async fn device_info_rest_device_payload() {
+    // Arrange — a 200 JSON `/api/v1/device` reply. The payload fields map
+    // explicitly; the model name fills the name, number and product class
+    // (`client.py:745-768`).
+    let payload = json!([{
+        "device": {
+            "wan_mac_address": "AA:BB:CC:DD:EE:FF",
+            "serialnumber": "SN1",
+            "modelname": "X",
+            "hardware_version": "1",
+            "uptime": 10,
+            "firstusedate": "2024-01-01",
+            "numberofboots": 3,
+            "running": {"version": "2.0"},
+        }
+    }])
+    .to_string();
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("content-type", "application/json")],
+        payload.as_bytes(),
+    )]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert
+    let device = result.expect("the REST payload maps");
+    assert_eq!(device.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(device.serial_number.as_deref(), Some("SN1"));
+    assert_eq!(device.model_name, Some(json!("X")));
+    assert_eq!(device.model_number, Some(json!("X")));
+    assert_eq!(device.product_class.as_deref(), Some("X"));
+    assert_eq!(device.software_version.as_deref(), Some("2.0"));
+    assert_eq!(device.hardware_version.as_deref(), Some("1"));
+    assert_eq!(device.manufacturer, Some(json!("Sagemcom")));
+    assert_eq!(device.up_time, Some(10));
+    assert_eq!(device.first_use_date.as_deref(), Some("2024-01-01"));
+    assert_eq!(device.reboot_count, Some(3));
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn device_info_rest_missing_mac_is_allowed() {
+    // Arrange — the REST branch does not enforce the MAC, unlike the legacy
+    // fallback (`client.py:745-768`).
+    let payload = json!([{
+        "device": {
+            "serialnumber": "SN1",
+            "modelname": "X",
+            "running": {"version": "2.0"},
+        }
+    }])
+    .to_string();
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("content-type", "application/json")],
+        payload.as_bytes(),
+    )]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert
+    let device = result.expect("a missing WAN MAC is allowed over REST");
+    assert_eq!(device.mac_address, None);
+    assert_eq!(device.serial_number.as_deref(), Some("SN1"));
 }
 
 #[tokio::test]

@@ -4,12 +4,12 @@
 
 use std::fmt;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
 use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
-use crate::models;
+use crate::models::{self, DeviceInfo};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
 use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
@@ -590,6 +590,111 @@ impl<T: Transport> Client<T> {
         self.set_values_by_xpaths(&xpaths, None).await
     }
 
+    /// Retrieve the router's device information (`client.py:743-792`).
+    ///
+    /// The REST mode reads `/api/v1/device` and maps the first entry's
+    /// `device` object explicitly. The legacy mode reads the aggregate
+    /// `Device/DeviceInfo`; a firmware without that aggregate falls back to
+    /// the six leaves in one request, suppressing unknown paths. The MAC is
+    /// required only on the fallback path: the model keeps it optional, and
+    /// the REST branch accepts its absence.
+    ///
+    /// The oracle decorates this read with the one-re-login auth layer
+    /// (`client.py:732-742`): a re-login trigger logs in once and retries the
+    /// read once.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::Unknown`] for a REST reply that is not the expected
+    /// JSON shape. Return [`ApiError::UnknownPath`] when the fallback read has
+    /// no MAC address. Return [`ApiError::Protocol`] for a legacy reply whose
+    /// `device_info` is missing or does not deserialize. Return [`ApiError`]
+    /// for any request, HTTP status or re-login failure.
+    pub async fn get_device_info(&mut self) -> Result<DeviceInfo, ApiError> {
+        match self.read_device_info().await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.read_device_info().await
+            }
+            result => result,
+        }
+    }
+
+    /// Perform one device-info read without the auth re-login layer.
+    async fn read_device_info(&mut self) -> Result<DeviceInfo, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return self.rest_device_info().await;
+        }
+        match self.get_value_by_xpath(DEVICE_INFO_XPATH).await {
+            Ok(value) => device_info_from_aggregate(value),
+            Err(ApiError::UnknownPath(_)) => self.device_info_fallback().await,
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read `/api/v1/device` and map its `device` object (`client.py:745-768`).
+    async fn rest_device_info(&mut self) -> Result<DeviceInfo, ApiError> {
+        let body = self
+            .rest_request(reqwest::Method::GET, REST_DEVICE_PATH, Vec::new())
+            .await?;
+        let RestBody::Json(data) = body else {
+            return Err(ApiError::Unknown(INVALID_DEVICE_RESPONSE.to_owned()));
+        };
+        let Some(device) = data.pointer("/0/device").filter(|value| value.is_object()) else {
+            return Err(ApiError::Unknown(INVALID_DEVICE_RESPONSE.to_owned()));
+        };
+        let text = |key: &str| device.get(key).and_then(Value::as_str).map(str::to_owned);
+        let model = device
+            .get("modelname")
+            .filter(|value| !value.is_null())
+            .cloned();
+        Ok(DeviceInfo {
+            mac_address: text("wan_mac_address"),
+            serial_number: text("serialnumber"),
+            model_name: model.clone(),
+            model_number: model,
+            product_class: text("modelname"),
+            software_version: device
+                .pointer("/running/version")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            hardware_version: text("hardware_version"),
+            manufacturer: Some(Value::String(DEVICE_INFO_MANUFACTURER.to_owned())),
+            up_time: device.get("uptime").and_then(Value::as_i64),
+            first_use_date: text("firstusedate"),
+            reboot_count: device.get("numberofboots").and_then(Value::as_i64),
+            ..DeviceInfo::default()
+        })
+    }
+
+    /// Read the six legacy leaves when the aggregate path is missing.
+    ///
+    /// The oracle checks the MAC only here (`client.py:788-790`), because the
+    /// gateway identity cannot be optional on a firmware that lacks the
+    /// aggregate object.
+    async fn device_info_fallback(&mut self) -> Result<DeviceInfo, ApiError> {
+        let xpaths = DEVICE_INFO_FALLBACK_PATHS
+            .iter()
+            .map(|(key, xpath)| ((*key).to_owned(), (*xpath).to_owned()))
+            .collect::<Vec<_>>();
+        let values = self.get_values_by_xpaths(&xpaths, None, true).await?;
+        let mut object = Map::with_capacity(values.len() + 1);
+        for (key, value) in values {
+            object.insert(key, value);
+        }
+        object.insert(
+            "manufacturer".to_owned(),
+            Value::String(DEVICE_INFO_MANUFACTURER.to_owned()),
+        );
+        if object.get("mac_address").is_none_or(Value::is_null) {
+            return Err(ApiError::UnknownPath(format!(
+                "{DEVICE_INFO_MAC_XPATH} is not available"
+            )));
+        }
+        serde_json::from_value(Value::Object(object))
+            .map_err(|error| ApiError::Protocol(error.to_string()))
+    }
+
     /// Advance the request counters and send one envelope.
     ///
     /// Return [`ApiError::NotSupportedInRest`] before building the envelope
@@ -753,6 +858,23 @@ fn action_value(reply: &Value, index: usize) -> Result<Value, ApiError> {
         .ok_or_else(|| ApiError::Protocol("reply has no parameters.value".to_owned()))
 }
 
+/// Deserialize the aggregate `device_info` object (`client.py:770-772`).
+///
+/// The walker has already renamed the wire `DeviceInfo` key to `device_info`;
+/// the inner object is the model's input. A reply without that key, or one
+/// that does not deserialize, is a protocol error.
+fn device_info_from_aggregate(value: Value) -> Result<DeviceInfo, ApiError> {
+    let Value::Object(mut object) = value else {
+        return Err(ApiError::Protocol(
+            "Device/DeviceInfo reply is not an object".to_owned(),
+        ));
+    };
+    let device_info = object
+        .remove("device_info")
+        .ok_or_else(|| ApiError::Protocol("reply has no device_info".to_owned()))?;
+    serde_json::from_value(device_info).map_err(|error| ApiError::Protocol(error.to_string()))
+}
+
 /// Decode one REST 200 reply (`client.py:384-391`).
 ///
 /// The oracle calls `response.json()`, which raises `ContentTypeError` when
@@ -848,6 +970,34 @@ const REST_LOGIN_PATH: &str = "/api/v1/login";
 
 /// Set the REST logout path (`client.py:578`).
 const REST_LOGOUT_PATH: &str = "/api/v1/logout";
+
+/// Set the REST device-info path (`client.py:746`).
+const REST_DEVICE_PATH: &str = "/api/v1/device";
+
+/// Set the legacy aggregate device-info xpath (`client.py:771`).
+const DEVICE_INFO_XPATH: &str = "Device/DeviceInfo";
+
+/// Set the legacy MAC leaf xpath (`client.py:776`).
+const DEVICE_INFO_MAC_XPATH: &str = "Device/DeviceInfo/MACAddress";
+
+/// Set the manufacturer the oracle hard-codes (`client.py:764,786`).
+const DEVICE_INFO_MANUFACTURER: &str = "Sagemcom";
+
+/// Set the REST reply shape error (`client.py:748,752`).
+const INVALID_DEVICE_RESPONSE: &str = "Invalid response from /api/v1/device";
+
+/// Set the ordered fallback leaves with their model keys (`client.py:774-782`).
+///
+/// `ModelNumber` fills `model_name`, and `ProductClass` fills both
+/// `model_number` and `product_class`, exactly like the oracle's dict.
+const DEVICE_INFO_FALLBACK_PATHS: [(&str, &str); 6] = [
+    ("mac_address", "Device/DeviceInfo/MACAddress"),
+    ("model_name", "Device/DeviceInfo/ModelNumber"),
+    ("model_number", "Device/DeviceInfo/ProductClass"),
+    ("product_class", "Device/DeviceInfo/ProductClass"),
+    ("serial_number", "Device/DeviceInfo/SerialNumber"),
+    ("software_version", "Device/DeviceInfo/SoftwareVersion"),
+];
 
 /// Set the HTTP content-type header name.
 const CONTENT_TYPE_HEADER: &str = "content-type";
