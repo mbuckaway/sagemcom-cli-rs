@@ -532,6 +532,29 @@ fn action_order_is_wire_order() -> Result<(), serde_json::Error> {
 }
 
 #[test]
+fn reordered_action_object_fails_the_golden() -> Result<(), serde_json::Error> {
+    // Arrange — the builder writes `method` before `xpath`, so its golden fixes
+    // that byte order (`saltrouter_cli/client.py:88-96,201-203`).
+    let action = Action::get_value("Device/X");
+    let golden = serde_json::to_string(&action)?;
+    let mut reordered = serde_json::Map::new();
+    reordered.insert("xpath".to_owned(), json!("Device/X"));
+    reordered.insert("method".to_owned(), json!("getValue"));
+
+    // Act
+    let reordered_json = serde_json::to_string(&reordered)?;
+    let golden_value: Value = serde_json::from_str(&golden)?;
+
+    // Assert — the two strings differ, because the key order differs, while the
+    // parsed values compare equal, because `Value` equality ignores object
+    // order. A golden that compared `Value` values would miss the reorder, so
+    // every builder golden asserts the serialized string.
+    assert_ne!(reordered_json, golden);
+    assert_eq!(golden_value, Value::Object(reordered));
+    Ok(())
+}
+
+#[test]
 fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
     // Arrange — every builder, with each optional field present and absent.
     let actions = vec![

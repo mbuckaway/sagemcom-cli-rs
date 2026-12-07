@@ -5788,3 +5788,140 @@ async fn get_many_empty_sends_nothing() {
     assert_eq!(result, Ok(Vec::new()));
     assert_eq!(recorder.requests().len(), 0);
 }
+
+/// Hold the raw-action contract suite (`PARITY.md` §4.5).
+///
+/// The suite pins four §4.5 rows on one recorded batch:
+///
+/// - `action` and `rpc`: the builder wire shapes.
+/// - `request(actions)`: the positional outcome mapping.
+/// - `getValue`: the multi-node unwrap and the capability passthrough.
+/// - `_parse_action`: the callback-error precedence.
+///
+/// The per-row tests stay in their modules, so this suite adds no copy.
+mod contract {
+    use super::*;
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the composed suite asserts three outcome positions and three wire actions in one recorded batch"
+    )]
+    #[tokio::test]
+    async fn raw_action_contract_suite() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Arrange — one request-action reply with one action object per sent
+        // action: a two-node read with a capability, an arbitrary RPC and a
+        // failed write whose callback repeats the action error.
+        let batch_reply = json!({
+            "reply": {
+                "error": {"description": "XMO_REQUEST_ACTION_ERR"},
+                "actions": [
+                    {
+                        "error": {"description": "XMO_NO_ERR"},
+                        "callbacks": [
+                            {
+                                "parameters": {
+                                    "value": {"A": 1},
+                                    "capability": {"name": true},
+                                },
+                            },
+                            {"parameters": {"value": {"B": 2}}},
+                        ],
+                    },
+                    {
+                        "error": {"description": "XMO_NO_ERR"},
+                        "callbacks": [{"parameters": {"accepted": true}}],
+                    },
+                    {
+                        "error": {
+                            "code": 16_777_242_i64,
+                            "description": "XMO_INVALID_PATH_ERR",
+                        },
+                        "callbacks": [{
+                            "result": {
+                                "code": 16_777_242_i64,
+                                "description": "XMO_INVALID_PATH_ERR",
+                            },
+                        }],
+                    },
+                ],
+            }
+        })
+        .to_string()
+        .into_bytes();
+        let transport = RecordingTransport::new(vec![ok_response(batch_reply)]);
+        let recorder = transport.recorder();
+        let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+        // Skip the auto-login, so the batch is the only request.
+        client.session.store_login(12_345, SERVER_NONCE);
+
+        // Act
+        let outcomes = client
+            .execute_actions(vec![
+                Action::get_value("Device/Info/Name"),
+                Action::rpc(
+                    Some("Device".to_owned()),
+                    "customMethod",
+                    Some(json!({"source": "GUI"})),
+                ),
+                Action::set_value("Device/Info/Name", json!(5)),
+            ])
+            .await?;
+
+        // Assert — one positional outcome per sent action.
+        assert_eq!(outcomes.len(), 3);
+        let read = outcomes.first().ok_or("position 0")?;
+        let rpc = outcomes.get(1).ok_or("position 1")?;
+        let write = outcomes.get(2).ok_or("position 2")?;
+        assert_eq!((read.ok, rpc.ok, write.ok), (true, true, false));
+
+        // Assert — the read unwraps both nodes to a list and keeps the first
+        // callback capability (`saltrouter_cli/client.py:291-296`).
+        assert_eq!(read.value, Some(json!([1, 2])));
+        assert_eq!(read.capability, Some(json!({"name": true})));
+
+        // Assert — the RPC exposes its first callback parameters.
+        assert_eq!(rpc.parameters, Some(json!({"accepted": true})));
+
+        // Assert — the failed write keeps the callback error description
+        // (`saltrouter_cli/client.py:274-287`).
+        assert_eq!(
+            write
+                .error
+                .as_ref()
+                .and_then(|error| error.description.as_deref()),
+            Some("XMO_INVALID_PATH_ERR")
+        );
+
+        // Assert — one request, whose wire actions are exactly the three
+        // builders in input order, with ids assigned at send and the caller's
+        // RPC parameters unchanged (`saltrouter_cli/client.py:88-96,203`).
+        let requests = sent_requests(&recorder);
+        assert_eq!(requests.len(), 1);
+        let body = request_body(requests.first().ok_or("the batch request")?);
+        let actions = body
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or("the request carries actions")?;
+        let methods = actions
+            .iter()
+            .map(|action| action.get("method").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        let ids = actions
+            .iter()
+            .map(|action| action.get("id").and_then(Value::as_u64))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            [Some("getValue"), Some("customMethod"), Some("setValue")]
+        );
+        assert_eq!(ids, [Some(0), Some(1), Some(2)]);
+        assert_eq!(
+            actions
+                .get(1)
+                .and_then(|action| action.get("parameters"))
+                .cloned(),
+            Some(json!({"source": "GUI"}))
+        );
+        Ok(())
+    }
+}
