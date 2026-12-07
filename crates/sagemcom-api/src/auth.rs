@@ -83,10 +83,11 @@ pub(crate) fn digest_md5_nonce(user: &str, password: &str, cnonce: u64) -> Strin
 /// Return the `NONE` value, which is the composed input unchanged.
 ///
 /// The oracle's passthrough performs no hash (`client.py:184-187`), so this
-/// helper exists to make the dispatch arm explicit and testable.
+/// helper exists to make the dispatch arm explicit and testable. It takes the
+/// composed string by value, because it is already an owned allocation.
 #[must_use]
-pub(crate) fn digest_none(value: &str) -> String {
-    value.to_owned()
+pub(crate) fn digest_none(value: String) -> String {
+    value
 }
 
 /// Return the auth key for one legacy encryption method.
@@ -95,7 +96,7 @@ pub(crate) fn digest_none(value: &str) -> String {
 /// existing digest helpers; `None` returns the fully composed string, which is
 /// what the oracle's passthrough produces (`client.py:184-187`).
 #[must_use]
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "the dispatch mirrors the oracle's argument tuple, which every \
               request needs at once"
@@ -122,7 +123,7 @@ pub fn auth_key(
             let credential = credential_sha512(user, server_nonce, &password_hash);
             auth_key_sha512(&credential, request_id, cnonce)
         }
-        EncryptionMethod::None => digest_none(&format!(
+        EncryptionMethod::None => digest_none(format!(
             "{user}:{server_nonce}:{password}:{request_id}:{cnonce}:JSON:{API_ENDPOINT}"
         )),
     }

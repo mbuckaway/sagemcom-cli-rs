@@ -21,6 +21,9 @@ pub struct Envelope {
 }
 
 /// Hold the legacy request body in wire order.
+///
+/// `Debug` prints the session id and the auth key as `"***"`, because both are
+/// session credentials.
 #[derive(Clone, PartialEq, Serialize)]
 pub struct EnvelopeBody {
     /// Set the request id.
@@ -44,7 +47,7 @@ impl std::fmt::Debug for EnvelopeBody {
         formatter
             .debug_struct("EnvelopeBody")
             .field("id", &self.id)
-            .field("session_id", &self.session_id)
+            .field("session_id", &"***")
             .field("priority", &self.priority)
             .field("actions", &self.actions)
             .field("cnonce", &self.cnonce)

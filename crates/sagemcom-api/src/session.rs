@@ -4,6 +4,15 @@
 
 use std::fmt;
 
+/// Cap one absorbed cookie name at 256 bytes.
+const MAX_COOKIE_NAME_LEN: usize = 256;
+
+/// Cap one absorbed cookie value at 4096 bytes.
+const MAX_COOKIE_VALUE_LEN: usize = 4096;
+
+/// Cap the cookie map at 32 entries.
+const MAX_COOKIES: usize = 32;
+
 /// Select the active API family.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApiMode {
@@ -57,11 +66,20 @@ impl CookieMap {
     ///
     /// Only the `name=value` pair before the first `;` is kept. An entry with
     /// no `=` or no name is skipped rather than stored (`client.py:100-127`).
+    /// A name longer than `MAX_COOKIE_NAME_LEN`, a value longer than
+    /// `MAX_COOKIE_VALUE_LEN` and any entry past `MAX_COOKIES` are skipped,
+    /// so a hostile reply cannot grow the map without bound.
     pub fn absorb(&mut self, set_cookie: &[&str]) {
         for entry in set_cookie {
+            if self.0.len() >= MAX_COOKIES {
+                break;
+            }
             let Some((name, value)) = parse_cookie(entry) else {
                 continue;
             };
+            if name.len() > MAX_COOKIE_NAME_LEN || value.len() > MAX_COOKIE_VALUE_LEN {
+                continue;
+            }
             self.insert(name, value);
         }
     }
@@ -111,7 +129,10 @@ fn parse_cookie(entry: &str) -> Option<(&str, &str)> {
     if name.is_empty() {
         return None;
     }
-    Some((name, value.split(';').next().unwrap_or_default().trim()))
+    Some((
+        name,
+        value.split_once(';').map_or(value, |(head, _)| head).trim(),
+    ))
 }
 
 /// Hold the session state shared by the legacy and REST paths.
@@ -197,7 +218,7 @@ impl Session {
     }
 
     /// Select the API family used by the next request.
-    pub fn set_mode(&mut self, mode: ApiMode) {
+    pub(crate) fn set_mode(&mut self, mode: ApiMode) {
         self.mode = mode;
     }
 

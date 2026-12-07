@@ -140,9 +140,9 @@ enum StatusMode {
 fn from_status(status: u16, body: &str, mode: StatusMode) -> ApiError {
     match (mode, status) {
         (StatusMode::Rest, 401 | 403) => ApiError::Unauthorized(body.to_owned()),
-        (_, 400) => ApiError::BadRequest(body.to_owned()),
-        (_, 404) => ApiError::UnsupportedHost(body.to_owned()),
-        _ => ApiError::Unknown(body.to_owned()),
+        (StatusMode::Legacy | StatusMode::Rest, 400) => ApiError::BadRequest(body.to_owned()),
+        (StatusMode::Legacy | StatusMode::Rest, 404) => ApiError::UnsupportedHost(body.to_owned()),
+        (StatusMode::Legacy | StatusMode::Rest, _) => ApiError::Unknown(body.to_owned()),
     }
 }
 

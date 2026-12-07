@@ -49,7 +49,7 @@ impl fmt::Debug for HttpRequest {
             .headers
             .iter()
             .map(|(name, _)| {
-                if name.eq_ignore_ascii_case("cookie") {
+                if name.eq_ignore_ascii_case(COOKIE_HEADER) {
                     format!("{name}: ***")
                 } else {
                     name.clone()
@@ -86,7 +86,7 @@ impl fmt::Debug for HttpResponse {
             .headers
             .iter()
             .map(|(name, _)| {
-                if name.eq_ignore_ascii_case("set-cookie") {
+                if name.eq_ignore_ascii_case(SET_COOKIE_HEADER) {
                     format!("{name}: ***")
                 } else {
                     name.clone()
@@ -374,6 +374,12 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Set the user agent from the oracle (`const.py:6`).
 const USER_AGENT: &str = "Python_Sagemcom";
+
+/// Set the cookie request header name.
+pub(crate) const COOKIE_HEADER: &str = "cookie";
+
+/// Set the `Set-Cookie` response header name.
+pub(crate) const SET_COOKIE_HEADER: &str = "set-cookie";
 
 /// Set the form content type.
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";

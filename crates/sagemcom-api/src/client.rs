@@ -11,7 +11,7 @@ use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
-use crate::transport::{HttpRequest, Transport};
+use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -117,8 +117,8 @@ impl<T: Transport> Client<T> {
         let authentication_method = config.authentication_method;
         let mut session = Session::default();
         let mode = match config.api_mode {
-            ApiMode::Auto => ApiMode::Legacy,
-            mode => mode,
+            ApiMode::Auto | ApiMode::Legacy => ApiMode::Legacy,
+            ApiMode::Rest => ApiMode::Rest,
         };
         session.set_mode(mode);
         Self {
@@ -267,7 +267,9 @@ impl<T: Transport> Client<T> {
         self.authentication_method = EncryptionMethod::None;
         // A REST-only firmware has logged in; a failed logout must not turn a
         // successful detection into an error.
-        let _ = self.logout().await;
+        if self.logout().await.is_err() {
+            // Best-effort logout: the detection result already stands.
+        }
         Ok(Some(EncryptionMethod::None))
     }
 
@@ -426,11 +428,20 @@ impl<T: Transport> Client<T> {
     }
 
     /// Advance the request counters and send one envelope.
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] before building the envelope
+    /// when REST is active, so an `AUTO` fallback during a re-login cannot send
+    /// a legacy read to a REST router.
     async fn send(
         &mut self,
         actions: Vec<WireAction>,
         options: SendOptions,
     ) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "legacy request is not available with REST API mode".to_owned(),
+            ));
+        }
         let envelope = self.begin_request(actions, options.priority);
         let request = HttpRequest {
             method: reqwest::Method::POST,
@@ -480,7 +491,7 @@ impl<T: Transport> Client<T> {
     ) -> Result<RestBody, ApiError> {
         let mut headers = Vec::new();
         if let Some(cookie) = self.session.cookies().header() {
-            headers.push(("cookie".to_owned(), cookie));
+            headers.push((COOKIE_HEADER.to_owned(), cookie));
         }
         let request = HttpRequest {
             method,
@@ -496,7 +507,7 @@ impl<T: Transport> Client<T> {
         let set_cookie = response
             .headers
             .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(SET_COOKIE_HEADER))
             .map(|(_, value)| value.as_str())
             .collect::<Vec<_>>();
         if !set_cookie.is_empty() {
@@ -553,10 +564,10 @@ fn endpoint(host: &str) -> String {
 /// The oracle builds `f"{self.protocol}://{self.host}{endpoint}"`
 /// (`client.py:375`); a bare host uses the default scheme `http`.
 fn base_url(host: &str) -> String {
-    if host.starts_with("http://") || host.starts_with("https://") {
+    if host.starts_with(HTTP_SCHEME_PREFIX) || host.starts_with(HTTPS_SCHEME_PREFIX) {
         host.to_owned()
     } else {
-        format!("http://{host}")
+        format!("{DEFAULT_SCHEME}://{host}")
     }
 }
 
@@ -565,17 +576,49 @@ fn base_url(host: &str) -> String {
 /// Only a missing legacy endpoint, or an unknown/bad-request reply whose text
 /// carries a service-unavailable or HTML marker, triggers the fallback. An
 /// authentication failure, a lockout, a login timeout or an invalid session
-/// never does (`client.py:544-553`).
+/// never does (`client.py:544-553`). Every [`ApiError`] variant is matched
+/// explicitly, so a new variant forces a decision here.
 fn should_fallback_to_rest(error: &ApiError) -> bool {
     match error {
         ApiError::UnsupportedHost(_) => true,
-        ApiError::Unknown(text) | ApiError::BadRequest(text) => {
-            let content = text.to_lowercase();
-            content.contains("service unavailable") || content.contains("<html")
-        }
-        _ => false,
+        ApiError::Unknown(text) | ApiError::BadRequest(text) => has_rest_only_marker(text),
+        ApiError::Authentication(_)
+        | ApiError::AccessRestriction(_)
+        | ApiError::NonWritableParameter(_)
+        | ApiError::UnknownPath(_)
+        | ApiError::MaximumSessionCount
+        | ApiError::LoginRetry(_)
+        | ApiError::InvalidSession(_)
+        | ApiError::Unauthorized(_)
+        | ApiError::Connection(_)
+        | ApiError::Timeout
+        | ApiError::LoginTimeout
+        | ApiError::Tls(_)
+        | ApiError::Protocol(_)
+        | ApiError::NotSupportedInRest(_) => false,
     }
 }
+
+/// Return whether reply text names a REST-only firmware.
+fn has_rest_only_marker(text: &str) -> bool {
+    let content = text.to_lowercase();
+    content.contains(SERVICE_UNAVAILABLE_MARKER) || content.contains(HTML_MARKER)
+}
+
+/// Set the fallback marker of a service-unavailable reply.
+const SERVICE_UNAVAILABLE_MARKER: &str = "service unavailable";
+
+/// Set the fallback marker of an HTML error page.
+const HTML_MARKER: &str = "<html";
+
+/// Set the oracle default scheme for a bare host (`client.py:94,375`).
+const DEFAULT_SCHEME: &str = "http";
+
+/// Set the explicit plain-HTTP scheme prefix.
+const HTTP_SCHEME_PREFIX: &str = "http://";
+
+/// Set the explicit HTTPS scheme prefix.
+const HTTPS_SCHEME_PREFIX: &str = "https://";
 
 /// Set the REST login path (`client.py:409`).
 const REST_LOGIN_PATH: &str = "/api/v1/login";

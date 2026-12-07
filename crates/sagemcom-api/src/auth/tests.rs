@@ -272,7 +272,7 @@ fn test_digest_none_returns_input_unchanged() {
     let composed = "admin:1717171717:fixture-input:0:123456:JSON:/cgi/json-req";
 
     // Act
-    let actual = digest_none(composed);
+    let actual = digest_none(composed.to_owned());
 
     // Assert
     assert_eq!(actual, composed);
