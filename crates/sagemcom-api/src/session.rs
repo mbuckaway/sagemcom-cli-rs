@@ -31,7 +31,7 @@ pub enum ApiMode {
 /// A later insert of one name replaces its value. `Debug` prints the names
 /// only, because a cookie value is a session credential.
 #[derive(Clone, Default, Eq, PartialEq)]
-pub struct CookieMap(Vec<(String, String)>);
+pub(crate) struct CookieMap(Vec<(String, String)>);
 
 impl fmt::Debug for CookieMap {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,8 +44,9 @@ impl fmt::Debug for CookieMap {
 
 impl CookieMap {
     /// Return the value stored under `name`.
+    #[cfg(test)]
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
             .find(|(stored, _)| stored == name)
@@ -53,7 +54,7 @@ impl CookieMap {
     }
 
     /// Insert one cookie, replacing the value of an existing name.
-    pub fn insert(&mut self, name: &str, value: &str) {
+    pub(crate) fn insert(&mut self, name: &str, value: &str) {
         if let Some((_, stored)) = self.0.iter_mut().find(|(stored, _)| stored == name) {
             stored.clear();
             stored.push_str(value);
@@ -69,7 +70,7 @@ impl CookieMap {
     /// A name longer than `MAX_COOKIE_NAME_LEN`, a value longer than
     /// `MAX_COOKIE_VALUE_LEN` and any entry past `MAX_COOKIES` are skipped,
     /// so a hostile reply cannot grow the map without bound.
-    pub fn absorb(&mut self, set_cookie: &[&str]) {
+    pub(crate) fn absorb(&mut self, set_cookie: &[&str]) {
         for entry in set_cookie {
             if self.0.len() >= MAX_COOKIES {
                 break;
@@ -89,7 +90,7 @@ impl CookieMap {
     /// The pairs keep their insertion order: `"a=1; b=2"`. The result is
     /// `None` when the map is empty.
     #[must_use]
-    pub fn header(&self) -> Option<String> {
+    pub(crate) fn header(&self) -> Option<String> {
         if self.0.is_empty() {
             return None;
         }
@@ -103,19 +104,22 @@ impl CookieMap {
     }
 
     /// Return the number of stored cookies.
+    #[cfg(test)]
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
     /// Return whether no cookie is stored.
+    #[cfg(test)]
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// Return one iterator over the stored name/value pairs.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -138,10 +142,10 @@ fn parse_cookie(entry: &str) -> Option<(&str, &str)> {
 /// Hold the session state shared by the legacy and REST paths.
 ///
 /// Every field is private; the accessors and the transition methods keep the
-/// state machine in one place. `Debug` prints the id and nonce as `"***"`,
-/// because both are session credentials.
+/// state machine in one place. `Debug` prints the id and nonce as
+/// `<redacted>`, because both are session credentials.
 #[derive(Clone, Eq, PartialEq)]
-pub struct Session {
+pub(crate) struct Session {
     /// Set the session id; 0 before login and -1 after legacy logout.
     id: i32,
     /// Set the server nonce returned by `logIn`.
@@ -158,8 +162,8 @@ impl fmt::Debug for Session {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Session")
-            .field("id", &"***")
-            .field("nonce", &"***")
+            .field("id", &"<redacted>")
+            .field("nonce", &"<redacted>")
             .field("request_id", &self.request_id)
             .field("mode", &self.mode)
             .field("cookies", &self.cookies)
@@ -182,36 +186,37 @@ impl Default for Session {
 impl Session {
     /// Return the session id.
     #[must_use]
-    pub fn id(&self) -> i32 {
+    pub(crate) fn id(&self) -> i32 {
         self.id
     }
 
     /// Return the server nonce.
     #[must_use]
-    pub fn nonce(&self) -> &str {
+    pub(crate) fn nonce(&self) -> &str {
         &self.nonce
     }
 
     /// Return the request id of the last request.
+    #[cfg(test)]
     #[must_use]
-    pub fn request_id(&self) -> i64 {
+    pub(crate) fn request_id(&self) -> i64 {
         self.request_id
     }
 
     /// Return the active API family.
     #[must_use]
-    pub fn mode(&self) -> ApiMode {
+    pub(crate) fn mode(&self) -> ApiMode {
         self.mode
     }
 
     /// Return the stored REST cookies.
     #[must_use]
-    pub fn cookies(&self) -> &CookieMap {
+    pub(crate) fn cookies(&self) -> &CookieMap {
         &self.cookies
     }
 
     /// Store the session id and nonce from a successful `logIn` (`client.py:315-360`).
-    pub fn store_login(&mut self, id: i32, nonce: &str) {
+    pub(crate) fn store_login(&mut self, id: i32, nonce: &str) {
         self.id = id;
         self.nonce.clear();
         self.nonce.push_str(nonce);
@@ -223,7 +228,8 @@ impl Session {
     }
 
     /// Accept one REST cookie; a legacy session ignores it (`client.py:100-127`).
-    pub fn accept_cookie(&mut self, name: &str, value: &str) {
+    #[cfg(test)]
+    pub(crate) fn accept_cookie(&mut self, name: &str, value: &str) {
         if self.mode == ApiMode::Rest {
             self.cookies.insert(name, value);
         }
@@ -234,7 +240,7 @@ impl Session {
     /// The cookie policy matches the oracle's `unsafe` cookie jar: REST accepts
     /// a cookie set by an IP literal, legacy ignores the same header
     /// (`client.py:100-127`).
-    pub fn absorb_cookies(&mut self, set_cookie: &[&str]) {
+    pub(crate) fn absorb_cookies(&mut self, set_cookie: &[&str]) {
         if self.mode == ApiMode::Rest {
             self.cookies.absorb(set_cookie);
         }
@@ -246,7 +252,7 @@ impl Session {
     /// (`client.py:155-157,293`). The saltrouter compat mode wraps back to 1
     /// after the 32-bit maximum (`sr_client.py:191-194`).
     #[must_use]
-    pub fn next_request_id(&mut self, saltrouter: bool) -> i64 {
+    pub(crate) fn next_request_id(&mut self, saltrouter: bool) -> i64 {
         self.request_id = crate::auth::next_request_id(self.request_id, saltrouter);
         self.request_id
     }
@@ -255,7 +261,7 @@ impl Session {
     ///
     /// A logout also drops every stored REST cookie; an invalid session keeps
     /// them, because the caller re-logs in with the same jar.
-    pub fn reset_after_logout(&mut self) {
+    pub(crate) fn reset_after_logout(&mut self) {
         self.id = -1;
         self.nonce.clear();
         self.request_id = -1;
@@ -263,7 +269,7 @@ impl Session {
     }
 
     /// Clear the session after `XMO_INVALID_SESSION_ERR` (`client.py:279-283`).
-    pub fn reset_after_invalid_session(&mut self) {
+    pub(crate) fn reset_after_invalid_session(&mut self) {
         self.id = 0;
         self.nonce.clear();
         self.request_id = -1;
@@ -274,7 +280,7 @@ impl Session {
     /// A successful probe logs in only to learn which method the firmware
     /// accepts, so the probe's session id, server nonce and request counter are
     /// discarded before the caller issues its real login.
-    pub fn reset_after_login_probe(&mut self) {
+    pub(crate) fn reset_after_login_probe(&mut self) {
         self.id = 0;
         self.nonce.clear();
         self.request_id = -1;

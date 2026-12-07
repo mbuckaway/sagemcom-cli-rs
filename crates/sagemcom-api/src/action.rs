@@ -15,31 +15,31 @@ use crate::session::Session;
 
 /// Hold the legacy request envelope.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Envelope {
+pub(crate) struct Envelope {
     /// Set the request body.
-    pub request: EnvelopeBody,
+    pub(crate) request: EnvelopeBody,
 }
 
 /// Hold the legacy request body in wire order.
 ///
-/// `Debug` prints the session id and the auth key as `"***"`, because both are
-/// session credentials.
+/// `Debug` prints the session id and the auth key as `<redacted>`, because both
+/// are session credentials.
 #[derive(Clone, PartialEq, Serialize)]
-pub struct EnvelopeBody {
+pub(crate) struct EnvelopeBody {
     /// Set the request id.
-    pub id: i64,
+    pub(crate) id: i64,
     /// Set the session id; the wire key is `session-id`.
     #[serde(rename = "session-id")]
-    pub session_id: i32,
+    pub(crate) session_id: i32,
     /// Set the priority flag; `logIn` sends `true`.
-    pub priority: bool,
+    pub(crate) priority: bool,
     /// Set the ordered action list.
-    pub actions: Vec<WireAction>,
+    pub(crate) actions: Vec<WireAction>,
     /// Set the client nonce.
-    pub cnonce: u64,
+    pub(crate) cnonce: u64,
     /// Set the auth key; the wire key is `auth-key`.
     #[serde(rename = "auth-key")]
-    pub auth_key: String,
+    pub(crate) auth_key: String,
 }
 
 impl std::fmt::Debug for EnvelopeBody {
@@ -47,11 +47,11 @@ impl std::fmt::Debug for EnvelopeBody {
         formatter
             .debug_struct("EnvelopeBody")
             .field("id", &self.id)
-            .field("session_id", &"***")
+            .field("session_id", &"<redacted>")
             .field("priority", &self.priority)
             .field("actions", &self.actions)
             .field("cnonce", &self.cnonce)
-            .field("auth_key", &"***")
+            .field("auth_key", &"<redacted>")
             .finish()
     }
 }
@@ -66,7 +66,7 @@ impl EnvelopeBody {
         reason = "the six arguments are the exact oracle request-body fields"
     )]
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         id: i64,
         session_id: i32,
         priority: bool,
@@ -95,24 +95,24 @@ impl EnvelopeBody {
 
 /// Hold one legacy action in wire order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct WireAction {
+pub(crate) struct WireAction {
     /// Set the action id; [`EnvelopeBody::new`] rewrites it to the action index.
     ///
     /// A pre-send builder leaves the id `None`, so the serialized action omits
     /// the key. The legacy constructors keep `Some(0)` for the typed path.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<u64>,
+    pub(crate) id: Option<u64>,
     /// Set the action method, such as `logIn`.
-    pub method: String,
+    pub(crate) method: String,
     /// Set the percent-encoded xpath of a read.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub xpath: Option<String>,
+    pub(crate) xpath: Option<String>,
     /// Set the parameters of an action that takes them.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
+    pub(crate) parameters: Option<serde_json::Value>,
     /// Set the options of a read; an empty object is sent as `{}`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<serde_json::Value>,
+    pub(crate) options: Option<serde_json::Value>,
 }
 
 /// Report one action-level error with its optional wire fields.
@@ -212,9 +212,9 @@ impl Action {
     /// Build a `getValue` action without read options.
     ///
     /// The oracle sends the xpath verbatim and no `options` key
-    /// (`saltrouter_cli/client.py:100-101`). This differs from
-    /// [`WireAction::get_value`], which percent-encodes the xpath and always
-    /// sends `options: {}` for the typed legacy path.
+    /// (`saltrouter_cli/client.py:100-101`). This differs from the typed legacy
+    /// `get_value` builder, which percent-encodes the xpath and always sends
+    /// `options: {}` for the typed legacy path.
     #[must_use]
     pub fn get_value(xpath: &str) -> Self {
         Self::GetValue {
@@ -299,7 +299,7 @@ impl Action {
 
     /// Build a `logIn` action that matches the legacy login body.
     ///
-    /// The builder delegates to [`WireAction::log_in`], so the fixed
+    /// The builder delegates to the legacy `log_in` wire builder, so the fixed
     /// `session-options` body and the persistent boolean/string switch stay in
     /// one place (`saltrouter_cli/client.py:88-96,221-229`).
     #[must_use]
@@ -402,7 +402,7 @@ impl Envelope {
     /// # Errors
     ///
     /// Return [`serde_json::Error`] when the envelope cannot be serialized.
-    pub fn to_form(&self) -> Result<Vec<(String, String)>, serde_json::Error> {
+    pub(crate) fn to_form(&self) -> Result<Vec<(String, String)>, serde_json::Error> {
         let json = serde_json::to_string(self)?;
         Ok(vec![("req".to_owned(), json)])
     }
@@ -434,7 +434,7 @@ impl WireAction {
     /// The legacy API sends a JSON boolean and the saltrouter compat mode
     /// sends the string `"true"` (`client.py:331`; `sr_client.py:221`).
     #[must_use]
-    pub fn log_in(user: &str, saltrouter: bool) -> Self {
+    pub(crate) fn log_in(user: &str, saltrouter: bool) -> Self {
         let persistent = if saltrouter {
             serde_json::Value::String("true".to_owned())
         } else {
@@ -469,7 +469,7 @@ impl WireAction {
 
     /// Build the oracle `logOut` action (`client.py:580-582`).
     #[must_use]
-    pub fn log_out() -> Self {
+    pub(crate) fn log_out() -> Self {
         Self {
             id: Some(0),
             method: "logOut".to_owned(),
@@ -484,7 +484,7 @@ impl WireAction {
     /// The xpath carries no reserved byte, so it stays verbatim. The action
     /// sends no options.
     #[must_use]
-    pub fn reboot() -> Self {
+    pub(crate) fn reboot() -> Self {
         Self {
             id: Some(0),
             method: "reboot".to_owned(),
@@ -499,7 +499,7 @@ impl WireAction {
     /// `BlockTraffic` is a JSON boolean. The xpath carries no reserved byte, so
     /// it stays verbatim. The action sends no options.
     #[must_use]
-    pub fn speed_test_client(block_traffic: bool) -> Self {
+    pub(crate) fn speed_test_client(block_traffic: bool) -> Self {
         Self {
             id: Some(0),
             method: "speedTestClient".to_owned(),
@@ -515,7 +515,7 @@ impl WireAction {
     /// set `/`, so `[`, `@`, `=` and `'` are percent-encoded. The action sends
     /// no parameters and no options.
     #[must_use]
-    pub fn vendor_log_download_uri() -> Self {
+    pub(crate) fn vendor_log_download_uri() -> Self {
         Self {
             id: Some(0),
             method: "getVendorLogDownloadURI".to_owned(),
@@ -531,7 +531,7 @@ impl WireAction {
     /// The oracle sends `options if options else {}`, so an absent or falsy
     /// options value becomes an empty object.
     #[must_use]
-    pub fn get_value_with_options(xpath: &str, options: Option<&Value>) -> Self {
+    pub(crate) fn get_value_with_options(xpath: &str, options: Option<&Value>) -> Self {
         let options = match options {
             Some(value) if is_truthy(value) => value.clone(),
             _ => Value::Object(serde_json::Map::new()),
@@ -547,8 +547,9 @@ impl WireAction {
 
     /// Build the oracle `getValue` action without read options
     /// (`client.py:676-684`).
+    #[cfg(test)]
     #[must_use]
-    pub fn get_value(xpath: &str) -> Self {
+    pub(crate) fn get_value(xpath: &str) -> Self {
         Self::get_value_with_options(xpath, None)
     }
 
@@ -558,7 +559,11 @@ impl WireAction {
     /// The oracle sends `options if options else {}`, so an absent or falsy
     /// options value becomes an empty object.
     #[must_use]
-    pub fn set_value_with_options(xpath: &str, value: &str, options: Option<&Value>) -> Self {
+    pub(crate) fn set_value_with_options(
+        xpath: &str,
+        value: &str,
+        options: Option<&Value>,
+    ) -> Self {
         let options = match options {
             Some(raw) if is_truthy(raw) => raw.clone(),
             _ => Value::Object(serde_json::Map::new()),

@@ -227,8 +227,8 @@ fn test_envelope_debug_redacts_auth_key() {
     // Assert
     assert!(!rendered.contains(AUTH_KEY));
     assert!(!rendered.contains("session_id: 7"));
-    assert!(rendered.contains(r#"auth_key: "***""#));
-    assert!(rendered.contains(r#"session_id: "***""#));
+    assert!(rendered.contains(r#"auth_key: "<redacted>""#));
+    assert!(rendered.contains(r#"session_id: "<redacted>""#));
     assert!(rendered.contains("cnonce: 42"));
 }
 

@@ -430,7 +430,7 @@ impl<T: Transport> Client<T> {
     /// (`client.py:664-688`).
     ///
     /// Each `(key, xpath)` pair emits one `getValue` action in input order, and
-    /// [`EnvelopeBody::new`] numbers the actions by that position. The result
+    /// the request builder numbers the actions by that position. The result
     /// repeats the input order, so the caller can destructure without a map.
     /// An action without a callback (an unknown path suppressed by
     /// `ignore_unknown_paths`) reads as [`Value::Null`].
@@ -527,7 +527,7 @@ impl<T: Transport> Client<T> {
     /// Set several xpath values in one legacy request (`client.py:699-730`).
     ///
     /// Each `(xpath, value)` pair emits one `setValue` action in input order,
-    /// and [`EnvelopeBody::new`] numbers the actions by that position. The
+    /// and the request builder numbers the actions by that position. The
     /// value is coerced by `python_str`, and the decoded reply returns
     /// unchanged.
     ///

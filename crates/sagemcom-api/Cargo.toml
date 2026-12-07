@@ -6,9 +6,10 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+readme = "README.md"
 
 [lib]
-doctest = false
+doctest = true
 path = "src/lib.rs"
 
 [dependencies]

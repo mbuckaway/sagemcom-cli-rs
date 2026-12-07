@@ -196,7 +196,7 @@ fn from_status(status: u16, body: &str, mode: StatusMode) -> ApiError {
 /// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
 /// other than 400 and 404 to `UnknownException`.
 #[must_use]
-pub fn from_legacy_status(status: u16, body: &str) -> ApiError {
+pub(crate) fn from_legacy_status(status: u16, body: &str) -> ApiError {
     from_status(status, body, StatusMode::Legacy)
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn from_rest_status(status: u16, body: &str) -> ApiError {
 /// degrading to `Unknown`. The other three session descriptions stay `Unknown`
 /// and keep their description.
 #[must_use]
-pub fn from_error_description(description: &str) -> ApiError {
+pub(crate) fn from_error_description(description: &str) -> ApiError {
     match description {
         XMO_AUTHENTICATION_ERR => ApiError::Authentication(description.to_owned()),
         XMO_ACCESS_RESTRICTION_ERR => ApiError::AccessRestriction(description.to_owned()),
@@ -234,7 +234,7 @@ pub fn from_error_description(description: &str) -> ApiError {
 
 /// Map a transport failure to its typed variant.
 #[must_use]
-pub fn from_transport(error: &TransportError) -> ApiError {
+pub(crate) fn from_transport(error: &TransportError) -> ApiError {
     match error {
         TransportError::Connect(message) | TransportError::Io(message) => {
             ApiError::Connection(message.clone())
