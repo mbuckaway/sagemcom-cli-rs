@@ -12,7 +12,9 @@ the modem accepts a reboot and recovers.
 candidate.
 
 **Companions:** `docs/runbooks/release.md` (the release procedure), `docs/CI-AND-RELEASE.md` §8 (the
-gate this test arms), `docs/PARITY.md` §5.5 (the cutover row), `docs/PINS.md:42-47`, `AGENTS.md`.
+gate this test arms), `docs/PARITY.md` §5.5 (the cutover row),
+`scripts/operator/reboot-acceptance.sh` (the operator wrapper for §3–§6),
+`docs/PINS.md:42-47`, `AGENTS.md`.
 
 ---
 
@@ -78,6 +80,11 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://www.google.com/generate_204
 ```
 
 If the pre-flight fails, stop. You are not testing the reboot path; you are debugging the network.
+
+`scripts/operator/reboot-acceptance.sh --dry-run` prints the exact pre-state, reboot and post-state
+plan and invokes no client; `--help` prints its modes. Both exit 0 and are the only agent-safe modes.
+The live mode requires `--i-am-the-operator` and refuses `AGENT=1` or `CI=1`; it runs §3–§6 and
+never accepts or prints a password. The runbook remains the authority; the script implements it.
 
 ---
 

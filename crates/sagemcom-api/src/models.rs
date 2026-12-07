@@ -322,18 +322,109 @@ pub struct SpeedTestResult {
     pub download: f64,
 }
 
+/// Represent the status of the WAN `IP_DATA` interface (`cli.py:880-917`).
+///
+/// The leaf set is closed by the secondary oracle (`cli.py:892-916`) and the
+/// live `IP_DATA` capture (`docs/captures/live-read-20261206T160458.txt:34`).
+/// The wire names are the post-decamelize names, so `IfcName` becomes
+/// `ifc_name`, `LastChange` becomes `last_change`, and `IPv4Addresses` becomes
+/// `i_pv4_addresses`. Unknown leaves are dropped and every optional leaf stays
+/// `None` when absent; no default is invented (`DESIGN.md` §5.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WanStatus {
+    /// Set the interface status; required (`Status`).
+    pub status: String,
+    /// Set the logical interface name (`IfcName`).
+    #[serde(rename = "ifc_name")]
+    pub ifname: Option<String>,
+    /// Set the seconds since the last status change (`LastChange`).
+    #[serde(rename = "last_change")]
+    pub last_change_secs: Option<i64>,
+    /// Set the IPv4 addresses (`IPv4Addresses`).
+    #[serde(rename = "i_pv4_addresses", default)]
+    pub ipv4: Vec<WanIpv4Address>,
+    /// Set the IPv6 addresses (`IPv6Addresses`).
+    #[serde(rename = "i_pv6_addresses", default)]
+    pub ipv6: Vec<WanIpv6Address>,
+    /// Set the IPv6 prefixes (`IPv6Prefixes`).
+    #[serde(rename = "i_pv6_prefixes", default)]
+    pub ipv6_prefixes: Vec<WanIpv6Prefix>,
+    /// Set the traffic counters (`Stats`).
+    #[serde(default)]
+    pub stats: WanStats,
+}
+
+/// Represent one IPv4 address on the WAN interface (`cli.py:895-901`).
+///
+/// Every leaf is optional; an absent or unknown leaf stays `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WanIpv4Address {
+    /// Set the IP address (`IPAddress`).
+    pub ip_address: Option<String>,
+    /// Set the subnet mask (`SubnetMask`).
+    pub subnet_mask: Option<String>,
+    /// Set the gateway address (`IPGateway`).
+    pub ip_gateway: Option<String>,
+    /// Set the comma-separated DNS servers (`Dns`).
+    pub dns: Option<String>,
+    /// Set the addressing type (`AddressingType`).
+    pub addressing_type: Option<String>,
+    /// Set the address status (`Status`).
+    pub status: Option<String>,
+}
+
+/// Represent one IPv6 address on the WAN interface (`cli.py:902-906`).
+///
+/// Every leaf is optional; an absent or unknown leaf stays `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WanIpv6Address {
+    /// Set the IP address (`IPAddress`).
+    pub ip_address: Option<String>,
+    /// Set the address origin (`Origin`).
+    pub origin: Option<String>,
+    /// Set the address status (`IPAddressStatus`).
+    pub ip_address_status: Option<String>,
+}
+
+/// Represent one IPv6 prefix on the WAN interface (`cli.py:907-912`).
+///
+/// Every leaf is optional; an absent or unknown leaf stays `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WanIpv6Prefix {
+    /// Set the prefix (`Prefix`).
+    pub prefix: Option<String>,
+    /// Set the prefix origin (`Origin`).
+    pub origin: Option<String>,
+    /// Set the prefix status (`PrefixStatus`).
+    pub prefix_status: Option<String>,
+}
+
+/// Represent the six projected WAN traffic counters (`cli.py:913-916`).
+///
+/// The live capture mixes JSON strings and integers for the counters, so each
+/// value is kept as a [`Value`]. The other `Stats` keys are dropped, matching
+/// the oracle's six-key projection.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WanStats {
+    /// Set the sent bytes (`BytesSent`).
+    pub bytes_sent: Option<Value>,
+    /// Set the received bytes (`BytesReceived`).
+    pub bytes_received: Option<Value>,
+    /// Set the sent error count (`ErrorsSent`).
+    pub errors_sent: Option<Value>,
+    /// Set the received error count (`ErrorsReceived`).
+    pub errors_received: Option<Value>,
+    /// Set the sent discard count (`DiscardPacketsSent`).
+    pub discard_packets_sent: Option<Value>,
+    /// Set the received discard count (`DiscardPacketsReceived`).
+    pub discard_packets_received: Option<Value>,
+}
+
 /// Format a Unix epoch with an explicit offset as `%Y-%m-%d %H:%M:%S`.
 ///
 /// This replaces the oracle's `time.localtime` rendering (RD-3): the caller
 /// supplies the offset in seconds, so the result never depends on the host
 /// timezone. The civil-date conversion is Howard Hinnant's `civil_from_days`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the typed speed-test read and the daemon status surface call the formatter later"
-    )
-)]
 #[must_use]
 pub(crate) fn format_timestamp(epoch: i64, offset_secs: i64) -> String {
     let shifted = epoch.saturating_add(offset_secs);
@@ -357,10 +448,6 @@ const SECONDS_PER_MINUTE: i64 = 60;
 ///
 /// This is Howard Hinnant's `civil_from_days`, with Euclidean division so a
 /// pre-epoch day still lands on the correct date.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the formatter calls the civil-date conversion")
-)]
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -385,10 +472,6 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// RD-1: the oracle applies `bool(value)` to a string, so `"false"` becomes
 /// `True`. The target accepts only `true`/`false`, case-insensitively, and
 /// reports every other spelling as a protocol error.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the history reader calls the boolean parser")
-)]
 pub(crate) fn parse_bool(value: &str) -> Result<bool, ApiError> {
     if value.eq_ignore_ascii_case("true") {
         return Ok(true);
@@ -404,13 +487,6 @@ pub(crate) fn parse_bool(value: &str) -> Result<bool, ApiError> {
 /// A null or empty-object history carries no rows. Each column is split on
 /// `,`; unequal column lengths, a missing column and an unparseable number are
 /// protocol errors. Timestamps render at offset zero (UTC) per RD-3.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the typed speed-test read that calls the parser arrives with RE4"
-    )
-)]
 pub(crate) fn parse_speed_test_history(history: &Value) -> Result<Vec<SpeedTestResult>, ApiError> {
     let Value::Object(object) = history else {
         if history.is_null() {
@@ -443,10 +519,6 @@ struct HistoryColumns<'a> {
 }
 
 /// Split the six history columns and reject unequal lengths.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the history parser calls the column splitter")
-)]
 fn history_columns(object: &Map<String, Value>) -> Result<HistoryColumns<'_>, ApiError> {
     let columns = HistoryColumns {
         timestamps: history_column(object, "timestamp")?.split(',').collect(),
@@ -480,10 +552,6 @@ fn history_columns(object: &Map<String, Value>) -> Result<HistoryColumns<'_>, Ap
 }
 
 /// Build one speed-test row per aligned column position.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the history parser calls the row builder")
-)]
 fn history_rows(columns: &HistoryColumns<'_>) -> Result<Vec<SpeedTestResult>, ApiError> {
     let rows = columns
         .timestamps
@@ -517,10 +585,6 @@ fn history_rows(columns: &HistoryColumns<'_>) -> Result<Vec<SpeedTestResult>, Ap
 }
 
 /// Return one comma-separated history column, or a protocol error.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the history reader calls the column helper")
-)]
 fn history_column<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, ApiError> {
     object
         .get(key)

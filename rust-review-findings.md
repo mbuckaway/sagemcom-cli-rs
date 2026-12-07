@@ -1,72 +1,54 @@
-# Rust review — RE0 walking skeleton
+# Rust review — RE4 actions, logs and WAN status
 
-Date: 2026-12-06 · Branch: `topic/re0-walking-skeleton` · Project: `cargo-workspace`, async
+Date: 2026-12-06 · Branch: `topic/re4-actions-logs-wan` · Project: `cargo-workspace`, async
 Reviewers: standards+ownership (Phase 1–2), security (3), performance (4a), simplification (4c),
-test-quality (5). Read-only; fixes applied afterwards in the same branch.
+test-quality (5). Read-only review; fixes applied afterwards in the same branch.
 
 ## Totals
 
-| Phase | blocker | major | minor | low |
+| Phase | critical | high | medium | low |
 |---|---:|---:|---:|---:|
-| 1–2 standards / ownership / type safety | 0 | 2 | 13 | 7 |
-| 3 error handling / security | 0 | 4 | 6 | 7 |
-| 4a performance | 0 | 1 | 2 | 2 |
-| 4c simplification | 0 | 3 | 4 | 0 |
-| 5 test quality / coverage | 0 | 4 | 14 | 3 |
-| **Deduped** | **0** | **11** | **28** | **15** |
+| 1–2 standards / ownership / type safety | 0 | 0 | 2 | 1 |
+| 3 error handling / security | 0 | 1 | 1 | 0 |
+| 4a performance | 0 | 0 | 0 | 2 |
+| 4c simplification | 0 | 0 | 0 | 2 |
+| 5 test quality / coverage | 0 | 1 | 7 | 1 |
 
-Verified in the review pass: no `unsafe` token in first-party code; `#![forbid(unsafe_code)]` on all
-three crates; no `unwrap`/`expect`/`panic!` in production; `cargo deny` clean; coverage 93.52% lines /
-95.00% branches (40 branches, 2 missed) with `src/main.rs` excluded, 90.24% / 90.48% with it included.
+## Findings and resolution
 
-## Fixed in this branch (severity in parentheses)
+| # | Severity | Category | Where | Resolution |
+|---|---|---|---|---|
+| 1 | MEDIUM | duplicate protocol const | `action.rs` speed-test xpath vs `client.rs::SPEED_TEST_XPATH` | **FIXED**: one `pub(crate) const` in `action.rs`, used by both |
+| 2 | LOW | clone-to-satisfy-borrowck | `client.rs::get_wan_status` `.cloned()` | **FIXED**: `get_mut(..).map(Value::take)` |
+| 3 | HIGH | decode-before-status | `client.rs::get_logs` second GET | **NEEDS_REVIEW (approved parity)**: the oracle returns `session.get(...).text()` with no status check (`client.py:878-880`); the plan and PARITY record body-return-on-non-200 as intentional. The caller gets the body for every status. |
+| 4 | MEDIUM | missing-input-validation | `client.rs::get_logs` device-supplied URI | **FIXED**: `is_origin_relative_uri` rejects a non-`/` URI, `//`, and `://`; recorded as a security deviation in the PARITY row |
+| 5 | LOW | unnecessary-clone | `client.rs::get_logs` body conversion | **FIXED**: `String::from_utf8` reuses the buffer, lossy only on invalid UTF-8 |
+| 6 | LOW | needless data model | `tests/logs_second_get.rs::RequestHead` | **FIXED**: `parse_head` populates the recorded request directly |
+| 7 | LOW | speculative-generality | `models.rs::WanStatus` serde aliases | **FIXED**: unreachable aliases dropped; `rename` + `default` kept |
+| 8 | HIGH | vacuous assertion | `retry/tests.rs::retry_policy_matrix` | **OUT_OF_SCOPE**: pre-existing RE1 test, untouched by RE4 |
+| 9 | MEDIUM | multi-act test | new reboot/speed/log tests | **FIXED**: split into one-Act tests; contract names retained and new names added |
+| 10 | MEDIUM | missing branch test | `client.rs::get_logs` non-trigger error | **FIXED**: `api_logs_non_trigger_error_propagates` |
+| 11 | MEDIUM | mock-internal-logic | hand-rolled `RecordingTransport` | **OUT_OF_SCOPE**: the repo-wide seam since RE0; changing it is a project decision, not RE4 |
+| 12 | MEDIUM | inline test module location | `tests/logs_second_get.rs` | **OUT_OF_SCOPE**: matches the existing flat `tests/*.rs` layout and nextest profiles |
+| 13 | LOW | test naming | new tests use `api_*`/`model_*` | **OUT_OF_SCOPE**: the PARITY-cited naming contract |
+| 14 | MEDIUM | unnecessary `bool` parameter | `run_speed_test(bool)` | **OUT_OF_SCOPE**: mirrors the oracle signature and the existing `get_hosts(bool)` pattern |
 
-1. (major, security) `GlobalArgs`/`Cli` derive `Debug` over `password` → redacting `Debug`.
-2. (major, security) `ConfigFlags` derives `Debug` over `password` → redacting `Debug`.
-3. (major, perf) `with_insecure` clears the built client, rebuilding `reqwest::Client` per request →
-   rebuild eagerly, one client per transport.
-4. (major, correctness) PEM bundle kept only the first certificate → add every certificate.
-5. (major, tests) `cli.rs` orchestration and the no-password arm untested → injectable client seam plus
-   unit tests; functional no-password test.
-6. (major, tests) paused-clock timeout assertion was vacuous → assert the request is held, not elapsed
-   wall time.
-7. (minor) `let _ = write_stderr` discards a result → handle the error; `BrokenPipe` exits 0.
-8. (minor) `EnvelopeBody` `Debug` printed the auth key → redacting `Debug`.
-9. (minor) `ClientConfig`/`ResolvedConfig` derived `Clone`/`PartialEq` over a secret → removed.
-10. (minor) dead `HttpRequest.headers` capability → removed until a caller needs it.
-11. (minor) `std::env::var_os` not covered by `disallowed-methods` → added with a reasoned `#[expect]`
-    in the single config reader.
-12. (minor) duplicate `serde_json` dev-dependency in the CLI manifest → removed.
-13. (minor) release profile missing `opt-level`/`panic`/`overflow-checks` → added.
+## Stage-2 re-validation
 
-## Refuted / deliberately not changed
+| Step | Status |
+|---|---|
+| `cargo fmt --all --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -D warnings` | PASS |
+| `RUSTDOCFLAGS="-D warnings" cargo doc` | PASS |
+| `cargo nextest run -P unit` | PASS — 421 |
+| `cargo nextest run -P integration` | PASS — 30 |
+| llvm-cov line / branch | see the PR body (≥ 90/90) |
+| `gitleaks` / `cargo deny` / `cargo audit` / `cargo machete` / `cargo hack` | PASS |
+| `./scripts/fixtures-verify.sh` | PASS — 15 fixtures |
+| operator script `--help` / `--dry-run` / refusals | PASS |
 
-- **`render_error` extras (major, simplification)** — refuted: the extras map is the oracle's
-  `{"error":{"type","message",...}}` contract (`output.py:141-142`) and RT16 tests it. Not dead.
-- **`Config`/`ResolvedConfig`/`ClientConfig` layering (major, simplification)** — refuted: the split
-  keeps the password out of the `Config` `Debug` and out of `cli.toml`; flattening would either store
-  the secret in a `Debug`-able struct or duplicate resolution.
-- **`[profile.default] default-filter = "none()"` (major, RS-16)** — kept by plan: a bare
-  `cargo nextest run` must not silently run a subset; the CI gate asserts `-P unit` is non-empty
-  before running, and the README/validation gate name a profile explicitly. Recorded as a deliberate
-  deviation from the review's gate command, not a safety hole.
-- **Loopback servers in `src/**/tests.rs` (minor, RS-20)** — kept: the loopback server is the test
-  double for the transport unit under test; moving it to `tests/` would drop `transport.rs` out of the
-  `-P unit` coverage lane.
-- **Hand-written `RecordingTransport` / `SequenceNonceSource` instead of `mockall` (minor, RS-10)** —
-  kept by plan: the traits are tiny, and the RT11 review dropped `mockall` to avoid the `async-trait`
-  transitive.
-- **Test names without the `test_` prefix (low, RS-9)** — partly fixed in later tasks; the remaining
-  names are cited by `PARITY.md`, so renaming them would break the parity evidence. Recorded.
-- **Response body size cap (minor, security)** — not added: the oracle has no cap and a cap is a
-  behavioural divergence; recorded as an OPEN for the typed-models epic.
-- **`--password` in argv (low)** — kept for oracle parity; help text points at env/`.env`.
-- **`missing_safety_doc` omitted from the lint table (minor)** — deliberate: it is renamed/removed on
-  rustc 1.100 and the crates are `forbid(unsafe_code)`.
-- **No `src/lib.rs` in the CLI (minor)** — not added in RE0; the seam added for coverage keeps `main`
-  thin enough. Recorded for the CLI-framework epic.
+## Final status
 
-## Status
-
-`Final Status: NEEDS ATTENTION` at review time; after the fixes above the gate was re-run (see the PR
-body for the observed numbers).
+**PRODUCTION READY for the mocked surface.** One HIGH remains open by design: the logs
+second-GET status handling is oracle parity, recorded in `docs/PARITY.md` §3.1. The live reboot
+acceptance remains operator-only and unexecuted (carried `BLOCKING:`).

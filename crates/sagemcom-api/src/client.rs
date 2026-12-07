@@ -6,10 +6,10 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::action::{self, Envelope, EnvelopeBody, WireAction};
+use crate::action::{self, Envelope, EnvelopeBody, SPEED_TEST_XPATH, WireAction};
 use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
-use crate::models::{self, Device, DeviceInfo, PortMapping};
+use crate::models::{self, Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
 use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
@@ -388,8 +388,11 @@ impl<T: Transport> Client<T> {
     ///
     /// The extracted value passes through the pinned pyhumps `decamelize`
     /// walk before it returns (`client.py:228`): every object key becomes
-    /// `snake_case` at any depth, while scalar values are untouched. The
-    /// envelope around the value is outside the walk.
+    /// `snake_case` at any depth, a top-level string value is renamed, and a
+    /// scalar nested inside an object or array is untouched. The envelope
+    /// around the value is outside the walk. A present callback without a
+    /// `parameters.value` reads as [`Value::Null`], matching the oracle's
+    /// `KeyError`-to-`None` conversion (`client.py:217-224`).
     ///
     /// This is the oracle's one-entry form of
     /// [`Self::get_values_by_xpaths`] (`client.py:642-651`), so it inherits the
@@ -400,8 +403,7 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
     /// the oracle's `__ensure_legacy_api` rejects a legacy-only method
     /// (`client.py:587-592`). Return [`ApiError`] for an HTTP status, a reply
-    /// error, a transport failure, an undecodable reply, a reply without the
-    /// requested value, or a failed re-login.
+    /// error, a transport failure, an undecodable reply, or a failed re-login.
     pub async fn get_value_by_xpath(&mut self, xpath: &str) -> Result<Value, ApiError> {
         if self.session.mode() == ApiMode::Rest {
             return Err(ApiError::NotSupportedInRest(
@@ -410,12 +412,10 @@ impl<T: Transport> Client<T> {
         }
         let xpaths = [("value".to_owned(), xpath.to_owned())];
         let values = self.get_values_by_xpaths(&xpaths, None, false).await?;
-        match values.into_iter().next() {
-            Some((_, value)) => Ok(value),
-            None => Err(ApiError::Protocol(
-                "reply has no parameters.value".to_owned(),
-            )),
-        }
+        Ok(values
+            .into_iter()
+            .next()
+            .map_or(Value::Null, |(_, value)| value))
     }
 
     /// Return the values of several xpath expressions
@@ -428,8 +428,11 @@ impl<T: Transport> Client<T> {
     /// `ignore_unknown_paths`) reads as [`Value::Null`].
     ///
     /// Every extracted value is decamelized with the pinned pyhumps walker
-    /// before it returns (`client.py:228`), so object keys are `snake_case` at
-    /// every depth and scalar values are untouched.
+    /// before it returns (`client.py:228`): object keys are `snake_case` at
+    /// every depth, a top-level string value is renamed, and a scalar nested
+    /// inside an object or array is untouched. A present callback without a
+    /// `parameters.value` reads as [`Value::Null`], matching the oracle's
+    /// `KeyError`-to-`None` conversion (`client.py:217-224`).
     ///
     /// The oracle's auth layer wraps this read (`client.py:653-663`): when the
     /// read fails with a re-login trigger (`Authentication`, `LoginRetry`,
@@ -442,8 +445,7 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
     /// the oracle's `__ensure_legacy_api` rejects a legacy-only method
     /// (`client.py:587-592`). Return [`ApiError`] for an HTTP status, a reply
-    /// error, a transport failure, an undecodable reply, a present callback
-    /// without a value, or a failed re-login.
+    /// error, a transport failure, an undecodable reply, or a failed re-login.
     #[expect(
         clippy::too_many_arguments,
         reason = "the three arguments are the oracle's xpaths, options and suppression flag"
@@ -474,6 +476,11 @@ impl<T: Transport> Client<T> {
 
     /// Perform one multi-xpath read without the auth re-login layer,
     /// decamelizing each action value.
+    ///
+    /// A top-level string value is renamed with `decamelize_key`, because the
+    /// oracle passes the value itself to `humps.decamelize` (`client.py:228`).
+    /// An object or array recurses, while a scalar nested inside one stays
+    /// untouched, matching `_process_keys`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the read forwards the caller's xpaths, options and suppression flag"
@@ -498,15 +505,15 @@ impl<T: Transport> Client<T> {
                 },
             )
             .await?;
-        xpaths
+        Ok(xpaths
             .iter()
             .enumerate()
             .map(|(index, (key, _))| {
-                let mut value = action_value(&reply, index)?;
-                models::decamelize(&mut value);
-                Ok((key.clone(), value))
+                let mut value = action_value(&reply, index);
+                decamelize_action_value(&mut value);
+                (key.clone(), value)
             })
-            .collect()
+            .collect())
     }
 
     /// Set several xpath values in one legacy request (`client.py:699-730`).
@@ -824,6 +831,223 @@ impl<T: Transport> Client<T> {
         serde_json::from_value(value).map_err(|error| ApiError::Protocol(error.to_string()))
     }
 
+    /// Reboot the router (`client.py:882-897`).
+    ///
+    /// The REST mode posts `/api/v1/device/reboot` with an empty form and maps
+    /// the reply: a 204 reads as [`Value::Null`], a JSON reply as its value,
+    /// and a text reply as a string. The legacy mode sends one `reboot` action
+    /// on `Device` with `source` set to `GUI`, then extracts and decamelizes
+    /// the reply value.
+    ///
+    /// Both modes use `RetryPolicy::ConnectorOnly`, because a reboot is not
+    /// idempotent: a failure after send has an unknown outcome, so a resend
+    /// could reboot the router twice (`client.py:241-251`, RD-4).
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError`] for an HTTP status, a reply error, a transport
+    /// failure, or an undecodable reply.
+    pub async fn reboot(&mut self) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Ok(
+                match self
+                    .rest_send(
+                        reqwest::Method::POST,
+                        REST_REBOOT_PATH,
+                        Vec::new(),
+                        RetryPolicy::ConnectorOnly,
+                    )
+                    .await?
+                {
+                    RestBody::Empty => Value::Null,
+                    RestBody::Json(value) => value,
+                    RestBody::Text(text) => Value::String(text),
+                },
+            );
+        }
+        let reply = self
+            .send(
+                vec![WireAction::reboot()],
+                SendOptions {
+                    priority: false,
+                    ignore_unknown_paths: false,
+                    policy: RetryPolicy::ConnectorOnly,
+                },
+            )
+            .await?;
+        let mut value = action_value(&reply, 0);
+        decamelize_action_value(&mut value);
+        Ok(value)
+    }
+
+    /// Run a speed test on the router (`client.py:899-909`).
+    ///
+    /// The legacy mode sends one `speedTestClient` action on
+    /// `SPEED_TEST_XPATH` and returns the raw reply [`Value`] without
+    /// decamelizing it, matching the oracle. The action uses
+    /// `RetryPolicy::ConnectorOnly`, the oracle's
+    /// `idempotent=False` policy (`client.py:241-251`), so a failure after
+    /// send is never retried.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. The oracle
+    /// does not guard this action, but no REST oracle or hardware exists, so
+    /// the target refuses the call instead of sending a legacy request
+    /// (typed divergence). Return [`ApiError`] for an HTTP status, a reply
+    /// error or a transport failure.
+    pub async fn run_speed_test(&mut self, block_traffic: bool) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "run_speed_test is not available with REST API mode".to_owned(),
+            ));
+        }
+        self.send(
+            vec![WireAction::speed_test_client(block_traffic)],
+            SendOptions {
+                priority: false,
+                ignore_unknown_paths: false,
+                policy: RetryPolicy::ConnectorOnly,
+            },
+        )
+        .await
+    }
+
+    /// Read the router's speed-test history (`client.py:911-926`).
+    ///
+    /// Read `SPEED_TEST_XPATH` through [`Self::get_value_by_xpath`], take
+    /// `speed_test.history` from the walked value, and parse it into
+    /// [`SpeedTestResult`] rows. A null or empty history yields no rows.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. Return
+    /// [`ApiError::Protocol`] when the reply has no `speed_test` or no
+    /// `history` key, or when a history column cannot be parsed. The oracle
+    /// raises an uncaught `KeyError` for the missing keys; the target returns
+    /// a typed error (divergence). Return [`ApiError`] for any request,
+    /// HTTP status or re-login failure of the read.
+    pub async fn get_speed_test_results(&mut self) -> Result<Vec<SpeedTestResult>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_speed_test_results is not available with REST API mode".to_owned(),
+            ));
+        }
+        let value = self.get_value_by_xpath(SPEED_TEST_XPATH).await?;
+        let history = value
+            .get("speed_test")
+            .and_then(|speed_test| speed_test.get("history"))
+            .ok_or_else(|| {
+                ApiError::Protocol("speed test reply has no speed_test.history".to_owned())
+            })?;
+        models::parse_speed_test_history(history)
+    }
+
+    /// Read the WAN status of the `IP_DATA` interface (`cli.py:880-917`).
+    ///
+    /// Read `WAN_INTERFACE_XPATH` through [`Self::get_value_by_xpath`], take
+    /// the walked `interface` object, and deserialize it into [`WanStatus`].
+    /// Unknown leaves are dropped and every optional leaf stays `None`.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active, because no
+    /// REST oracle or hardware exists (typed divergence). Return
+    /// [`ApiError::Protocol`] when the reply has no `interface` object or the
+    /// object does not deserialize. Return [`ApiError`] for any request, HTTP
+    /// status or re-login failure of the read.
+    pub async fn get_wan_status(&mut self) -> Result<WanStatus, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_wan_status is not available with REST API mode".to_owned(),
+            ));
+        }
+        let mut value = self.get_value_by_xpath(WAN_INTERFACE_XPATH).await?;
+        let interface = value
+            .get_mut("interface")
+            .map(Value::take)
+            .ok_or_else(|| ApiError::Protocol("WAN reply has no interface".to_owned()))?;
+        serde_json::from_value(interface).map_err(|error| ApiError::Protocol(error.to_string()))
+    }
+
+    /// Retrieve the system log text in two steps (`client.py:855-880`).
+    ///
+    /// The first step sends one `getVendorLogDownloadURI` action with
+    /// `RetryPolicy::Full`. The oracle's auth layer wraps that step
+    /// (`client.py:855-874`): a re-login trigger logs in once and retries the
+    /// action once. The reply's `parameters.uri` names the second request.
+    ///
+    /// The second step sends a raw transport `GET` of `base_url(host) + uri`
+    /// with no headers and no form. It is neither retried nor status-checked,
+    /// matching the oracle's `session.get(...).text()`, so a non-200 body is
+    /// returned unchanged (`client.py:877-880`). The URI must stay on the
+    /// configured origin: a leading single `/`, no `//` prefix and no scheme.
+    /// A URI that fails that check returns [`ApiError::Protocol`] before the
+    /// second request, where the oracle concatenates blindly.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. The oracle
+    /// posts the legacy action even in REST mode; the target refuses the call
+    /// (typed divergence). Return [`ApiError::Protocol`] when the reply has no
+    /// `parameters.uri` or when the URI is not origin-relative. Return
+    /// [`ApiError`] for a request, HTTP status or re-login failure of the first
+    /// step, or a transport failure of the second.
+    pub async fn get_logs(&mut self) -> Result<String, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_logs is not available with REST API mode".to_owned(),
+            ));
+        }
+        let uri = match self.request_log_uri().await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.request_log_uri().await
+            }
+            result => result,
+        }?;
+        if !is_origin_relative_uri(&uri) {
+            return Err(ApiError::Protocol(format!(
+                "log download URI is not origin-relative: {uri}"
+            )));
+        }
+        let request = HttpRequest {
+            method: reqwest::Method::GET,
+            url: format!("{}{uri}", base_url(&self.config.host)),
+            headers: Vec::new(),
+            form: Vec::new(),
+        };
+        let response = self
+            .transport
+            .execute(request)
+            .await
+            .map_err(|error| from_transport(&error))?;
+        let body = match String::from_utf8(response.body) {
+            Ok(text) => text,
+            Err(error) => String::from_utf8_lossy(&error.into_bytes()).into_owned(),
+        };
+        Ok(body)
+    }
+
+    /// Send one `getVendorLogDownloadURI` action and return its download URI.
+    async fn request_log_uri(&mut self) -> Result<String, ApiError> {
+        let reply = self
+            .send(
+                vec![WireAction::vendor_log_download_uri()],
+                SendOptions {
+                    priority: false,
+                    ignore_unknown_paths: false,
+                    policy: RetryPolicy::Full,
+                },
+            )
+            .await?;
+        reply
+            .pointer("/reply/actions/0/callbacks/0/parameters/uri")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::Protocol("log download reply has no uri".to_owned()))
+    }
+
     /// Advance the request counters and send one envelope.
     ///
     /// Return [`ApiError::NotSupportedInRest`] before building the envelope
@@ -889,6 +1113,29 @@ impl<T: Transport> Client<T> {
         path: &str,
         form: Vec<(String, String)>,
     ) -> Result<RestBody, ApiError> {
+        self.rest_send(method, path, form, RetryPolicy::Full).await
+    }
+
+    /// Send one REST request under `policy` and decode its reply.
+    ///
+    /// Share the cookie replay, the `Set-Cookie` absorption and the 200
+    /// decoder with [`Self::rest_request`]. The caller selects the retry
+    /// policy.
+    ///
+    /// # Errors
+    ///
+    /// Return the same [`ApiError`] as [`Self::rest_request`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "method, path, form and policy are the request and its retry choice"
+    )]
+    async fn rest_send(
+        &mut self,
+        method: reqwest::Method,
+        path: &str,
+        form: Vec<(String, String)>,
+        policy: RetryPolicy,
+    ) -> Result<RestBody, ApiError> {
         let mut headers = Vec::new();
         if let Some(cookie) = self.session.cookies().header() {
             headers.push((COOKIE_HEADER.to_owned(), cookie));
@@ -899,7 +1146,7 @@ impl<T: Transport> Client<T> {
             headers,
             form,
         };
-        let response = retry::run(RetryPolicy::Full, &self.clock, || {
+        let response = retry::run(policy, &self.clock, || {
             self.transport.execute(request.clone())
         })
         .await
@@ -973,18 +1220,29 @@ pub(crate) fn python_str(value: &Value) -> String {
 
 /// Extract the value of one action from a read reply (`client.py:217-230`).
 ///
-/// A suppressed unknown path has no callback, so it reads as [`Value::Null`],
-/// exactly like a JSON null value. A present callback without a
-/// `parameters.value` is a protocol error, which keeps the singular read's
-/// contract.
-fn action_value(reply: &Value, index: usize) -> Result<Value, ApiError> {
-    let Some(callback) = reply.pointer(&format!("/reply/actions/{index}/callbacks/0")) else {
-        return Ok(Value::Null);
-    };
-    callback
-        .pointer("/parameters/value")
+/// A suppressed unknown path has no callback, so it reads as [`Value::Null`].
+/// A present callback without a `parameters.value` also reads as
+/// [`Value::Null`], matching the oracle's `KeyError`-to-`None` conversion
+/// (`client.py:217-224`).
+fn action_value(reply: &Value, index: usize) -> Value {
+    reply
+        .pointer(&format!("/reply/actions/{index}/callbacks/0"))
+        .and_then(|callback| callback.pointer("/parameters/value"))
         .cloned()
-        .ok_or_else(|| ApiError::Protocol("reply has no parameters.value".to_owned()))
+        .unwrap_or(Value::Null)
+}
+
+/// Apply the oracle's top-level decamelize rule to one action value.
+///
+/// A top-level string is renamed with `decamelize_key`, because the oracle
+/// passes the value itself to `humps.decamelize` (`client.py:228`). An object
+/// or array recurses, while a scalar nested inside one stays untouched,
+/// matching `_process_keys`.
+fn decamelize_action_value(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = models::decamelize_key(text),
+        other => models::decamelize(other),
+    }
 }
 
 /// Deserialize the aggregate `device_info` object (`client.py:770-772`).
@@ -1226,6 +1484,16 @@ fn base_url(host: &str) -> String {
     }
 }
 
+/// Return whether the device-supplied log URI stays on the configured origin.
+///
+/// The URI is appended to [`base_url`], so it must be origin-relative: a
+/// leading single `/`, no `//` prefix, and no scheme. A URI such as
+/// `@evil.example/x`, `//evil.example/x` or `http://evil/x` would otherwise
+/// retarget the second request away from the configured host.
+fn is_origin_relative_uri(uri: &str) -> bool {
+    uri.starts_with('/') && !uri.starts_with("//") && !uri.contains("://")
+}
+
 /// Return whether a legacy failure indicates a REST-only firmware.
 ///
 /// Only a missing legacy endpoint, or an unknown/bad-request reply whose text
@@ -1290,6 +1558,9 @@ const REST_HOME_PATH: &str = "/api/v1/home";
 /// Set the REST hosts path (`client.py:819`).
 const REST_HOSTS_PATH: &str = "/api/v1/hosts";
 
+/// Set the REST reboot path (`client.py:885`).
+const REST_REBOOT_PATH: &str = "/api/v1/device/reboot";
+
 /// Set the REST hosts reply shape error (`client.py:521,524`).
 const INVALID_HOSTS_RESPONSE: &str = "Invalid response from /api/v1/hosts";
 
@@ -1298,6 +1569,9 @@ const HOSTS_XPATH: &str = "Device/Hosts/Hosts";
 
 /// Set the legacy port-mappings xpath (`client.py:850`).
 const PORT_MAPPINGS_XPATH: &str = "Device/NAT/PortMappings";
+
+/// Set the WAN `IP_DATA` interface xpath (`cli.py:892`).
+const WAN_INTERFACE_XPATH: &str = r#"Device/IP/Interfaces/Interface[Alias="IP_DATA"]"#;
 
 /// Set the legacy aggregate device-info xpath (`client.py:771`).
 const DEVICE_INFO_XPATH: &str = "Device/DeviceInfo";

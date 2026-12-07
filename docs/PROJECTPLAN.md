@@ -973,10 +973,10 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   never retry after a disconnect. *Acceptance:* a mocked transport asserts one action with the exact
   shape; a simulated `ServerDisconnected` after send yields zero retries; REST posts the right path
   (`client.py:882-895,241-251`). *RFR-7.* `tdd-rust-writer`.
-- **RT47 [TEST]** Reboot contract tests, all mocked. Add `reboot_envelope`, `reboot_policy_connector_only`
+- **RT47 [TEST]** Reboot contract tests, all mocked. Add `api_reboot_action`, `api_reboot_connector_only`
   and `api_reboot_rest`; assert exactly one send and no live socket. *Acceptance:* every test uses a
   mock/fake transport; the suite fails if a retry is added after send; no test contains a real host
-  (`DESIGN.md` §15.4). *RFR-7.* `tdd-rust-writer`.
+  (`PARITY.md` §3.1). *RFR-7.* `tdd-rust-writer`.
 - **RT48 [PORT]** Speed test and results. Implement `run_speed_test(block_traffic)` as
   `speedTestClient` on `Device/IP/Diagnostics/SpeedTest` with `{"BlockTraffic": bool}` and
   `ConnectorOnly`; parse `speed_test.history` into `SpeedTestResult` rows. *Acceptance:* the action
@@ -1000,10 +1000,10 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   never opens a live connection. *RFR-6, RFR-8, RFR-9, RFR-30.* `tdd-rust-writer`.
 - **RT52 [DOC]** Operator reboot-acceptance procedure. Write the pre/post script and checklist for the
   live reboot (uptime/`reboot_count`, WAN up, internet probe, ~5-minute return window) and mark it
-  operator-only; it must refuse to run when `AGENT=1` or without an explicit `--i-am-the-operator`
-  flag. *Acceptance:* `--help`/`--dry-run` exit 0 and send nothing; the doc is linked from
-  `PARITY.md` §5.4–§5.7; no agent task invokes the live mode (`AGENTS.md`; ADR-009). *RFR-7.*
-  `shell-code-writer`.
+  operator-only; it must refuse to run when `AGENT=1`, when `CI=1`, or without an explicit
+  `--i-am-the-operator` flag. *Acceptance:* `--help`/`--dry-run` exit 0 and send nothing; the
+  `AGENT=1`/`CI=1` refusals exit non-zero; the doc is linked from `PARITY.md` §5.4–§5.7; no agent
+  task invokes the live mode (`AGENTS.md`; ADR-009). *RFR-7.* `shell-code-writer`.
 
 ---
 

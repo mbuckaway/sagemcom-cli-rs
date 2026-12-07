@@ -7,7 +7,7 @@
 | Milestone | `M3`, feeder to `M5` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `shell-code-writer` (RT52); operator |
-| Status | `pending` |
+| Status | `merged` |
 | Topic branch | `topic/re4-actions-logs-wan` |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE4, §4 RE4, §4.0 (`RFR-6`–`RFR-9`, `RFR-29`, `RFR-30`); `PARITY.md` §3.1, §5.4, §5.5, §7.3; `DESIGN.md` §10.2, §15.4; `runbooks/live-acceptance.md` |
 
@@ -32,9 +32,9 @@ agent-run test, no log-text byte parity (semantic by design).
   leaves as `OPEN:`, not invent them.
 - The reboot `BLOCKING:` (live acceptance not executed) is **expected to remain open**. It gates the
   operator transcript and M9 cutover, not the mocked implementation.
-- Scope guards: no agent-run test may contain a real host, a live socket, or a `reboot` call that is
-  not a mock or `--dry-run`; no task may invoke `client.reboot()`, `POST /v1/reboot`, or
-  `sagemcom system reboot` against a live modem.
+- Scope guards: no agent-run test may contain a real host, a live socket to the router/modem, or a
+  `reboot` call that is not a mock or `--dry-run`; no task may invoke `client.reboot()`,
+  `POST /v1/reboot`, or `sagemcom system reboot` against a live modem.
 
 ## 3 Task breakdown
 
@@ -57,7 +57,7 @@ agent-run test, no log-text byte parity (semantic by design).
 
 ### RT47 — Reboot contract tests, all mocked [TEST]
 
-- **Build:** Add the tests named in `DESIGN.md` §15.4 — `reboot_envelope`, `reboot_policy_connector_only`,
+- **Build:** Add the tests named in `DESIGN.md` §15.4 — `api_reboot_action`, `api_reboot_connector_only`,
   `api_reboot_rest` — asserting exactly one send and no live socket.
 - **Dev-steps:**
   - Red: write the three tests before the helper they need.
@@ -132,15 +132,17 @@ agent-run test, no log-text byte parity (semantic by design).
 ### RT52 — Operator reboot-acceptance procedure [DOC]
 
 - **Build:** The pre/post script and checklist for the live reboot (uptime/`reboot_count`, WAN up,
-  internet probe, ~5-minute return window), marked operator-only; it refuses to run when `AGENT=1`
-  or without an explicit `--i-am-the-operator` flag.
+  internet probe, ~5-minute return window), marked operator-only; it refuses to run when `AGENT=1`,
+  when `CI=1`, or without an explicit `--i-am-the-operator` flag.
 - **Dev-steps:**
-  - Red: write the refusal tests (`--help`, `--dry-run`, `AGENT=1`).
+  - Red: write the refusal tests (`--help`, `--dry-run`, `AGENT=1`, `CI=1`).
   - Green: implement the script with the guard and a send-nothing dry run.
   - Refactor: one guard function, called before any client is constructed.
-  - Validate: `--help`/`--dry-run` exit 0 and send nothing.
-- **Acceptance:** `--help`/`--dry-run` exit 0 and send nothing; the doc is linked from `PINS.md`
-  §5.5 and `docs/runbooks/live-acceptance.md`; no agent task invokes the live mode (`AGENTS.md`;
+  - Validate: `--help`/`--dry-run` exit 0 and send nothing; the `AGENT=1`/`CI=1` refusals exit
+    non-zero.
+- **Acceptance:** `--help`/`--dry-run` exit 0 and send nothing; the `AGENT=1` and `CI=1` refusals
+  exit non-zero; the script is linked from `docs/runbooks/live-acceptance.md`, `PINS.md`
+  (`### Operator-only`) and `PARITY.md` §5.5; no agent task invokes the live mode (`AGENTS.md`;
   ADR-009). The live execution is the operator's, per `runbooks/live-acceptance.md`.
 - **RFR-trace:** `RFR-7` — row `reboot` (§3.1).
 - **Agent:** `shell-code-writer` (operator executes the live mode).
@@ -167,8 +169,8 @@ labelled `oracle: false`; the speed-test fixture is synthesized; `logs_shape.jso
 byte-asserted.
 
 Negative matrix: after-send `ServerDisconnected` → zero retries; non-200 second logs GET surfaced;
-unknown WAN leaf → `None`; empty history → `[]`; `"false"` → `false` (RD-1); `AGENT=1` refuses the
-operator script.
+unknown WAN leaf → `None`; empty history → `[]`; `"false"` → `false` (RD-1); `AGENT=1` and `CI=1`
+refuse the operator script.
 
 Coverage: 90/90 line+branch, non-zero count, only `src/main\.rs$` excluded. A skipped reboot test is
 `BLOCKING:`, never a pass.
@@ -238,12 +240,15 @@ Epic-specific:
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
 ./scripts/operator/reboot-acceptance.sh --help
 ./scripts/operator/reboot-acceptance.sh --dry-run
+PATH=/usr/bin:/bin ./scripts/operator/reboot-acceptance.sh --dry-run
 AGENT=1 ./scripts/operator/reboot-acceptance.sh --i-am-the-operator; test $? -ne 0
+CI=1 ./scripts/operator/reboot-acceptance.sh --i-am-the-operator; test $? -ne 0
 ```
 
-All must exit 0, except the deliberate `AGENT=1` refusal, which must exit non-zero. The `--dry-run`
-run must send nothing; the PR body states this and lists every test file that mentions a reboot, with
-the mock or `--dry-run` that makes it safe.
+All must exit 0, except the deliberate `AGENT=1`/`CI=1` refusals, which must exit non-zero. The
+`--dry-run` run must send nothing (the `PATH` run proves no client is on it); the PR body states
+this and lists every test file that mentions a reboot, with the mock or `--dry-run` that makes it
+safe.
 
 ## 8 Agents used
 
@@ -260,8 +265,8 @@ and may run in parallel with RT46–RT51.
 ## 9 PR & merge
 
 - Branch `topic/re4-actions-logs-wan`; one PR; squash-merge; delete.
-- PR body: each `RTnn` acceptance; the mocked reboot evidence (`reboot_envelope`,
-  `reboot_policy_connector_only`, `api_reboot_rest`); the explicit statement that no live reboot was
+- PR body: each `RTnn` acceptance; the mocked reboot evidence (`api_reboot_action`,
+  `api_reboot_connector_only`, `api_reboot_rest`); the explicit statement that no live reboot was
   issued; the WAN decision and the `oracle: false` labels; the transcript status (not executed);
   coverage and test count; every `OPEN:`.
 - Green-check: `Gate success` only. The live reboot transcript is not a merge condition for this
@@ -277,19 +282,21 @@ remains the authority for the live sequence.
 
 `RE4.P1` Exit:
 
-- [ ] Every reboot test in `DESIGN.md` §15.4 is present and mocked.
-- [ ] No test opens a live connection.
-- [ ] The reboot rows are promotable except the operator transcript.
+- [x] Every reboot test in `DESIGN.md` §15.4 is present and mocked.
+- [x] No test opens a live connection to the modem.
+- [x] The reboot rows are promotable except the operator transcript.
 
 `RE4.P2` Exit:
 
-- [ ] Logs and WAN rows have in-gate tests.
-- [ ] A synthesized WAN fixture exists and is labelled `oracle: false`.
-- [ ] RT52's operator procedure is documented and the agent never runs it.
-- [ ] The live-reboot `BLOCKING:` is restated for M5/M9.
+- [x] Logs and WAN rows have in-gate tests.
+- [x] A live-readonly WAN fixture exists from the redacted capture (the sheet's earlier
+  `oracle: false` wording is superseded by the recorded live-readonly decision).
+- [x] RT52's operator procedure is documented and the agent never runs it.
+- [x] The live-reboot `BLOCKING:` is restated for M5/M9.
 
-Status line: `2026-12-06 — RE4 pending; the live reboot acceptance has not been executed and remains
-operator-only.`
+Status line: `2026-12-07 — RE4 merged (PR #20, branch deleted); unit 421 / integration 30; 97.46%
+lines / 93.08% branches; 15 fixtures; reboot, run_speed_test, get_logs, get_wan_status and
+WanStatus unverified; the live reboot acceptance has not been executed and remains operator-only.`
 
 ## 12 Open questions & risks
 

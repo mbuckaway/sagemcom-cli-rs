@@ -1,0 +1,186 @@
+{
+  "reply": {
+    "error": {
+      "description": "XMO_REQUEST_NO_ERR"
+    },
+    "actions": [
+      {
+        "error": {
+          "description": "XMO_NO_ERR"
+        },
+        "callbacks": [
+          {
+            "parameters": {
+              "value": {
+                "Interface": {
+                  "uid": 2,
+                  "Enable": true,
+                  "StoppedBy": "",
+                  "Status": "UP",
+                  "Alias": "IP_DATA",
+                  "Name": "Device/IP/Interfaces/Interface[IP_DATA]",
+                  "LastChange": 88255,
+                  "LowerLayers": "Device/PPP/Interfaces/Interface[PPP_DATA]",
+                  "IfcName": "ppp0",
+                  "LastStatsReset": 0,
+                  "ResetStats": false,
+                  "IPv4Enable": true,
+                  "IPv6Enable": true,
+                  "ULAEnable": false,
+                  "Alias_id": -1,
+                  "Router": "Device/Routing/Routers/Router[DEFAULT]",
+                  "Reset": false,
+                  "MaxMTUSize": 1500,
+                  "CurrentMTUSize": 1492,
+                  "Type": "NORMAL",
+                  "Loopback": false,
+                  "AutoIPEnable": false,
+                  "DHCPRelease": false,
+                  "IPv4Addresses": [
+                    {
+                      "uid": 1,
+                      "Enable": true,
+                      "Alias": "IP_DATA_ADDRESS",
+                      "IPAddress": "<redacted-ipv4>",
+                      "SubnetMask": "<redacted-ipv4>",
+                      "IPGateway": "<redacted-ipv4>",
+                      "Dns": "<redacted-ipv4>,<redacted-ipv4>",
+                      "AddressingType": "IPCP",
+                      "Status": "ENABLED"
+                    }
+                  ],
+                  "IPv6Addresses": [
+                    {
+                      "uid": 1,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "IPAddressStatus": "PREFERRED",
+                      "Alias": "LINK_LOCAL",
+                      "IPAddress": "<redacted-ipv6>",
+                      "Origin": "AUTOCONFIGURED",
+                      "Prefix": "Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[LINK_LOCAL]",
+                      "PreferredLifetime": "0-12-31T18:59:59-0500",
+                      "ValidLifetime": "0-12-31T18:59:59-0500",
+                      "Anycast": false
+                    },
+                    {
+                      "uid": 3,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "IPAddressStatus": "PREFERRED",
+                      "Alias": "DHCPV6_3",
+                      "IPAddress": "<redacted-ipv6>",
+                      "Origin": "AUTOCONFIGURED",
+                      "Prefix": "Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=2]",
+                      "PreferredLifetime": "2026-12-12T15:34:19-0500",
+                      "ValidLifetime": "2027-01-04T15:34:19-0500",
+                      "Anycast": false
+                    },
+                    {
+                      "uid": 4,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "IPAddressStatus": "PREFERRED",
+                      "Alias": "DHCPV6_4",
+                      "IPAddress": "<redacted-ipv6>",
+                      "Origin": "AUTOCONFIGURED",
+                      "Prefix": "Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=4]",
+                      "PreferredLifetime": "2026-12-12T15:34:19-0500",
+                      "ValidLifetime": "2027-01-04T15:34:19-0500",
+                      "Anycast": false
+                    }
+                  ],
+                  "IPv6Prefixes": [
+                    {
+                      "uid": 1,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "PrefixStatus": "PREFERRED",
+                      "Alias": "LINK_LOCAL",
+                      "Prefix": "<redacted-ipv6>/64",
+                      "Origin": "AUTOCONFIGURED",
+                      "StaticType": "STATIC",
+                      "ParentPrefix": "",
+                      "ChildPrefixBits": "",
+                      "OnLink": false,
+                      "Autonomous": false,
+                      "PreferredLifetime": "0-12-31T18:59:59-0500",
+                      "ValidLifetime": "0-12-31T18:59:59-0500"
+                    },
+                    {
+                      "uid": 2,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "PrefixStatus": "PREFERRED",
+                      "Alias": "IAPD_2",
+                      "Prefix": "<redacted-ipv6>/64",
+                      "Origin": "ROUTERADVERTISEMENT",
+                      "StaticType": "INAPPLICABLE",
+                      "ParentPrefix": "Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=2]",
+                      "ChildPrefixBits": "",
+                      "OnLink": true,
+                      "Autonomous": true,
+                      "PreferredLifetime": "2026-12-12T15:34:19-0500",
+                      "ValidLifetime": "2027-01-04T15:34:19-0500"
+                    },
+                    {
+                      "uid": 4,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "PrefixStatus": "PREFERRED",
+                      "Alias": "IAPD_4",
+                      "Prefix": "<redacted-ipv6>/64",
+                      "Origin": "ROUTERADVERTISEMENT",
+                      "StaticType": "INAPPLICABLE",
+                      "ParentPrefix": "Device/IP/Interfaces/Interface[IP_DATA]/IPv6Prefixes/IPv6Prefix[@uid=4]",
+                      "ChildPrefixBits": "",
+                      "OnLink": true,
+                      "Autonomous": true,
+                      "PreferredLifetime": "2026-12-12T15:34:19-0500",
+                      "ValidLifetime": "2027-01-04T15:34:19-0500"
+                    },
+                    {
+                      "uid": 5,
+                      "Enable": true,
+                      "Status": "ENABLED",
+                      "PrefixStatus": "PREFERRED",
+                      "Alias": "IAPD_5",
+                      "Prefix": "<redacted-ipv6>/56",
+                      "Origin": "PREFIXDELEGATION",
+                      "StaticType": "INAPPLICABLE",
+                      "ParentPrefix": "",
+                      "ChildPrefixBits": "",
+                      "OnLink": false,
+                      "Autonomous": false,
+                      "PreferredLifetime": "2026-12-05T17:34:19-0500",
+                      "ValidLifetime": "2026-12-05T19:34:19-0500"
+                    }
+                  ],
+                  "Stats": {
+                    "BytesSent": "21749412855",
+                    "BytesReceived": "23318811268",
+                    "PacketsSent": "23910662",
+                    "PacketsReceived": "24484827",
+                    "ErrorsSent": 0,
+                    "ErrorsReceived": 0,
+                    "DiscardPacketsSent": 0,
+                    "DiscardPacketsReceived": 0,
+                    "CollisionsPackets": 0,
+                    "UnicastPacketsSent": "0",
+                    "UnicastPacketsReceived": "0",
+                    "MulticastPacketsSent": "0",
+                    "MulticastPacketsReceived": "0",
+                    "BroadcastPacketsSent": "0",
+                    "BroadcastPacketsReceived": "0",
+                    "UnknownProtoPacketsReceived": 0,
+                    "RetransCount": 0
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

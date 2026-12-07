@@ -174,6 +174,52 @@ impl WireAction {
         }
     }
 
+    /// Build the oracle `reboot` action (`client.py:887-892`).
+    ///
+    /// The xpath carries no reserved byte, so it stays verbatim. The action
+    /// sends no options.
+    #[must_use]
+    pub fn reboot() -> Self {
+        Self {
+            id: 0,
+            method: "reboot".to_owned(),
+            xpath: Some("Device".to_owned()),
+            parameters: Some(serde_json::json!({"source": "GUI"})),
+            options: None,
+        }
+    }
+
+    /// Build the oracle `speedTestClient` action (`client.py:899-909`).
+    ///
+    /// `BlockTraffic` is a JSON boolean. The xpath carries no reserved byte, so
+    /// it stays verbatim. The action sends no options.
+    #[must_use]
+    pub fn speed_test_client(block_traffic: bool) -> Self {
+        Self {
+            id: 0,
+            method: "speedTestClient".to_owned(),
+            xpath: Some(SPEED_TEST_XPATH.to_owned()),
+            parameters: Some(serde_json::json!({"BlockTraffic": block_traffic})),
+            options: None,
+        }
+    }
+
+    /// Build the oracle `getVendorLogDownloadURI` action (`client.py:866-871`).
+    ///
+    /// The oracle quotes the xpath with the default `urllib.parse.quote` safe
+    /// set `/`, so `[`, `@`, `=` and `'` are percent-encoded. The action sends
+    /// no parameters and no options.
+    #[must_use]
+    pub fn vendor_log_download_uri() -> Self {
+        Self {
+            id: 0,
+            method: "getVendorLogDownloadURI".to_owned(),
+            xpath: Some(percent_encode_default(VENDOR_LOG_DOWNLOAD_XPATH)),
+            parameters: None,
+            options: None,
+        }
+    }
+
     /// Build the oracle `getValue` action with the caller's read options
     /// (`client.py:676-684`).
     ///
@@ -332,9 +378,22 @@ fn hex_digit(nibble: u8) -> char {
 
 /// Percent-encode an xpath with the oracle safe set (`client.py:678`).
 fn percent_encode_xpath(value: &str) -> String {
+    percent_encode(value, is_xpath_safe)
+}
+
+/// Percent-encode a value with Python's default `urllib.parse.quote` safe set
+/// (`client.py:868`).
+///
+/// Only `/` is added to Python's always-safe letters, digits and `-_.~`.
+fn percent_encode_default(value: &str) -> String {
+    percent_encode(value, is_default_quote_safe)
+}
+
+/// Percent-encode a value with the caller's safe-byte predicate.
+fn percent_encode(value: &str, is_safe: fn(u8) -> bool) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
-        if is_xpath_safe(byte) {
+        if is_safe(byte) {
             encoded.push(char::from(byte));
         } else {
             encoded.push('%');
@@ -355,6 +414,20 @@ fn is_xpath_safe(byte: u8) -> bool {
             b'-' | b'_' | b'.' | b'~' | b'/' | b'=' | b'[' | b']' | b'\'' | b'@' | b'"'
         )
 }
+
+/// Return whether the byte stays unencoded under the default `quote` safe set.
+///
+/// The set is Python's always-safe letters, digits and `-_.~` plus the default
+/// `safe='/'`.
+fn is_default_quote_safe(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/')
+}
+
+/// Set the legacy speed-test xpath (`client.py:905,913`).
+pub(crate) const SPEED_TEST_XPATH: &str = "Device/IP/Diagnostics/SpeedTest";
+
+/// Set the legacy vendor-log download xpath (`client.py:868`).
+const VENDOR_LOG_DOWNLOAD_XPATH: &str = "Device/DeviceInfo/VendorLogFiles/VendorLogFile[@uid='1']";
 
 #[cfg(test)]
 mod tests;

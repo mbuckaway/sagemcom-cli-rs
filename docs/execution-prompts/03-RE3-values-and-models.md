@@ -114,9 +114,10 @@ RT03 probe or obtain the decision.`
   No `deny_unknown_fields` on the oracle models — unknown keys are dropped, as the oracle does.
 - Pin promotion: `serde` with `preserve_order`; `indexmap` only if the plan already added it.
 - Clocks: timestamps use the explicit-offset `format_timestamp(epoch, offset)` (RD-3); no `chrono`.
-- TDD placement/naming: unit for encoding/coercion/decamelize/models; integration for the REST
-  parsers. `model_speedtest_block_traffic_false` and `model_speedtest_synthetic` are the required
-  RD-1 and RD-3 test names.
+- TDD placement/naming: unit for encoding/coercion/decamelize/models and the REST parsers through
+  the `Transport` seam; integration for the loopback socket flows.
+  `model_speedtest_block_traffic_false` and `model_speedtest_synthetic` are the required RD-1 and
+  RD-3 test names.
 - Security: a model `Debug` does not print a secret-bearing field; fixtures carry no credential.
 - Copyright: standard header.
 

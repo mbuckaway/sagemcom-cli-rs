@@ -15,19 +15,16 @@ use crate::transport::{BoxFuture, TransportError};
 /// never reached the wire. `None` matches the saltrouter client
 /// (`sr_client.py:191-211`): one attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the REST and saltrouter caller of `ConnectorOnly` and `None` arrives with RE2"
-    )
-)]
 pub(crate) enum RetryPolicy {
     /// Retry a connector failure, an I/O failure, and a server disconnect.
     Full,
     /// Retry only a failure to open the connection.
     ConnectorOnly,
     /// Make one attempt and never retry.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the saltrouter caller arrives with RE5/RE6")
+    )]
     None,
 }
 

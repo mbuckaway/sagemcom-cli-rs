@@ -45,6 +45,9 @@ A changed pin is a `PARITY.md` re-baseline, never a silent bump.
   the modem returns (~5 min) → assert `reboot_count` incremented / uptime reset, WAN up, and an
   internet probe succeeds → record the transcript. The operator also exercises the daemon's
   `POST /v1/reboot` once.
+- **Operator wrapper**: `scripts/operator/reboot-acceptance.sh` implements that pre/post sequence.
+  Agents may run only `--help` and `--dry-run` (both invoke no client); the live mode requires
+  `--i-am-the-operator` and refuses `AGENT=1` or `CI=1`. No agent runs the live mode.
 
 ### Secret hygiene
 No real-credential `auth-key`/`pass_hash` in fixtures/transcripts; use a rotated/test password; choose

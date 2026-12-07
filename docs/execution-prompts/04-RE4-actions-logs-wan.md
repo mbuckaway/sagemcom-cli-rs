@@ -64,7 +64,7 @@ Deliver, in order:
 1. **RT46** — legacy and REST `reboot` under `ConnectorOnly`. Trace `RFR-7`. Acceptance: one mocked
    action with `{"source":"GUI"}` on `Device`; zero retries after send; REST posts the right path.
    **Mock-only; do not execute.**
-2. **RT47** — mocked reboot contract tests (`reboot_envelope`, `reboot_policy_connector_only`,
+2. **RT47** — mocked reboot contract tests (`api_reboot_action`, `api_reboot_connector_only`,
    `api_reboot_rest`). Trace `RFR-7`. Acceptance: exactly one send; no live socket; adding a retry
    fails the suite.
 3. **RT48** — `run_speed_test` and `get_speed_test_results`. Traces `RFR-8`, `RFR-29`. Acceptance:
@@ -76,8 +76,8 @@ Deliver, in order:
 6. **RT51** — logs/WAN/speed-test suite. Traces `RFR-6`, `RFR-8`, `RFR-9`, `RFR-30`. Acceptance:
    named in-gate tests; logs text redacted; no live connection.
 7. **RT52** — operator reboot-acceptance procedure. Trace `RFR-7`. Acceptance: `--help`/`--dry-run`
-   exit 0 and send nothing; refuses `AGENT=1` or a missing `--i-am-the-operator`; the live mode is the
-   operator's, per the runbook.
+   exit 0 and send nothing; refuses `AGENT=1`, `CI=1`, or a missing `--i-am-the-operator`; the live
+   mode is the operator's, per the runbook.
 
 **Epic exit.** `RE4.P1`: every `DESIGN.md` §15.4 reboot test is present and mocked; no live
 connection; the reboot rows are promotable except the operator transcript. `RE4.P2`: logs and WAN
@@ -115,8 +115,9 @@ as `OPEN:`.
 - Pin promotion: exact pins on first use; no new crate is expected here.
 - Clocks/crypto: the retry delay and the speed-test timestamp use the injected seams; `TZ=UTC` in
   tests.
-- TDD placement/naming: unit for action shapes and policy; integration for the logs two-GET and the
-  WAN parse. The three reboot test names are fixed by `DESIGN.md` §15.4.
+- TDD placement/naming: unit for action shapes, policy, the WAN parse and the REST parsers through
+  the `Transport` seam; integration for the logs two-GET. The three reboot test names are fixed by
+  `PARITY.md` §3.1: `api_reboot_action`, `api_reboot_connector_only`, `api_reboot_rest`.
 - Security: logs text is redacted before any assertion or fixture write; no credential in a
   transcript; the operator script never prints the password or auth key.
 - Copyright: standard header on every new file.
@@ -171,11 +172,13 @@ Epic-specific:
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
 ./scripts/operator/reboot-acceptance.sh --help
 ./scripts/operator/reboot-acceptance.sh --dry-run
+PATH=/usr/bin:/bin ./scripts/operator/reboot-acceptance.sh --dry-run
 AGENT=1 ./scripts/operator/reboot-acceptance.sh --i-am-the-operator; test $? -ne 0
+CI=1 ./scripts/operator/reboot-acceptance.sh --i-am-the-operator; test $? -ne 0
 ```
 
-All must exit 0 except the deliberate `AGENT=1` refusal. The `--dry-run` sends nothing. Do not run
-any other mode of the operator script.
+All must exit 0 except the deliberate `AGENT=1`/`CI=1` refusals. The `--dry-run` sends nothing (the
+`PATH` run proves no client is on it). Do not run any other mode of the operator script.
 
 ## Definition of done
 
