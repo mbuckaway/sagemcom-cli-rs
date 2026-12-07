@@ -5,7 +5,7 @@ use super::{
     XMO_INVALID_SESSION_ERR, XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR,
     XMO_NON_WRITABLE_PARAMETER_ERR, XMO_REQUEST_ID_ERR, XMO_SESSION_LOGOUT_ERR,
     XMO_SESSION_TIMEOUT_ERR, XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status,
-    from_rest_status, from_transport,
+    from_rest_status, from_transport, is_session_error,
 };
 use crate::transport::TransportError;
 
@@ -327,6 +327,20 @@ fn auth_is_unauthorized() {
 
     // Assert
     assert_eq!(unauthorized, [true, true, false, false]);
+}
+
+#[test]
+fn is_session_error_code_outside_set() {
+    // Arrange — a present numeric code outside `SESSION_ERRORS` and a session
+    // description that must not be used as a fallback.
+    let code = Some(16_777_240);
+
+    // Act
+    let is_session = is_session_error(code, XMO_INVALID_SESSION_ERR);
+
+    // Assert — the numeric code suppresses the description fallback, matching
+    // the oracle's `code in SESSION_ERRORS` check (`sr_client.py:43-48`).
+    assert!(!is_session);
 }
 
 #[test]

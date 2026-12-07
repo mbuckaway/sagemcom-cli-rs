@@ -4,7 +4,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Action, Envelope, EnvelopeBody, WireAction, check_reply};
+use super::{
+    Action, Envelope, EnvelopeBody, WireAction, WireError, check_reply, error_outcome,
+    parse_outcome,
+};
 use crate::errors::ApiError;
 use crate::session::Session;
 
@@ -664,4 +667,174 @@ mod contract {
         );
         Ok(())
     }
+}
+
+#[test]
+fn parse_action_callback_error() {
+    // Arrange — the action error carries the invalid path and the callback
+    // carries the more specific unknown path.
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let got = json!({
+        "error": {"code": 16_777_242, "description": "XMO_INVALID_PATH_ERR"},
+        "callbacks": [{
+            "result": {"code": 16_777_243, "description": "XMO_UNKNOWN_PATH_ERR"},
+        }],
+    });
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — the callback description wins over the action error.
+    assert!(!outcome.ok);
+    assert_eq!(outcome.value, None);
+    assert_eq!(outcome.parameters, None);
+    assert_eq!(outcome.capability, None);
+    assert_eq!(
+        outcome.error,
+        Some(WireError {
+            code: Some(16_777_243),
+            description: Some("XMO_UNKNOWN_PATH_ERR".to_owned()),
+        })
+    );
+
+    // Second case — an empty error node records both wire fields as absent.
+    // The oracle treats `"error": {}` as success, so prove the failed-outcome
+    // helper directly rather than through `parse_outcome`.
+    let empty = error_outcome(&sent, &[], Some(&json!({})));
+
+    // Assert
+    assert_eq!(
+        empty.error,
+        Some(WireError {
+            code: None,
+            description: None,
+        })
+    );
+}
+
+#[test]
+fn parse_action_value_one() {
+    // Arrange — one callback whose value is wrapped in a single leaf key.
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let got = json!({"callbacks": [{"parameters": {"value": {"Leaf": 42}}}]});
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — the single-key wrapper is stripped to the scalar.
+    assert!(outcome.ok);
+    assert_eq!(outcome.value, Some(json!(42)));
+    assert_eq!(outcome.parameters, None);
+    assert_eq!(outcome.capability, None);
+    assert_eq!(outcome.error, None);
+}
+
+#[test]
+fn get_value_multi_match() {
+    // Arrange — a predicate matched two nodes, so one callback arrives per node.
+    let sent = Action::get_value("Device/Hosts/Hosts/Host[Active=\"true\"]/HostName").to_wire(None);
+    let got = json!({
+        "callbacks": [
+            {"parameters": {"value": {"A": 1}}},
+            {"parameters": {"value": {"B": 2}}},
+        ],
+    });
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — every unwrapped value reaches the outcome in callback order.
+    assert!(outcome.ok);
+    assert_eq!(outcome.value, Some(json!([1, 2])));
+    assert_eq!(outcome.parameters, None);
+    assert_eq!(outcome.error, None);
+}
+
+#[test]
+fn parse_action_value_zero_callbacks() {
+    // Arrange — a successful `getValue` with no matching callback.
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let got = json!({"callbacks": []});
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — no callback yields no value.
+    assert!(outcome.ok);
+    assert_eq!(outcome.value, None);
+    assert_eq!(outcome.parameters, None);
+    assert_eq!(outcome.error, None);
+}
+
+#[test]
+fn unwrap_value() {
+    // Arrange — a wrapped leaf, a scalar, an array and null.
+    let wrapped = json!({"Leaf": 42});
+    let scalar = json!(7);
+    let array = json!([1, 2]);
+    let null = Value::Null;
+
+    // Act
+    let from_wrapped = super::unwrap_value(&wrapped);
+    let from_scalar = super::unwrap_value(&scalar);
+    let from_array = super::unwrap_value(&array);
+    let from_null = super::unwrap_value(&null);
+
+    // Assert — only the single-key object changes.
+    assert_eq!(from_wrapped, json!(42));
+    assert_eq!(from_scalar, scalar);
+    assert_eq!(from_array, array);
+    assert_eq!(from_null, Value::Null);
+}
+
+#[test]
+fn unwrap_value_multi_key_unchanged() {
+    // Arrange — an object with two keys is not a leaf wrapper.
+    let value = json!({"A": 1, "B": 2});
+
+    // Act
+    let unwrapped = super::unwrap_value(&value);
+
+    // Assert
+    assert_eq!(unwrapped, value);
+}
+
+#[test]
+fn capability_passthrough() {
+    // Arrange — the first callback parameters carry the capability.
+    let sent = Action::get_value("Device/Firewall/Config").to_wire(None);
+    let got = json!({
+        "callbacks": [{
+            "parameters": {
+                "value": {"Capability": 1},
+                "capability": {"name": true},
+            },
+        }],
+    });
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — capability is visible on the outcome beside the unwrapped value.
+    assert!(outcome.ok);
+    assert_eq!(outcome.capability, Some(json!({"name": true})));
+    assert_eq!(outcome.value, Some(json!(1)));
+    assert_eq!(outcome.parameters, None);
+}
+
+#[test]
+fn parse_action_non_get_value_empty_parameters() {
+    // Arrange — a successful `setValue` with no callback.
+    let sent = Action::set_value("Device/DeviceInfo/SerialNumber", json!(5)).to_wire(None);
+    let got = json!({});
+
+    // Act
+    let outcome = parse_outcome(&sent, &got);
+
+    // Assert — a non-`getValue` action exposes empty parameters and no value.
+    assert!(outcome.ok);
+    assert_eq!(outcome.parameters, Some(json!({})));
+    assert_eq!(outcome.value, None);
+    assert_eq!(outcome.capability, None);
+    assert_eq!(outcome.error, None);
 }
