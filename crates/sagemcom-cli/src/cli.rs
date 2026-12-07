@@ -4,8 +4,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use sagemcom_api::{
     ApiError, ApiMode, BoxFuture, Client, ClientConfig, EncryptionMethod, RandNonceSource,
     ReqwestTransport, TransportError,
@@ -13,6 +14,41 @@ use sagemcom_api::{
 use serde_json::Value;
 
 use crate::config::{self, ConfigFlags, HiddenPassword, LayeredSources, ResolvedConfig};
+
+/// Set the timeout that applies when `--timeout` is absent.
+const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
+
+/// Set the fallback for a hand-built [`GlobalArgs`] with an invalid timeout.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Select one output format.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    /// Write compact JSON.
+    #[default]
+    Json,
+    /// Write two-space indented JSON.
+    Pretty,
+    /// Write one JSON value per line.
+    Jsonl,
+    /// Write tab-separated rows.
+    Tsv,
+    /// Write the value without JSON quoting.
+    Raw,
+}
+
+/// Parse one positive, finite number of seconds.
+fn parse_timeout(value: &str) -> Result<f64, String> {
+    let seconds: f64 = value
+        .parse()
+        .map_err(|_| format!("`{value}` is not a number of seconds"))?;
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(format!(
+            "the timeout must be a positive finite number of seconds, got `{value}`"
+        ));
+    }
+    Ok(seconds)
+}
 
 /// Parse the top-level `sagemcom` command line.
 #[derive(Parser)]
@@ -46,17 +82,121 @@ pub enum Command {
         #[arg(help = "Set the XPath expression to read.")]
         xpath: String,
     },
+    /// Manage the host settings.
+    Host {
+        /// Select one host command.
+        #[command(subcommand)]
+        command: HostCommand,
+    },
+    /// Manage the Wi-Fi settings.
+    Wifi {
+        /// Select one Wi-Fi command.
+        #[command(subcommand)]
+        command: WifiCommand,
+    },
+    /// Manage the DHCP settings.
+    Dhcp {
+        /// Select one DHCP command.
+        #[command(subcommand)]
+        command: DhcpCommand,
+    },
+    /// Manage the port-forwarding rules.
+    Portfw {
+        /// Select one port-forwarding command.
+        #[command(subcommand)]
+        command: PortfwCommand,
+    },
+    /// Manage the DMZ settings.
+    Dmz {
+        /// Select one DMZ command.
+        #[command(subcommand)]
+        command: DmzCommand,
+    },
+    /// Manage the `UPnP` settings.
+    Upnp {
+        /// Select one `UPnP` command.
+        #[command(subcommand)]
+        command: UpnpCommand,
+    },
+    /// Manage the firewall settings.
+    Firewall {
+        /// Select one firewall command.
+        #[command(subcommand)]
+        command: FirewallCommand,
+    },
+    /// Manage the dynamic DNS settings.
+    Ddns {
+        /// Select one dynamic DNS command.
+        #[command(subcommand)]
+        command: DdnsCommand,
+    },
+    /// Run one diagnostic check.
+    Diag {
+        /// Select one diagnostic command.
+        #[command(subcommand)]
+        command: DiagCommand,
+    },
+    /// Manage the system settings.
+    System {
+        /// Select one system command.
+        #[command(subcommand)]
+        command: SystemCommand,
+    },
 }
 
+/// Select one host command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum HostCommand {}
+
+/// Select one Wi-Fi command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum WifiCommand {}
+
+/// Select one DHCP command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum DhcpCommand {}
+
+/// Select one port-forwarding command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum PortfwCommand {}
+
+/// Select one DMZ command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum DmzCommand {}
+
+/// Select one `UPnP` command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum UpnpCommand {}
+
+/// Select one firewall command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum FirewallCommand {}
+
+/// Select one dynamic DNS command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum DdnsCommand {}
+
+/// Select one diagnostic command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum DiagCommand {}
+
+/// Select one system command. No leaf is registered until its task lands.
+#[derive(Debug, Subcommand)]
+pub enum SystemCommand {}
+
 /// Hold the global flags that every command shares.
-#[derive(Default, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the root flags mirror the oracle options and stay flat for `--help`"
+)]
+#[derive(Args)]
 pub struct GlobalArgs {
     /// Set the modem host or URL.
     #[arg(long, value_name = "ADDRESS", global = true)]
     pub host: Option<String>,
 
     /// Set the GUI user name.
-    #[arg(long, value_name = "NAME", global = true)]
+    #[arg(short = 'u', long, value_name = "NAME", global = true)]
     pub user: Option<String>,
 
     /// Set the GUI password. Prefer an environment variable or a .env file.
@@ -78,6 +218,71 @@ pub struct GlobalArgs {
     /// Disable TLS certificate verification.
     #[arg(long, global = true)]
     pub insecure: bool,
+
+    /// Set the output format.
+    #[arg(short = 'o', long, value_name = "FORMAT", global = true)]
+    pub output: Option<Format>,
+
+    /// Set the comma-separated fields to keep.
+    #[arg(short = 'f', long, value_name = "FIELDS", global = true)]
+    pub fields: Option<String>,
+
+    /// Filter list rows with one `key` expression. Repeatable.
+    #[arg(short = 'w', long = "where", value_name = "EXPR", global = true)]
+    pub where_: Vec<String>,
+
+    /// Set the maximum number of list rows.
+    #[arg(short = 'n', long, value_name = "ROWS", global = true)]
+    pub limit: Option<usize>,
+
+    /// Do not redact passwords and keys.
+    #[arg(long, global = true)]
+    pub show_secrets: bool,
+
+    /// Print the actions instead of sending them.
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+
+    /// Confirm a delete or a disruptive action.
+    #[arg(short = 'y', long, global = true)]
+    pub yes: bool,
+
+    /// Set the HTTP timeout in seconds.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = DEFAULT_TIMEOUT_SECS,
+        value_parser = parse_timeout,
+        global = true
+    )]
+    pub timeout: f64,
+
+    /// Do not reuse the cached modem session.
+    #[arg(long, global = true)]
+    pub no_cache: bool,
+}
+
+impl Default for GlobalArgs {
+    fn default() -> Self {
+        Self {
+            host: None,
+            user: None,
+            password: None,
+            config: None,
+            env_file: None,
+            ca_cert: None,
+            insecure: false,
+            output: None,
+            fields: None,
+            where_: Vec::new(),
+            limit: None,
+            show_secrets: false,
+            dry_run: false,
+            yes: false,
+            timeout: DEFAULT_TIMEOUT_SECS,
+            no_cache: false,
+        }
+    }
 }
 
 impl fmt::Debug for GlobalArgs {
@@ -91,6 +296,15 @@ impl fmt::Debug for GlobalArgs {
             .field("env_file", &self.env_file)
             .field("ca_cert", &self.ca_cert)
             .field("insecure", &self.insecure)
+            .field("output", &self.output)
+            .field("fields", &self.fields)
+            .field("where_", &self.where_)
+            .field("limit", &self.limit)
+            .field("show_secrets", &self.show_secrets)
+            .field("dry_run", &self.dry_run)
+            .field("yes", &self.yes)
+            .field("timeout", &self.timeout)
+            .field("no_cache", &self.no_cache)
             .finish()
     }
 }
@@ -103,6 +317,18 @@ impl GlobalArgs {
             host: self.host.clone(),
             user: self.user.clone(),
             password: self.password.clone(),
+        }
+    }
+
+    /// Return the HTTP timeout as a duration.
+    ///
+    /// The value parser rejects a non-finite or non-positive value, so the
+    /// fallback only covers a [`GlobalArgs`] built by code without the parser.
+    #[must_use]
+    pub fn duration(&self) -> Duration {
+        match Duration::try_from_secs_f64(self.timeout) {
+            Ok(duration) if !duration.is_zero() => duration,
+            _ => DEFAULT_TIMEOUT,
         }
     }
 }
@@ -161,6 +387,16 @@ where
 {
     match command {
         Command::Get { xpath } => execute_get(resolved, xpath, fetch).await,
+        Command::Host { command } => match command {},
+        Command::Wifi { command } => match command {},
+        Command::Dhcp { command } => match command {},
+        Command::Portfw { command } => match command {},
+        Command::Dmz { command } => match command {},
+        Command::Upnp { command } => match command {},
+        Command::Firewall { command } => match command {},
+        Command::Ddns { command } => match command {},
+        Command::Diag { command } => match command {},
+        Command::System { command } => match command {},
     }
 }
 

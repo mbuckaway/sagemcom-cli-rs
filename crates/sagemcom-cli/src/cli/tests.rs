@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use clap::CommandFactory;
 use clap::Parser;
 use clap::error::ErrorKind;
+use clap::{CommandFactory, ValueEnum};
 use sagemcom_api::{ApiError, BoxFuture, ClientConfig, TransportError};
 use serde_json::{Value, json};
 
 use super::{
-    Cli, CliError, Command as CliCommand, GlobalArgs, NO_PASSWORD, ResolvedConfig, build_transport,
-    resolve_config, run_with,
+    Cli, CliError, Command as CliCommand, Format, GlobalArgs, NO_PASSWORD, ResolvedConfig,
+    build_transport, resolve_config, run_with,
 };
 use crate::config::{Config, ConfigFlags};
 
@@ -265,9 +266,17 @@ fn test_cli_help_shows_no_password_default() {
         .map(|error| error.to_string())
         .unwrap_or_default();
 
-    // Assert
-    assert!(help.contains("--password <PASSWORD>"));
-    assert!(!help.contains("default:"));
+    // Assert — the password has no default; the timeout does (30 s, like the
+    // oracle's `show_default`). Clap renders a long option's default on its own
+    // line, so inspect the block rather than the header line alone.
+    let password_block = help
+        .lines()
+        .skip_while(|line| !line.contains("--password"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!password_block.contains("default:"));
+    assert!(help.contains("[default: 30]"));
 }
 
 #[test]
@@ -625,4 +634,266 @@ fn test_cli_malformed_certificate_pem_is_usage_error() -> Result<(), Box<dyn std
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
     Ok(())
+}
+
+/// Set the ten group subcommands that the root registers.
+const GROUP_NAMES: [&str; 10] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+];
+
+/// Return the parsed output format for one `--output` value.
+fn parsed_output_format(value: &str) -> Option<Format> {
+    Cli::try_parse_from(["sagemcom", "get", "Device/X", "--output", value])
+        .ok()
+        .and_then(|cli| cli.global.output)
+}
+
+/// Return the clap exit code for one `--timeout` value.
+fn timeout_error_code(value: &str) -> Option<i32> {
+    let argument = format!("--timeout={value}");
+    Cli::try_parse_from(["sagemcom", argument.as_str(), "get", "Device/X"])
+        .err()
+        .map(|error| error.exit_code())
+}
+
+/// Return the duration that one hand-built timeout yields.
+fn duration_for(timeout: f64) -> Duration {
+    GlobalArgs {
+        timeout,
+        ..GlobalArgs::default()
+    }
+    .duration()
+}
+
+/// Return every subcommand name in the tree, sorted and with duplicates kept.
+fn command_tree_names() -> Vec<String> {
+    let root = Cli::command();
+    let mut names: Vec<String> = root
+        .get_subcommands()
+        .flat_map(|subcommand| {
+            std::iter::once(subcommand.get_name().to_owned()).chain(
+                subcommand
+                    .get_subcommands()
+                    .map(|child| child.get_name().to_owned()),
+            )
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn test_cli_format_parses() {
+    // Arrange
+    let values = ["json", "pretty", "jsonl", "tsv", "raw"];
+
+    // Act
+    let formats = values.map(parsed_output_format);
+
+    // Assert
+    assert_eq!(
+        formats,
+        [
+            Some(Format::Json),
+            Some(Format::Pretty),
+            Some(Format::Jsonl),
+            Some(Format::Tsv),
+            Some(Format::Raw),
+        ]
+    );
+}
+
+#[test]
+fn test_cli_format_default_is_json() {
+    // Arrange
+    let format = Format::default();
+
+    // Act
+    let name = format
+        .to_possible_value()
+        .map(|value| value.get_name().to_owned());
+
+    // Assert
+    assert_eq!(format, Format::Json);
+    assert_eq!(name.as_deref(), Some("json"));
+}
+
+#[test]
+fn test_cli_format_rejects_unknown() {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--output", "yaml"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_timeout_accepts_positive() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "--timeout", "12.5", "get", "Device/X"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.duration(), Duration::from_millis(12_500));
+    Ok(())
+}
+
+#[test]
+fn test_cli_timeout_rejects_zero_and_negative() {
+    // Arrange
+    let values = ["0", "-1"];
+
+    // Act
+    let codes = values.map(timeout_error_code);
+
+    // Assert
+    assert_eq!(codes, [Some(2), Some(2)]);
+}
+
+#[test]
+fn test_cli_timeout_rejects_non_finite() {
+    // Arrange
+    let values = ["inf", "NaN"];
+
+    // Act
+    let codes = values.map(timeout_error_code);
+
+    // Assert
+    assert_eq!(codes, [Some(2), Some(2)]);
+}
+
+#[test]
+fn test_cli_timeout_rejects_non_number() {
+    // Arrange
+    let value = "soon";
+
+    // Act
+    let code = timeout_error_code(value);
+
+    // Assert
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn test_cli_default_timeout_is_thirty_seconds() {
+    // Arrange
+    let global = GlobalArgs::default();
+
+    // Act
+    let duration = global.duration();
+
+    // Assert
+    assert_eq!(duration, Duration::from_secs(30));
+}
+
+#[test]
+fn test_cli_duration_falls_back_for_invalid_construction() {
+    // Arrange
+    let values = [0.0, -1.0, f64::NAN, f64::INFINITY];
+
+    // Act
+    let durations = values.map(duration_for);
+
+    // Assert
+    assert_eq!(durations, [Duration::from_secs(30); 4]);
+}
+
+#[test]
+fn test_cli_output_flag_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--output", "json"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.output, Some(Format::Json));
+    assert!(matches!(cli.command, CliCommand::Get { xpath } if xpath == "Device/X"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_short_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "get",
+        "Device/X",
+        "-o",
+        "tsv",
+        "-f",
+        "Device.Name",
+        "-w",
+        "a=1",
+        "-w",
+        "b=2",
+        "-n",
+        "5",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.output, Some(Format::Tsv));
+    assert_eq!(cli.global.fields.as_deref(), Some("Device.Name"));
+    assert_eq!(cli.global.where_, ["a=1".to_owned(), "b=2".to_owned()]);
+    assert_eq!(cli.global.limit, Some(5));
+    Ok(())
+}
+
+#[test]
+fn test_cli_write_and_cache_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "--show-secrets",
+        "--dry-run",
+        "-y",
+        "--no-cache",
+        "get",
+        "Device/X",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(cli.global.show_secrets);
+    assert!(cli.global.dry_run);
+    assert!(cli.global.yes);
+    assert!(cli.global.no_cache);
+    Ok(())
+}
+
+#[test]
+fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "-u", "ada", "get", "Device/X"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.user.as_deref(), Some("ada"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_command_tree_has_no_stub_leaf() {
+    // Arrange
+    let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
+    expected.push("get".to_owned());
+    expected.sort();
+
+    // Act
+    let names = command_tree_names();
+
+    // Assert
+    assert_eq!(names, expected);
 }

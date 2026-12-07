@@ -14,6 +14,64 @@ mod support;
 
 use support::{FakeModem, Fixture};
 
+/// Set the ten group subcommands that the root registers.
+const GROUP_NAMES: [&str; 10] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+];
+
+/// Set the output flags that the root registers.
+const OUTPUT_FLAGS: [&str; 9] = [
+    "--output",
+    "--fields",
+    "--where",
+    "--limit",
+    "--show-secrets",
+    "--dry-run",
+    "--yes",
+    "--timeout",
+    "--no-cache",
+];
+
+/// Return the group names that one help text lists at the start of a line.
+fn groups_in_help(help: &str) -> Vec<&'static str> {
+    GROUP_NAMES
+        .iter()
+        .copied()
+        .filter(|name| help.contains(&format!("\n  {name}")))
+        .collect()
+}
+
+/// Return the output flags that one help text lists.
+fn flags_in_help(help: &str) -> Vec<&'static str> {
+    OUTPUT_FLAGS
+        .iter()
+        .copied()
+        .filter(|flag| help.contains(flag))
+        .collect()
+}
+
+/// Return the group names whose `--help` exits zero.
+fn groups_with_help_exit_zero() -> Result<Vec<&'static str>, Box<dyn std::error::Error>> {
+    let mut passed = Vec::new();
+    for group in GROUP_NAMES {
+        let output = Command::cargo_bin("sagemcom")?
+            .args([group, "--help"])
+            .output()?;
+        if output.status.code() == Some(0) {
+            passed.push(group);
+        }
+    }
+    Ok(passed)
+}
+
+/// Return the exit code for one `--timeout` value.
+fn timeout_exit_code(timeout: &str) -> Result<Option<i32>, Box<dyn std::error::Error>> {
+    let output = Command::cargo_bin("sagemcom")?
+        .args(["--timeout", timeout, "get", "Device/X"])
+        .output()?;
+    Ok(output.status.code())
+}
+
 #[test]
 fn test_cli_root_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
@@ -201,5 +259,71 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
     assert!(message.contains("no password"));
     assert!(!message.contains("SAGEMCOM_PASSWORD="));
     assert!(!message.contains("--password="));
+    Ok(())
+}
+
+#[test]
+fn test_cli_root_help_lists_ten_groups() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut command = Command::cargo_bin("sagemcom")?;
+
+    // Act
+    let output = command.arg("--help").output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(groups_in_help(&stdout), GROUP_NAMES.to_vec());
+    Ok(())
+}
+
+#[test]
+fn test_cli_root_help_lists_output_flags() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut command = Command::cargo_bin("sagemcom")?;
+
+    // Act
+    let output = command.arg("--help").output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(flags_in_help(&stdout), OUTPUT_FLAGS.to_vec());
+    Ok(())
+}
+
+#[test]
+fn test_cli_group_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
+    // Act
+    let passed = groups_with_help_exit_zero()?;
+
+    // Assert
+    assert_eq!(passed, GROUP_NAMES.to_vec());
+    Ok(())
+}
+
+#[test]
+fn test_cli_global_flag_after_subcommand() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut command = Command::cargo_bin("sagemcom")?;
+
+    // Act
+    let output = command
+        .args(["get", "Device/X", "--output", "json", "--help"])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn test_cli_timeout_rejects_zero_and_negative() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let [zero, negative] = ["0", "-1"];
+
+    // Act
+    let codes = [timeout_exit_code(zero)?, timeout_exit_code(negative)?];
+
+    // Assert
+    assert_eq!(codes, [Some(2), Some(2)]);
     Ok(())
 }
