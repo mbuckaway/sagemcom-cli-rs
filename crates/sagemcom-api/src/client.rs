@@ -640,7 +640,12 @@ impl<T: Transport> Client<T> {
         let RestBody::Json(data) = body else {
             return Err(ApiError::Unknown(INVALID_DEVICE_RESPONSE.to_owned()));
         };
-        let Some(device) = data.pointer("/0/device").filter(|value| value.is_object()) else {
+        let Some(device) = data
+            .as_array()
+            .and_then(|entries| entries.first())
+            .and_then(|entry| entry.get("device"))
+            .filter(|value| value.is_object())
+        else {
             return Err(ApiError::Unknown(INVALID_DEVICE_RESPONSE.to_owned()));
         };
         let text = |key: &str| device.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -1013,13 +1018,13 @@ fn first_value<'map>(map: &'map Map<String, Value>, keys: &[&str]) -> Option<&'m
 /// the oracle's five affirmative tokens.
 fn to_bool(value: Option<&Value>) -> bool {
     match value {
+        None | Some(Value::Null | Value::Array(_) | Value::Object(_)) => true,
         Some(Value::Bool(value)) => *value,
-        Some(value) if value.is_number() => value.as_f64().is_some_and(|number| number != 0.0),
+        Some(Value::Number(number)) => number.as_f64() != Some(0.0),
         Some(Value::String(text)) => matches!(
             text.trim().to_lowercase().as_str(),
             "1" | "true" | "yes" | "on" | "up"
         ),
-        None | Some(_) => true,
     }
 }
 
@@ -1039,7 +1044,21 @@ fn is_unsupported_rest_endpoint(error: &ApiError, endpoint: &str) -> bool {
                 .and_then(Value::as_str)
                 == Some(endpoint)
         }),
-        _ => false,
+        ApiError::Authentication(_)
+        | ApiError::AccessRestriction(_)
+        | ApiError::NonWritableParameter(_)
+        | ApiError::UnknownPath(_)
+        | ApiError::MaximumSessionCount
+        | ApiError::LoginRetry(_)
+        | ApiError::InvalidSession(_)
+        | ApiError::Unauthorized(_)
+        | ApiError::Unknown(_)
+        | ApiError::Connection(_)
+        | ApiError::Timeout
+        | ApiError::LoginTimeout
+        | ApiError::Tls(_)
+        | ApiError::Protocol(_)
+        | ApiError::NotSupportedInRest(_) => false,
     }
 }
 
@@ -1167,9 +1186,7 @@ fn build_rest_device(entry: &Map<String, Value>, interface_type: Option<String>)
 fn decode_rest_200(headers: &[(String, String)], body: String) -> RestBody {
     let is_json = headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case(CONTENT_TYPE_HEADER)
-            && value
-                .to_ascii_lowercase()
-                .contains(JSON_CONTENT_TYPE_MARKER)
+            && is_json_content_type(&value.to_ascii_lowercase())
     });
     if !is_json {
         return RestBody::Text(body);
@@ -1178,6 +1195,15 @@ fn decode_rest_200(headers: &[(String, String)], body: String) -> RestBody {
         Ok(value) => RestBody::Json(value),
         Err(_) => RestBody::Text(body),
     }
+}
+
+/// Return whether a lower-cased content type names JSON.
+///
+/// `application/json` covers the plain type and its parameters; a
+/// structured-syntax suffix such as `application/vnd.x+json` names JSON too.
+fn is_json_content_type(content_type: &str) -> bool {
+    content_type.contains(JSON_CONTENT_TYPE_MARKER)
+        || content_type.contains(JSON_SUFFIX_CONTENT_TYPE_MARKER)
 }
 
 /// Build the legacy endpoint URL.
@@ -1290,7 +1316,7 @@ const INVALID_DEVICE_RESPONSE: &str = "Invalid response from /api/v1/device";
 /// `ModelNumber` fills `model_name`, and `ProductClass` fills both
 /// `model_number` and `product_class`, exactly like the oracle's dict.
 const DEVICE_INFO_FALLBACK_PATHS: [(&str, &str); 6] = [
-    ("mac_address", "Device/DeviceInfo/MACAddress"),
+    ("mac_address", DEVICE_INFO_MAC_XPATH),
     ("model_name", "Device/DeviceInfo/ModelNumber"),
     ("model_number", "Device/DeviceInfo/ProductClass"),
     ("product_class", "Device/DeviceInfo/ProductClass"),
@@ -1303,6 +1329,9 @@ const CONTENT_TYPE_HEADER: &str = "content-type";
 
 /// Set the content-type marker that selects the JSON decoder.
 const JSON_CONTENT_TYPE_MARKER: &str = "application/json";
+
+/// Set the structured-syntax suffix that also selects the JSON decoder.
+const JSON_SUFFIX_CONTENT_TYPE_MARKER: &str = "+json";
 
 /// Decode the reply body the way the oracle does.
 ///

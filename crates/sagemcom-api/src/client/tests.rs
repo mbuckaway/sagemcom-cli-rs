@@ -469,11 +469,16 @@ async fn api_get_value_roundtrip() {
 
 #[tokio::test]
 async fn get_value_by_xpath_reserved_byte_encoding() {
-    // Arrange — every printable ASCII byte. The oracle keeps the RFC 3986
-    // unreserved bytes and the explicit safe set `/=[]'@"`; every other
-    // printable byte is `%XX` with upper-case hex (`client.py:678`).
-    let xpath: String = (0x20u8..=0x7e).map(char::from).collect();
-    let expected = r#"%20%21"%23%24%25%26'%28%29%2A%2B%2C-./0123456789%3A%3B%3C=%3E%3F@ABCDEFGHIJKLMNOPQRSTUVWXYZ[%5C]%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D~"#;
+    // Arrange — every printable ASCII byte, plus NUL, unit separator and DEL,
+    // which have no printable form. The oracle keeps the RFC 3986 unreserved
+    // bytes and the explicit safe set `/=[]'@"`; every other byte is `%XX`
+    // with upper-case hex (`client.py:678`).
+    let mut xpath: String = (0x20u8..=0x7e).map(char::from).collect();
+    xpath.push('\u{0}');
+    xpath.push('\u{1f}');
+    xpath.push('\u{7f}');
+    let printable = r#"%20%21"%23%24%25%26'%28%29%2A%2B%2C-./0123456789%3A%3B%3C=%3E%3F@ABCDEFGHIJKLMNOPQRSTUVWXYZ[%5C]%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D~"#;
+    let expected = format!("{printable}%00%1F%7F");
     let transport = RecordingTransport::new(vec![ok_response(fixture("xpath_value.json"))]);
     let recorder = transport.recorder();
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
@@ -491,7 +496,10 @@ async fn get_value_by_xpath_reserved_byte_encoding() {
         .and_then(Value::as_array)
         .and_then(|actions| actions.first())
         .expect("one action");
-    assert_eq!(action.get("xpath").and_then(Value::as_str), Some(expected));
+    assert_eq!(
+        action.get("xpath").and_then(Value::as_str),
+        Some(expected.as_str())
+    );
 }
 
 #[tokio::test]
@@ -754,6 +762,10 @@ async fn set_value_coercion_table() {
         ("neg".to_owned(), json!(-7)),
         ("float".to_owned(), json!(1.0)),
         ("text".to_owned(), json!("hello")),
+        ("empty".to_owned(), json!("")),
+        ("utf8".to_owned(), json!("héllo")),
+        ("i64_min".to_owned(), json!(i64::MIN)),
+        ("i64_max".to_owned(), json!(i64::MAX)),
     ];
 
     // Act
@@ -781,7 +793,47 @@ async fn set_value_coercion_table() {
             Some("-7"),
             Some("1.0"),
             Some("hello"),
+            Some(""),
+            Some("héllo"),
+            Some("-9223372036854775808"),
+            Some("9223372036854775807"),
         ]
+    );
+}
+
+#[tokio::test]
+async fn set_value_by_xpath_posts_one_action() {
+    // Arrange — the singular setter is the oracle's one-entry form of the
+    // plural write (`client.py:690-697`), so it posts one `setValue` action
+    // with id 0 and the `str(value)` coercion.
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new()))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client
+        .set_value_by_xpath("Device/WiFi/Radios/Radio[@uid='1']/Enable", &json!(true))
+        .await;
+
+    // Assert
+    assert!(result.is_ok());
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let actions = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    assert_eq!(actions.len(), 1);
+    let action = actions.first().expect("one action");
+    assert_eq!(action.get("id").and_then(Value::as_u64), Some(0));
+    assert_eq!(
+        action.get("method").and_then(Value::as_str),
+        Some("setValue")
+    );
+    assert_eq!(
+        action.pointer("/parameters/value").and_then(Value::as_str),
+        Some("True")
     );
 }
 
@@ -1413,6 +1465,25 @@ async fn device_info_rest_missing_mac_is_allowed() {
 }
 
 #[tokio::test]
+async fn rest_device_info_non_array_is_unknown() {
+    // Arrange — an object carrying a `"0"` key is not the expected array
+    // payload, so the read must not treat it as one (`client.py:745-768`).
+    let payload = json!({"0": {"device": {"serialnumber": "SN1"}}}).to_string();
+    let transport = RecordingTransport::new(vec![json_response(&payload)]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_device_info().await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::Unknown(_))));
+}
+
+#[tokio::test]
 async fn hosts_fixture() {
     // Arrange — the committed `getValue Device/Hosts/Hosts` reply. The oracle
     // asks for the interface capability flag and walks the returned list with
@@ -1500,6 +1571,62 @@ async fn port_mappings_synthetic() {
             .pointer("/actions/0/xpath")
             .and_then(Value::as_str),
         Some("Device/NAT/PortMappings")
+    );
+}
+
+#[tokio::test]
+async fn port_mappings_relogin_retries_once() {
+    // Arrange — the read reports an invalid session. The oracle decorates
+    // `get_port_mappings` with the one-re-login auth layer (`client.py:836-846`),
+    // so the read logs in once and retries once.
+    let mappings: Value =
+        serde_json::from_slice(&fixture("port_mappings_synthetic.json")).expect("fixture is JSON");
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![no_err_action(json!({"value": mappings}))],
+        )),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client.get_port_mappings().await;
+
+    // Assert — the login sits between the two reads, and the retried read
+    // carries the fresh session id.
+    let port_mappings = result.expect("the retried read succeeds");
+    assert_eq!(port_mappings.len(), 2);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let methods = requests
+        .iter()
+        .map(|request| {
+            request_body(request)
+                .pointer("/actions/0/method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        vec![
+            Some("getValue".to_owned()),
+            Some("logIn".to_owned()),
+            Some("getValue".to_owned()),
+        ]
+    );
+    assert_eq!(
+        request_body(requests.get(2).expect("the retried read"))
+            .get("session-id")
+            .and_then(Value::as_i64),
+        Some(12_345)
     );
 }
 
@@ -3270,6 +3397,30 @@ async fn rest_200_empty_json_content_type_is_text() {
 
     // Assert — the oracle's JSONDecodeError falls back to `response.text()`.
     assert_eq!(result, Ok(RestBody::Text(String::new())));
+}
+
+#[tokio::test]
+async fn rest_200_suffix_json_content_type_is_json() {
+    // Arrange — a structured-syntax content type names JSON, so the body
+    // decodes rather than returning as text.
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("content-type", "application/vnd.x+json")],
+        br#"{"ok":true}"#,
+    )]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(RestBody::Json(json!({"ok": true}))));
 }
 
 #[tokio::test]

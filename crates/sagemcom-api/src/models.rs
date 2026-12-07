@@ -121,19 +121,33 @@ pub struct Device {
 
 impl Device {
     /// Return the unique device identifier: the upper-case physical address.
+    ///
+    /// The oracle treats an empty address as absent
+    /// (`phys_address.upper() if phys_address else None`, `models.py:35-46`),
+    /// so an empty string reads as `None`.
     #[must_use]
     pub fn id(&self) -> Option<String> {
         self.phys_address
             .as_ref()
+            .filter(|address| !address.is_empty())
             .map(|address| address.to_uppercase())
     }
 
     /// Return the device name: `user_host_name`, else `host_name`.
+    ///
+    /// The oracle's `user_host_name or host_name` skips an empty user host name
+    /// and treats an empty host name as absent too (`models.py:35-46`).
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.user_host_name
             .as_deref()
-            .or_else(|| self.host_name.as_ref().and_then(Value::as_str))
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                self.host_name
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+            })
     }
 }
 
@@ -323,14 +337,21 @@ pub struct SpeedTestResult {
 #[must_use]
 pub(crate) fn format_timestamp(epoch: i64, offset_secs: i64) -> String {
     let shifted = epoch.saturating_add(offset_secs);
-    let days = shifted.div_euclid(86_400);
-    let seconds = shifted.rem_euclid(86_400);
+    let days = shifted.div_euclid(SECONDS_PER_DAY);
+    let seconds = shifted.rem_euclid(SECONDS_PER_DAY);
     let (year, month, day) = civil_from_days(days);
-    let hour = seconds / 3_600;
-    let minute = seconds % 3_600 / 60;
-    let second = seconds % 60;
+    let hour = seconds / SECONDS_PER_HOUR;
+    let minute = seconds % SECONDS_PER_HOUR / SECONDS_PER_MINUTE;
+    let second = seconds % SECONDS_PER_MINUTE;
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
+
+/// Set the seconds in one day.
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Set the seconds in one hour.
+const SECONDS_PER_HOUR: i64 = 3_600;
+/// Set the seconds in one minute.
+const SECONDS_PER_MINUTE: i64 = 60;
 
 /// Convert days since 1970-01-01 to a proleptic Gregorian civil date.
 ///

@@ -352,6 +352,10 @@ Rules:
 - Every optional model field is `Option<T>`. Missing stays missing; do not invent defaults.
 - **Do not** use `deny_unknown_fields`. The oracle's `**kwargs` constructors silently drop
   unknown keys (`models.py:54,117,157`).
+- The typed models reject a wrong-typed leaf (for example `"active": "true"` fails `Device`
+  deserialization) where the oracle's dynamic `**kwargs` constructor stores the leaf verbatim
+  (`models.py:54,117,157`). This deliberate divergence is recorded here and pinned by
+  `device_wrong_typed_leaf_is_rejected`.
 - `DeviceInfo.mac_address` is `Option<String>` in the model. The oracle's required-MAC guard runs
   after the aggregate read has already returned, so it fires only on the legacy per-leaf fallback;
   the REST `/api/v1/device` branch passes `mac_address` through and may return `None`

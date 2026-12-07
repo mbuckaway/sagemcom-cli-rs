@@ -104,9 +104,9 @@ not part of the oracle contract; it is recorded so a re-capture can be reproduce
   commit SHAs above plus the module SHA-256 values below; `docs/source-inventory.md` is the
   human-readable index of the same tree.
 - Fixture root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`).
-- Fixture manifest: `fixtures/python-sagemcom-api/manifest.json` exists and verifies 11 fixtures
-  (schema 1, both pins, per-fixture SHA-256/bytes/kind/capture/source assertion). §5.1 and §8
-  record the same.
+- Fixture manifest: `fixtures/python-sagemcom-api/manifest.json` exists and verifies 13 fixtures
+  (11 oracle + 2 synthesized; schema 1, both pins, per-fixture
+  SHA-256/bytes/kind/capture/source assertion). §5.1 and §8 record the same.
 - Source module hashes at the pin (SHA-256, computed 2026-12-05):
 
 | Module | SHA-256 |
@@ -239,7 +239,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | api | auth | `get_encryption_method()` → `EncryptionMethod` or `None`; probes `MD5 → MD5_NONCE → SHA512`, skips `NONE`, stops on lockout; REST returns `NONE`; resets session after success | `client.py:594`; pin: `PT test_encryption_method.py:11 test_detection_stops_when_router_locks_login`, `:23 test_detection_moves_on_after_authentication_error`; `PT test_client_basic.py:485`, `:504`, `:519`, `:540` | `client.rs::detect_encryption_method` | `-P unit: api_encryption_probe_order`; `-P unit: api_encryption_lockout_stops`; `-P unit: api_encryption_probe_no_match_returns_none`; `-P unit: api_encryption_probe_auto_detects_rest` | semantic | match | Probe order and stop condition are behaviour; digest bytes are covered by the auth rows. `LoginRetryErrorException` is not caught in the loop, so it propagates and stops probing (`client.py:623-630`). RE2 RT31 promotes this row: the probe order, the lockout stop, the no-match `None` and the AUTO→REST detection are asserted; `api_encryption_probe_resets_session` also pins the post-success reset and `api_encryption_probe_rest_returns_none` the REST `NONE`. |
 | api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: get_value_by_xpath_reserved_byte_encoding`; `-P unit: get_value_by_xpath_replays_xpath_value`; `-P unit: test_xpath_percent_encoding_uses_oracle_safe_set`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. RE0 RT13 promotes this row on the safe-set expectation authored from the oracle at `client.py:678`; RE3 RT35 adds the committed `xpath_value` replay and the reserved-byte encoding test, both in the `-P unit` gate. |
 | api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: get_values_by_xpaths_mixed_errors` | byte | match | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). RE3 RT36 promotes this row: the mixed-error reply returns the good values and suppresses the unknown path, and the action ids follow input order. |
-| api | client | `set_value_by_xpath(xpath, value)` → reply; one `setValue` action; `parameters.value = str(value)` | `client.py:690`; pin: `PT test_client_basic.py:1236 test_set_value_by_xpath_still_raises_action_errors` | `client.rs::set_value_by_xpath` | `-P unit: set_value_coercion_table` | semantic | match | `[D]` action shape; no oracle fixture. Float condition (a) applies when the value is a float; the test includes one. RE3 RT37 promotes this row; the tier drops from `byte` to `semantic` because the float spelling is unproven (`PARITY.md` §7.3 `BLOCKING: byte float formatting is unproven`), so the coercion table asserts the spelling without a byte claim. |
+| api | client | `set_value_by_xpath(xpath, value)` → reply; one `setValue` action; `parameters.value = str(value)` | `client.py:690`; pin: `PT test_client_basic.py:1236 test_set_value_by_xpath_still_raises_action_errors` | `client.rs::set_value_by_xpath` | `-P unit: set_value_coercion_table`; `-P unit: set_value_by_xpath_posts_one_action` | semantic | match | `[D]` action shape; no oracle fixture. Float condition (a) applies when the value is a float; the coercion table includes one, plus the empty, multi-byte and `i64` extremes. `set_value_by_xpath_posts_one_action` pins the singular entry point: one `setValue` action, id 0, the coerced value. RE3 RT37 promotes this row; the tier drops from `byte` to `semantic` because the float spelling is unproven (`PARITY.md` §7.3 `BLOCKING: byte float formatting is unproven`), so the coercion table asserts the spelling without a byte claim. |
 | api | client | `set_values_by_xpaths({xpath: value})` → reply; one `setValue` action per entry, ids in input order; `str(value)` | `client.py:710`; pin: none direct; covered by `PT test_client_basic.py:1236` | `client.rs::set_values_by_xpaths` | `-P unit: set_values_action_order` | semantic | match | `[D]` action order and `str()` coercion; no direct oracle test. RE3 RT37 promotes this row; the tier drops from `byte` to `semantic` for the same unproven float spelling (`PARITY.md` §7.3 `BLOCKING: byte float formatting is unproven`), and the test asserts the action order with the coercion table. |
 | api | client | `get_device_info()` → `DeviceInfo`; legacy aggregate `Device/DeviceInfo` with per-leaf fallback and `mac_address` required; REST `GET /api/v1/device` | `client.py:743`; pin: `PT test_client_basic.py:1108 test_get_device_info_falls_back_when_aggregate_path_unknown`, `:1255 test_get_device_info_fallback_requires_mac_address`; REST `:636`, `:659` | `client.rs::get_device_info` | `-P unit: device_info_aggregate_fixture`; `-P unit: device_info_fallback_partial` | semantic | match | `[F]` `device_info_fallback_partial`; `[F]` `device_info` is committed but **no source test asserts it** (`PTC:56` defines it, unused). RE3 RT42 promotes this row: the committed aggregate reply parses into `DeviceInfo`, the partial fallback fills the readable leaves, and a missing MAC fails; the REST `GET /api/v1/device` path is asserted mock-only and stays under the §7.3 REST blocker. |
 | api | client | `get_hosts(only_active=false)` → `[Device]`; legacy `Device/Hosts/Hosts` with `capability-flags.interface`; REST `/api/v1/home` then `/api/v1/hosts` | `client.py:805`; pin: REST tests `PT test_client_basic.py:693`, `:764`, `:819`, `:873`, `:890`, `:915`, `:934`; legacy `get_hosts` unasserted | `client.rs::get_hosts` | `-P unit: hosts_fixture` | semantic | match | `[F]` `hosts` is committed but **no source test asserts it** (`PTC:62`, unused). RE3 RT43 promotes this row: the committed host list parses into `Device`, the active filter keeps only active hosts, and the REST `/api/v1/home` shape falls back to `/api/v1/hosts`; the REST half stays under the §7.3 mock-only blocker. |
@@ -568,9 +568,10 @@ synthesized case; a leaf with no fixture and no gate test is `unverified` and bl
 
 ### 5.1 Committed fixture inventory
 
-Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). The 11 files are copied from the oracle's
-`tests/fixtures/` (MIT test data). SHA-256 was computed on 2026-12-05; `manifest.json` exists and
-records these values for all 11 fixtures (§5.3 step 3, §8 item 2).
+Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). Of the 13 files, 11 are copied from the
+oracle's `tests/fixtures/` (MIT test data) and two are synthesized shapes (§5.6). SHA-256 was
+computed on 2026-12-05; `manifest.json` exists and records these values for all 13 fixtures
+(§5.3 step 3, §8 item 2).
 
 | Fixture | Bytes | SHA-256 | Source assertion | Kind | Rows it serves |
 |---|---:|---|---|---|---|
@@ -663,7 +664,7 @@ The manifest entry records at least:
 
 `kind` is `oracle` (source test/harness), `live-readonly` (a read-only live call), or
 `synthesized` (a shape fixture with no oracle; it cannot flip a `match` row). `manifest.json` exists
-and records all 11 fixtures; `scripts/fixtures-verify.sh` verifies them offline.
+and records all 13 fixtures; `scripts/fixtures-verify.sh` verifies them offline.
 
 **Step 4 — Verify offline.** `scripts/fixtures-verify.sh` reads the manifest, recomputes SHA-256 for
 every fixture, fails on mismatch, missing, or extra files, and makes no network call. The script

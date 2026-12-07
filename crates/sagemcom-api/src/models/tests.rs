@@ -3,7 +3,7 @@
 //! Unit tests for the model layer: the pinned pyhumps decamelize walker, the
 //! four `PARITY.md` §3.4 models, and the oracle model assertions.
 //!
-//! The §3.4 suite anchor is `model_suite_fixtures_cover_every_section_row`: it
+//! The §3.4 suite anchor is `model_suite_fixtures_cover_implemented_rows`: it
 //! proves every model row has a committed fixture that parses, and that the
 //! two synthesized fixtures are labelled `kind: "synthesized"` in the
 //! manifest. The named row tests it anchors are `device_parses_hosts_fixture`
@@ -334,7 +334,7 @@ fn device_info_parses_fixture() {
 }
 
 #[test]
-fn model_suite_fixtures_cover_every_section_row() {
+fn model_suite_fixtures_cover_implemented_rows() {
     // Arrange — one committed fixture per `PARITY.md` §3.4 model row.
     let hosts = fixture("hosts.json");
     let device_value = decamelized_pointer(&hosts, "/reply/actions/0/callbacks/0/parameters/value");
@@ -582,6 +582,53 @@ fn device_derived_id_and_name() {
     assert_eq!(Device::default().name(), None);
 }
 
+#[test]
+fn device_derived_id_and_name_empty_strings() {
+    // Arrange — the oracle treats an empty physical address as absent
+    // (`phys_address.upper() if phys_address else None`) and an empty
+    // `user_host_name` as falsy (`user_host_name or host_name`)
+    // (`models.py:35-46`).
+    let empty_everything = Device {
+        phys_address: Some(String::new()),
+        user_host_name: Some(String::new()),
+        host_name: Some(json!("")),
+        ..Device::default()
+    };
+    let empty_user_name = Device {
+        phys_address: Some("11:22:33:aa:bb:cc".to_owned()),
+        user_host_name: Some(String::new()),
+        host_name: Some(json!("router")),
+        ..Device::default()
+    };
+
+    // Act and Assert
+    assert_eq!(empty_everything.id(), None);
+    assert_eq!(empty_everything.name(), None);
+    assert_eq!(empty_user_name.id(), Some("11:22:33:AA:BB:CC".to_owned()));
+    assert_eq!(empty_user_name.name(), Some("router"));
+}
+
+#[test]
+fn device_wrong_typed_leaf_is_rejected() {
+    // Arrange — the oracle's dynamic `**kwargs` constructor stores the wire
+    // leaf verbatim, so `"true"` would land in `Device.active`. The typed
+    // model rejects the wrong type (recorded divergence, `DESIGN.md` §5.2).
+    let value = json!({
+        "uid": 1,
+        "phys_address": "AA:BB:CC:DD:EE:FF",
+        "active": "true",
+    });
+
+    // Act
+    let result = serde_json::from_value::<Device>(value);
+
+    // Assert
+    assert!(
+        result.is_err(),
+        "a string `active` must not parse as a bool"
+    );
+}
+
 /// Set the first speed-test row's epoch from `speed_test_results_synthetic.json`.
 const SPEEDTEST_EPOCH: i64 = 1_700_000_000;
 /// Set the UTC rendering of [`SPEEDTEST_EPOCH`] at offset zero.
@@ -735,6 +782,20 @@ fn speedtest_timestamp_utc() {
 }
 
 #[test]
+fn speedtest_timestamp_extremes() {
+    // Act — the shift saturates, so both extremes render without a panic.
+    let max = format_timestamp(i64::MAX, i64::MAX);
+    let min = format_timestamp(i64::MIN, i64::MIN);
+
+    // Assert — saturation pins the output to the unshifted extreme, and the
+    // clock fields stay in range.
+    assert_eq!(max, format_timestamp(i64::MAX, 0));
+    assert_eq!(min, format_timestamp(i64::MIN, 0));
+    assert_eq!(max.matches(':').count(), 2);
+    assert_eq!(min.matches(':').count(), 2);
+}
+
+#[test]
 fn speedtest_timestamp_applies_offset() {
     // Act and Assert — RD-3's explicit offset moves the wall clock, never the
     // host timezone.
@@ -778,18 +839,35 @@ fn parse_bool_rejects_unknown() {
 }
 
 #[test]
-fn port_mapping_requires_uid_enable() {
-    // Arrange — each required field is omitted in turn.
+fn port_mapping_requires_uid() {
+    // Arrange — the required `uid` field is omitted.
     let missing_uid = json!({"enable": true});
+
+    // Act
+    let error = serde_json::from_value::<PortMapping>(missing_uid)
+        .expect_err("a mapping without uid is rejected");
+
+    // Assert — the error names the exact missing field.
+    assert!(
+        error.to_string().contains("missing field `uid`"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn port_mapping_requires_enable() {
+    // Arrange — the required `enable` field is omitted.
     let missing_enable = json!({"uid": 1});
 
     // Act
-    let uid_result = serde_json::from_value::<PortMapping>(missing_uid);
-    let enable_result = serde_json::from_value::<PortMapping>(missing_enable);
+    let error = serde_json::from_value::<PortMapping>(missing_enable)
+        .expect_err("a mapping without enable is rejected");
 
-    // Assert
-    assert!(uid_result.is_err());
-    assert!(enable_result.is_err());
+    // Assert — the error names the exact missing field.
+    assert!(
+        error.to_string().contains("missing field `enable`"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

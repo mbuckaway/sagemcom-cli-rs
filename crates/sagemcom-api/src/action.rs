@@ -177,12 +177,12 @@ impl WireAction {
     /// Build the oracle `getValue` action with the caller's read options
     /// (`client.py:676-684`).
     ///
-    /// The oracle sends `options if options else {}`, so an absent or JSON
-    /// null options value becomes an empty object.
+    /// The oracle sends `options if options else {}`, so an absent or falsy
+    /// options value becomes an empty object.
     #[must_use]
     pub fn get_value_with_options(xpath: &str, options: Option<&Value>) -> Self {
         let options = match options {
-            Some(value) if !value.is_null() => value.clone(),
+            Some(value) if is_truthy(value) => value.clone(),
             _ => Value::Object(serde_json::Map::new()),
         };
         Self {
@@ -204,12 +204,12 @@ impl WireAction {
     /// Build the oracle `setValue` action with the caller's write options
     /// (`client.py:718-727`).
     ///
-    /// The oracle sends `options if options else {}`, so an absent or JSON
-    /// null options value becomes an empty object.
+    /// The oracle sends `options if options else {}`, so an absent or falsy
+    /// options value becomes an empty object.
     #[must_use]
     pub fn set_value_with_options(xpath: &str, value: &str, options: Option<&Value>) -> Self {
         let options = match options {
-            Some(raw) if !raw.is_null() => raw.clone(),
+            Some(raw) if is_truthy(raw) => raw.clone(),
             _ => Value::Object(serde_json::Map::new()),
         };
         Self {
@@ -220,12 +220,21 @@ impl WireAction {
             options: Some(options),
         }
     }
+}
 
-    /// Build the oracle `setValue` action without write options
-    /// (`client.py:718-727`).
-    #[must_use]
-    pub fn set_value(xpath: &str, value: &str) -> Self {
-        Self::set_value_with_options(xpath, value, None)
+/// Return whether Python's `if value` would accept the value.
+///
+/// The oracle sends `options if options else {}` (`client.py:679,723`), so
+/// every falsy value — null, `false`, zero, the empty string, an empty list or
+/// an empty object — becomes an empty object on the wire.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(object) => !object.is_empty(),
     }
 }
 
