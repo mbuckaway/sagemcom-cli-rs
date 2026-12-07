@@ -391,12 +391,9 @@ impl<T: Transport> Client<T> {
     /// strings. The typed decamelize mapping belongs to the model layer, so
     /// this method does not apply it.
     ///
-    /// The oracle's auth layer wraps the plural read (`client.py:653-663`), so
-    /// this method inherits it: when the read fails with a re-login trigger
-    /// (`Authentication`, `LoginRetry`, `LoginTimeout` or `InvalidSession`),
-    /// it logs in once and retries the read once. A second failure propagates
-    /// unchanged, and a successful read never logs in. The layer sits outside
-    /// the transport retry loop.
+    /// This is the oracle's one-entry form of
+    /// [`Self::get_values_by_xpaths`] (`client.py:642-651`), so it inherits the
+    /// same one-re-login retry layer.
     ///
     /// # Errors
     ///
@@ -411,31 +408,96 @@ impl<T: Transport> Client<T> {
                 "get_value_by_xpath is not available with REST API mode".to_owned(),
             ));
         }
-        match self.read_value(xpath).await {
+        let xpaths = [("value".to_owned(), xpath.to_owned())];
+        let values = self.get_values_by_xpaths(&xpaths, None, false).await?;
+        match values.into_iter().next() {
+            Some((_, value)) => Ok(value),
+            None => Err(ApiError::Protocol(
+                "reply has no parameters.value".to_owned(),
+            )),
+        }
+    }
+
+    /// Return the raw values of several xpath expressions
+    /// (`client.py:664-688`).
+    ///
+    /// Each `(key, xpath)` pair emits one `getValue` action in input order, and
+    /// [`EnvelopeBody::new`] numbers the actions by that position. The result
+    /// repeats the input order, so the caller can destructure without a map.
+    /// An action without a callback (an unknown path suppressed by
+    /// `ignore_unknown_paths`) reads as [`Value::Null`].
+    ///
+    /// The oracle's auth layer wraps this read (`client.py:653-663`): when the
+    /// read fails with a re-login trigger (`Authentication`, `LoginRetry`,
+    /// `LoginTimeout` or `InvalidSession`), it logs in once and retries the
+    /// read once. A second failure propagates unchanged, and a successful read
+    /// never logs in. The layer sits outside the transport retry loop.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
+    /// the oracle's `__ensure_legacy_api` rejects a legacy-only method
+    /// (`client.py:587-592`). Return [`ApiError`] for an HTTP status, a reply
+    /// error, a transport failure, an undecodable reply, a present callback
+    /// without a value, or a failed re-login.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the three arguments are the oracle's xpaths, options and suppression flag"
+    )]
+    pub async fn get_values_by_xpaths(
+        &mut self,
+        xpaths: &[(String, String)],
+        options: Option<Value>,
+        ignore_unknown_paths: bool,
+    ) -> Result<Vec<(String, Value)>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_values_by_xpaths is not available with REST API mode".to_owned(),
+            ));
+        }
+        match self
+            .read_values(xpaths, options.as_ref(), ignore_unknown_paths)
+            .await
+        {
             Err(error) if error.is_relogin_trigger() => {
                 self.login().await?;
-                self.read_value(xpath).await
+                self.read_values(xpaths, options.as_ref(), ignore_unknown_paths)
+                    .await
             }
             result => result,
         }
     }
 
-    /// Perform one xpath read without the auth re-login layer.
-    async fn read_value(&mut self, xpath: &str) -> Result<Value, ApiError> {
+    /// Perform one multi-xpath read without the auth re-login layer.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the read forwards the caller's xpaths, options and suppression flag"
+    )]
+    async fn read_values(
+        &mut self,
+        xpaths: &[(String, String)],
+        options: Option<&Value>,
+        ignore_unknown_paths: bool,
+    ) -> Result<Vec<(String, Value)>, ApiError> {
+        let actions = xpaths
+            .iter()
+            .map(|(_, xpath)| WireAction::get_value_with_options(xpath, options))
+            .collect();
         let reply = self
             .send(
-                vec![WireAction::get_value(xpath)],
+                actions,
                 SendOptions {
                     priority: false,
-                    ignore_unknown_paths: false,
+                    ignore_unknown_paths,
                     policy: RetryPolicy::Full,
                 },
             )
             .await?;
-        reply
-            .pointer("/reply/actions/0/callbacks/0/parameters/value")
-            .cloned()
-            .ok_or_else(|| ApiError::Protocol("reply has no parameters.value".to_owned()))
+        xpaths
+            .iter()
+            .enumerate()
+            .map(|(index, (key, _))| Ok((key.clone(), action_value(&reply, index)?)))
+            .collect()
     }
 
     /// Advance the request counters and send one envelope.
@@ -560,6 +622,22 @@ impl<T: Transport> Client<T> {
             ),
         }
     }
+}
+
+/// Extract the value of one action from a read reply (`client.py:217-230`).
+///
+/// A suppressed unknown path has no callback, so it reads as [`Value::Null`],
+/// exactly like a JSON null value. A present callback without a
+/// `parameters.value` is a protocol error, which keeps the singular read's
+/// contract.
+fn action_value(reply: &Value, index: usize) -> Result<Value, ApiError> {
+    let Some(callback) = reply.pointer(&format!("/reply/actions/{index}/callbacks/0")) else {
+        return Ok(Value::Null);
+    };
+    callback
+        .pointer("/parameters/value")
+        .cloned()
+        .ok_or_else(|| ApiError::Protocol("reply has no parameters.value".to_owned()))
 }
 
 /// Decode one REST 200 reply (`client.py:384-391`).

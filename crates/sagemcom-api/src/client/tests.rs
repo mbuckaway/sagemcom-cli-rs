@@ -503,6 +503,189 @@ async fn get_value_by_xpath_replays_xpath_value() {
 }
 
 #[tokio::test]
+async fn get_values_by_xpaths_mixed_errors() {
+    // Arrange — the committed mixed reply carries one value and one suppressed
+    // unknown path (`PT test_client_basic.py:1056`).
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpaths_mixed_errors.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let xpaths = [
+        ("mac".to_owned(), "Device/DeviceInfo/MACAddress".to_owned()),
+        ("missing".to_owned(), "Device/Nope".to_owned()),
+    ];
+
+    // Act
+    let result = client.get_values_by_xpaths(&xpaths, None, true).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(vec![
+            ("mac".to_owned(), json!("AA:BB:CC:DD:EE:FF")),
+            ("missing".to_owned(), Value::Null),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn get_values_by_xpaths_suppression_requires_flag() {
+    // Arrange — the same reply without `ignore_unknown_paths` raises on the
+    // second action instead of returning null.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("xpaths_mixed_errors.json"))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let xpaths = [
+        ("mac".to_owned(), "Device/DeviceInfo/MACAddress".to_owned()),
+        ("missing".to_owned(), "Device/Nope".to_owned()),
+    ];
+
+    // Act
+    let result = client.get_values_by_xpaths(&xpaths, None, false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnknownPath("XMO_UNKNOWN_PATH_ERR".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn get_values_by_xpaths_action_order() {
+    // Arrange — the reply carries one callback per action, in send order. The
+    // keys sort the other way, so a map-ordered result would be reordered.
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![
+            no_err_action(json!({"value": "z"})),
+            no_err_action(json!({"value": "a"})),
+        ],
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let xpaths = [
+        ("zulu".to_owned(), "Device/Zulu".to_owned()),
+        ("alpha".to_owned(), "Device/Alpha".to_owned()),
+    ];
+
+    // Act
+    let result = client.get_values_by_xpaths(&xpaths, None, false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(vec![
+            ("zulu".to_owned(), json!("z")),
+            ("alpha".to_owned(), json!("a")),
+        ])
+    );
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let actions = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    let wire = actions
+        .iter()
+        .map(|action| {
+            (
+                action.get("id").and_then(Value::as_u64),
+                action.get("xpath").and_then(Value::as_str),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wire,
+        vec![
+            (Some(0), Some("Device/Zulu")),
+            (Some(1), Some("Device/Alpha")),
+        ]
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the three options shapes are asserted in one recorded sequence"
+)]
+#[tokio::test]
+async fn get_values_by_xpaths_options_capability_flags() {
+    // Arrange — three two-value replies for the options, null-options and
+    // absent-options calls.
+    let success = || {
+        reply(
+            "XMO_REQUEST_NO_ERR",
+            vec![
+                no_err_action(json!({"value": "a"})),
+                no_err_action(json!({"value": "b"})),
+            ],
+        )
+    };
+    let transport = RecordingTransport::new(vec![
+        ok_response(success()),
+        ok_response(success()),
+        ok_response(success()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321, 987_654]),
+    );
+    let xpaths = [
+        ("first".to_owned(), "Device/First".to_owned()),
+        ("second".to_owned(), "Device/Second".to_owned()),
+    ];
+    let options = json!({"capability-flags": {"interface": true}});
+
+    // Act — the oracle sends `options if options else {}` (`client.py:679`).
+    client
+        .get_values_by_xpaths(&xpaths, Some(options.clone()), false)
+        .await
+        .expect("the options read succeeds");
+    client
+        .get_values_by_xpaths(&xpaths, Some(Value::Null), false)
+        .await
+        .expect("the null-options read succeeds");
+    client
+        .get_values_by_xpaths(&xpaths, None, false)
+        .await
+        .expect("the absent-options read succeeds");
+
+    // Assert
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let options_of = |index: usize| {
+        request_body(requests.get(index).expect("request is present"))
+            .get("actions")
+            .and_then(Value::as_array)
+            .expect("actions array")
+            .iter()
+            .map(|action| action.get("options").cloned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(options_of(0), vec![Some(options.clone()), Some(options)]);
+    assert_eq!(options_of(1), vec![Some(json!({})), Some(json!({}))]);
+    assert_eq!(options_of(2), vec![Some(json!({})), Some(json!({}))]);
+}
+
+#[tokio::test]
+async fn rest_mode_rejects_legacy_multi_read() {
+    // Arrange — the REST mode comes from the config, before any request.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+    let xpaths = [("value".to_owned(), "Device/Status".to_owned())];
+
+    // Act
+    let result = client.get_values_by_xpaths(&xpaths, None, false).await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
 async fn api_logout_legacy() {
     // Arrange
     let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);

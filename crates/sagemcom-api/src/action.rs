@@ -174,16 +174,31 @@ impl WireAction {
         }
     }
 
-    /// Build the oracle `getValue` action (`client.py:676-684`).
+    /// Build the oracle `getValue` action with the caller's read options
+    /// (`client.py:676-684`).
+    ///
+    /// The oracle sends `options if options else {}`, so an absent or JSON
+    /// null options value becomes an empty object.
     #[must_use]
-    pub fn get_value(xpath: &str) -> Self {
+    pub fn get_value_with_options(xpath: &str, options: Option<&Value>) -> Self {
+        let options = match options {
+            Some(value) if !value.is_null() => value.clone(),
+            _ => Value::Object(serde_json::Map::new()),
+        };
         Self {
             id: 0,
             method: "getValue".to_owned(),
             xpath: Some(percent_encode_xpath(xpath)),
             parameters: None,
-            options: Some(serde_json::Value::Object(serde_json::Map::new())),
+            options: Some(options),
         }
+    }
+
+    /// Build the oracle `getValue` action without read options
+    /// (`client.py:676-684`).
+    #[must_use]
+    pub fn get_value(xpath: &str) -> Self {
+        Self::get_value_with_options(xpath, None)
     }
 }
 
