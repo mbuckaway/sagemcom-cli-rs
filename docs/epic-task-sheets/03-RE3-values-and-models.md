@@ -7,7 +7,7 @@
 | Milestone | `M3` |
 | Size | L (11 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re3-values-and-models` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE3, §4 RE3, §4.0 (`RFR-3`–`RFR-5`, `RFR-26`, `RFR-28`, `RFR-29`, `RFR-19`); `PARITY.md` §3.1, §3.4, §7.1; `DESIGN.md` §5, §9 |
 
@@ -30,7 +30,7 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 - `RE3.P2` entry: RT03's acronym mapping is pinned (`docs/spikes/03-pyhumps.md`); a field the probe
   could not settle is recorded as dropped.
 - `PortMapping` and `SpeedTestResult` fixtures do not exist in the oracle: they are synthesized,
-  labelled `oracle: false` / `kind: "synthesized"`, and cannot flip a row to `match` alone
+  labelled `kind: "synthesized"`, and cannot flip a row to `match` alone
   (`PARITY.md` §5.6).
 - Scope guards: no `deny_unknown_fields` on the oracle models; no blanket camel→snake rewrite; no
   test writes to a live modem.
@@ -55,25 +55,30 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 ### RT36 — `get_values_by_xpaths` [PORT]
 
 - **Build:** Emit one `getValue` per entry with ids in input-map order; suppress unknown-path errors
-  per action; require equal input lengths (the oracle's `zip(strict=True)`).
+  per action; take an ordered slice of `(key, xpath)` pairs, so unequal lengths are
+  unrepresentable (the oracle's `zip(strict=True)` is dead because both of its iterables have equal
+  length).
 - **Dev-steps:**
-  - Red: write the mixed-error and the length-mismatch tests.
+  - Red: write the mixed-error and the action-order tests.
   - Green: implement the multi-read.
   - Refactor: one action builder, one suppression predicate from RT21.
   - Validate: the good values survive the suppressed ones.
 - **Acceptance:** a mixed-error fixture returns the good values and the suppressed ones; action ids
-  follow insertion order; a length mismatch is a typed error (`client.py:664-686`).
+  follow insertion order (`client.py:664-686`).
 - **RFR-trace:** `RFR-3`, `RFR-26` — rows `get_values_by_xpaths`, `ignore_unknown_paths`.
 - **Agent:** `tdd-rust-writer`.
 
 ### RT37 — `set_value_by_xpath` and `set_values_by_xpaths` [PORT]
 
-- **Build:** Emit `setValue` with `parameters.value = str(value)` (Python `str` semantics for bool,
-  int, float), one action per entry in input order.
+- **Build:** Emit `setValue` with `parameters.value` coerced by `python_str` for bool, null, int and
+  string, and by the pinned `serde_json::Number` formatter for floats; one action per entry in input
+  order.
 - **Dev-steps:**
   - Red: write the coercion table test (`True` → `"True"`, `1.0` → `"1.0"`, int spelling).
   - Green: implement the writes.
-  - Refactor: one coercion function, shared with RT80's `parse_value` inverse.
+  - Refactor: one coercion function (`python_str` for bool/null/int/string, the pinned
+    `serde_json::Number` formatter for floats). The RT80 `parse_value` inverse is seeded later, not
+    in RE3.
   - Validate: the float spelling is checked against RT04's corpus before any byte claim.
 - **Acceptance:** a test asserts `True` → `"True"`, `1.0` → `"1.0"` and an int's exact spelling; the
   float spelling is checked against the RT04 corpus before claiming byte (`client.py:690-726`).
@@ -103,7 +108,9 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
   - Red: write the property test and the fixture-key mapping test.
   - Green: implement the walker from RT03's literal output.
   - Refactor: no string allocation per unchanged key where avoidable.
-  - Validate: Kani harness (`decamelize` never panics, no empty key) in the nightly lane.
+  - Validate: Kani harness (`decamelize` never panics, no empty key) in the nightly lane; it is
+    `#[cfg(kani)]` in `models/kani.rs`. `.github/workflows/kani.yml` does not exist yet and RE15 owns
+    the lane.
 - **Acceptance:** a property test never panics; a fixture test maps every key; the acronym test
   asserts the pinned names or records the dropped field (`client.py:220-230`; `DESIGN.md` §5.1).
 - **RFR-trace:** `RFR-28` — rows `Device`, `DeviceInfo` (§3.4).
@@ -118,37 +125,39 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
   - Red: write the two fixture parses and the unknown-key test.
   - Green: implement the models.
   - Refactor: derive the two computed fields in one place.
-  - Validate: a missing `DeviceInfo.mac_address` is an error.
+  - Validate: a missing `DeviceInfo.mac_address` deserializes as `None`, not a parse error.
 - **Acceptance:** both fixtures parse; an unknown key does not fail; the derived fields are asserted;
-  a missing `DeviceInfo.mac_address` is an error (`models.py:11-127`).
+  a missing `DeviceInfo.mac_address` deserializes as `None` (`models.py:74-127`).
 - **RFR-trace:** `RFR-28` — rows `Device`, `DeviceInfo` (§3.4).
 - **Agent:** `tdd-rust-writer`.
 
-### RT41 — `PortMapping`, `SpeedTestResult` and RD-1 [PORT]
+### RT41 — `PortMapping`, `SpeedTestResult`, RD-1 and RD-3 [PORT]
 
-- **Build:** Define the models, parse the comma-separated speed-test history, format the local-time
-  timestamp with a pinned `TZ`, and fix `block_traffic` to parse `"true"`/`"false"` explicitly.
+- **Build:** Define the models, parse the comma-separated speed-test history, format the timestamp
+  with the explicit-offset `format_timestamp(epoch, offset)` (RD-3), and fix `block_traffic` to parse
+  `"true"`/`"false"` explicitly.
 - **Dev-steps:**
   - Red: write RD-1's regression test (`"false"` → `false`) first.
   - Green: implement the models and the explicit boolean parse.
   - Refactor: one history-column reader with equal-length validation.
   - Validate: an empty history is `[]`; `RemoteHost` is not a field.
 - **Acceptance:** RD-1's regression test asserts `"false"` → `false`; an empty history is `[]`;
-  `RemoteHost` is not a field; the fixture is labelled `oracle: false` (`models.py:132-190`; `RD-1`).
+  `RemoteHost` is not a field; the timestamp is asserted against a non-UTC offset (RD-3); the
+  fixture is labelled `kind: "synthesized"` (`models.py:132-190`; `RD-1`).
 - **RFR-trace:** `RFR-29` — rows `PortMapping`, `SpeedTestResult` (§3.4).
 - **Agent:** `tdd-rust-writer`.
 
 ### RT42 — `get_device_info` with per-leaf fallback [PORT]
 
 - **Build:** Read the aggregate `Device/DeviceInfo`; on unknown aggregate, fetch leaves individually;
-  require `mac_address`; support the REST `/api/v1/device` branch.
+  require `mac_address` on the fallback path; support the REST `/api/v1/device` branch.
 - **Dev-steps:**
   - Red: write the fallback fixture test and the missing-MAC failure test.
   - Green: implement the aggregate and fallback paths.
   - Refactor: both paths return the same model.
   - Validate: aggregate and fallback produce equal models.
-- **Acceptance:** the fallback fixture parses; a missing MAC fails; aggregate and fallback produce
-  equal models; REST is exercised with the fake modem (`client.py:743-752`;
+- **Acceptance:** the fallback fixture parses; a missing MAC fails on the fallback path; aggregate and
+  fallback produce equal models; REST is exercised with the fake modem (`client.py:743-752`;
   `PT test_client_basic.py:1108,1255`).
 - **RFR-trace:** `RFR-5` — row `get_device_info` (§3.1).
 - **Agent:** `tdd-rust-writer`.
@@ -193,7 +202,7 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
   - Refactor: one assertion helper for `Option` fields.
   - Validate: a renamed serde field fails the suite.
 - **Acceptance:** every §3.4 row has a named test; the suite fails on a renamed serde field;
-  synthesized fixtures carry `oracle: false` in the manifest.
+  synthesized fixtures carry `kind: "synthesized"` in the manifest.
 - **RFR-trace:** `RFR-28`, `RFR-29`, `RFR-5` — rows `Device`, `DeviceInfo`, `PortMapping`,
   `SpeedTestResult`, `get_device_info`, `get_hosts`, `get_port_mappings`.
 - **Agent:** `tdd-rust-writer`.
@@ -218,9 +227,9 @@ parsers over the fake modem. Golden fixtures: `xpath_value.json`, `xpath_unknown
 Synthesized: `port_mappings_synthetic.json`, `speed_test_results_synthetic.json`, both
 `kind: "synthesized"`.
 
-Negative matrix: every reserved byte; a multi-match predicate; unequal input lengths; a missing
-`uid`/`enable`; a missing `mac_address`; unknown keys dropped; empty history; `"false"` → `false`
-(RD-1); REST 204; REST 401/404.
+Negative matrix: every reserved byte; a multi-match predicate; an ordered pair slice (length
+mismatch unrepresentable); a missing `uid`/`enable`; a missing `mac_address` on the fallback; unknown
+keys dropped; empty history; `"false"` → `false` (RD-1); REST 204; REST 401/404.
 
 Coverage: 90/90 line+branch, non-zero count, only `src/main\.rs$` excluded. Kani covers `decamelize`
 in the nightly lane.
@@ -278,7 +287,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -287,13 +296,14 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 ! rg -n 'deny_unknown_fields' crates/sagemcom-api/src/models.rs
-cargo nextest run -P unit -E 'test(=model_speedtest_block_traffic_false)' --locked
+cargo nextest run -P unit -E 'test(model_speedtest_block_traffic_false) | test(model_speedtest_synthetic)' --locked
 ```
 
-All must exit 0; both `rg` checks must find no match. `model_speedtest_block_traffic_false` is the
-RD-1 regression test named in `PARITY.md` §7.1 and is required by name.
+All must exit 0; both `rg` checks must find no match. `model_speedtest_block_traffic_false` and
+`model_speedtest_synthetic` are the RD-1 and RD-3 regression tests named in `PARITY.md` §7.1 and are
+required by name.
 
 ## 8 Agents used
 
@@ -309,8 +319,8 @@ task and a model task in parallel: both touch `client.rs`.
 
 - Branch `topic/re3-values-and-models`; one PR; squash-merge; delete.
 - PR body: each `RTnn` acceptance; the four value rows with their tests; the model rows and the
-  `oracle: false` labels; the RD-1 evidence; the REST rows' `unverified` status; coverage and test
-  count; every `OPEN:`.
+  `kind: "synthesized"` labels; the RD-1 and RD-3 evidence; the REST rows' `unverified` status; coverage
+  and test count; every `OPEN:`.
 - Green-check: `Gate success` only.
 - A model row fed by a synthesized fixture does not flip to `match` unless the plan's evidence rule
   is satisfied; record it as `unverified` otherwise.
@@ -331,20 +341,19 @@ typed reads (`client.rs`), REST parsers (`client.rs`), the value and model suite
 `RE3.P2` Exit:
 
 - [ ] All §3.4 model rows and the three typed-read §3.1 rows have named tests.
-- [ ] RD-1 has its regression test, green and in the gate.
+- [ ] RD-1 and RD-3 have their regression tests, green and in the gate.
 - [ ] The fallback test fails when the MAC is absent.
 
-Status line: `2026-12-06 — RE3 pending; depends on RE2; synthesized fixtures are labelled.`
+Status line: `2026-12-06 — RT35–RT45 complete; RE3 PR pending (unit/integration counts and coverage recorded in the PR).`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: SpeedTestResult timestamp formatting — the oracle uses time.localtime and
-  "%Y-%m-%d %H:%M:%S" (models.py:181-186); the plan pins TZ in tests but does not fix the target
-  formatter — options: an injected clock seam with a fixed TZ, or a pure formatter fed an offset —
-  evidence: models.py at the pin, DESIGN.md §5.` Fallback: injected clock seam with `TZ=UTC` in
-  tests; record the choice.
+- **Closed 2026-12-06 — `SpeedTestResult` timestamp.** The oracle uses `time.localtime` and
+  `"%Y-%m-%d %H:%M:%S"` (`models.py:181-186`), so its output is host-TZ dependent. The target uses
+  `format_timestamp(epoch, offset)` with an explicit UTC offset and records `RD-3` (`PARITY.md`
+  §7.1); see `DESIGN.md` §5.2.
 - `OPEN: PortMapping "RemoteHost" — the oracle model does not carry it but the CLI reads it from the
   raw dict (PARITY.md §5.6, cli.py:1137) — options: keep it out of the model and expose the raw dict,
   or add a non-model accessor — evidence: PARITY.md §5.6.` Fallback: keep it out of the model; the

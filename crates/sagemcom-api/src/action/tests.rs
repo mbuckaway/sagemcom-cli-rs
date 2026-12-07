@@ -340,6 +340,29 @@ fn test_wire_get_value_action_has_options() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
+fn test_wire_get_value_with_options_matches_oracle_truthiness() {
+    // Arrange — the oracle sends `options if options else {}` (`client.py:679`),
+    // so only a truthy options value reaches the wire. Every falsy JSON value
+    // becomes an empty object.
+    let options = json!({"capability-flags": {"interface": true}});
+    let falsy = [json!([]), json!(0), json!(""), json!(false)];
+
+    // Act
+    let with = WireAction::get_value_with_options("Device", Some(&options));
+    let null = WireAction::get_value_with_options("Device", Some(&Value::Null));
+    let absent = WireAction::get_value_with_options("Device", None);
+
+    // Assert
+    assert_eq!(with.options, Some(options));
+    assert_eq!(null.options, Some(json!({})));
+    assert_eq!(absent.options, Some(json!({})));
+    for value in falsy {
+        let action = WireAction::get_value_with_options("Device", Some(&value));
+        assert_eq!(action.options, Some(json!({})), "options {value:?}");
+    }
+}
+
+#[test]
 fn test_wire_action_ids_are_baked_at_construction()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Arrange

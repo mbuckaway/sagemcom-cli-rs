@@ -1,0 +1,8 @@
+{
+  "timestamp": "1700000000,1700000100",
+  "selected_server_address": "a,b",
+  "block_traffic": "false,true",
+  "latency": "10,20",
+  "upload": "1.5,2.5",
+  "download": "10.5,20.5"
+}

@@ -174,16 +174,67 @@ impl WireAction {
         }
     }
 
-    /// Build the oracle `getValue` action (`client.py:676-684`).
+    /// Build the oracle `getValue` action with the caller's read options
+    /// (`client.py:676-684`).
+    ///
+    /// The oracle sends `options if options else {}`, so an absent or falsy
+    /// options value becomes an empty object.
     #[must_use]
-    pub fn get_value(xpath: &str) -> Self {
+    pub fn get_value_with_options(xpath: &str, options: Option<&Value>) -> Self {
+        let options = match options {
+            Some(value) if is_truthy(value) => value.clone(),
+            _ => Value::Object(serde_json::Map::new()),
+        };
         Self {
             id: 0,
             method: "getValue".to_owned(),
             xpath: Some(percent_encode_xpath(xpath)),
             parameters: None,
-            options: Some(serde_json::Value::Object(serde_json::Map::new())),
+            options: Some(options),
         }
+    }
+
+    /// Build the oracle `getValue` action without read options
+    /// (`client.py:676-684`).
+    #[must_use]
+    pub fn get_value(xpath: &str) -> Self {
+        Self::get_value_with_options(xpath, None)
+    }
+
+    /// Build the oracle `setValue` action with the caller's write options
+    /// (`client.py:718-727`).
+    ///
+    /// The oracle sends `options if options else {}`, so an absent or falsy
+    /// options value becomes an empty object.
+    #[must_use]
+    pub fn set_value_with_options(xpath: &str, value: &str, options: Option<&Value>) -> Self {
+        let options = match options {
+            Some(raw) if is_truthy(raw) => raw.clone(),
+            _ => Value::Object(serde_json::Map::new()),
+        };
+        Self {
+            id: 0,
+            method: "setValue".to_owned(),
+            xpath: Some(percent_encode_xpath(xpath)),
+            parameters: Some(serde_json::json!({"value": value})),
+            options: Some(options),
+        }
+    }
+}
+
+/// Return whether Python's `if value` would accept the value.
+///
+/// The oracle sends `options if options else {}` (`client.py:679,723`), so
+/// every falsy value — null, `false`, zero, the empty string, an empty list or
+/// an empty object — becomes an empty object on the wire.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(object) => !object.is_empty(),
     }
 }
 

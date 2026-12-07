@@ -320,12 +320,19 @@ The oracle applies `humps.decamelize` to every legacy response value before cons
 model (`client.py:220-230`). Rust does **not** rely on serde aliases for 37 fields. Instead:
 
 1. Parse the response into `serde_json::Value` (preserve order for output).
-2. Walk the value and rename object keys from `CamelCase` to `snake_case`.
-3. Deserialize into the model with `#[serde(rename_all = "snake_case")]`.
+2. Walk the value and decamelize every object key to `snake_case` (the oracle's
+   `humps.decamelize`, pinned by `docs/spikes/03-pyhumps.md`).
+3. Deserialize the walked value into the model with plain snake_case field names. There is no
+   `rename_all = "snake_case"`: the walker already produced the wire-side names, and
+   `rename_all` cannot express the exceptions below.
 
-The renamer is a pure function with its own tests and a Kani harness. It must match the oracle
-for the model fields. `pyhumps` acronym behaviour (`SNMP`, `CLID`, `gui_firmware_version`) is an
-open item (§17); fixture tests will pin it before the model is declared done.
+The walker is a pure function with its own tests and a Kani harness (`models/kani.rs`,
+`#[cfg(kani)]`). Only `SNMP` and `CLID` need an attribute — `#[serde(rename = "SNMP")] snmp` and
+`#[serde(rename = "CLID")] clid` — because the walker leaves those keys unchanged and Rust needs a
+snake_case field name. The walker turns `IPv4Addresses`, `IPv6Addresses` and `VendorClassIDv6` into
+`i_pv4_addresses`, `i_pv6_addresses` and `vendor_class_i_dv6`, which match no field, so those three
+`Device` fields stay unset — the same drop the oracle's `**kwargs` constructor performs (spike
+§5.3).
 
 REST payloads are **not** decamelized; each REST parser maps fields explicitly
 (`client.py:743-752,805-819`), as the oracle does.
@@ -335,9 +342,9 @@ REST payloads are **not** decamelized; each REST parser maps fields explicitly
 | Model | Fields | Required | Source |
 |---|---:|---|---|
 | `Device` | 37 | none; derived `id` = uppercase MAC, `name` = `user_host_name` or `host_name` | `models.py:11-69` |
-| `DeviceInfo` | 37 | `mac_address` | `models.py:74-127` |
+| `DeviceInfo` | 37 | none at the model; `mac_address` required only on the legacy fallback path | `models.py:74-127` |
 | `PortMapping` | 19 | `uid`, `enable` | `models.py:132-167` |
-| `SpeedTestResult` | 6 | all six; local-time timestamp | `models.py:171-190` |
+| `SpeedTestResult` | 6 | all six; timestamp via the explicit-offset formatter (RD-3) | `models.py:171-190` |
 | `WanStatus` | new | `status`; other fields optional | Shaped from `cli.py:522,880-905` |
 
 Rules:
@@ -345,6 +352,16 @@ Rules:
 - Every optional model field is `Option<T>`. Missing stays missing; do not invent defaults.
 - **Do not** use `deny_unknown_fields`. The oracle's `**kwargs` constructors silently drop
   unknown keys (`models.py:54,117,157`).
+- The typed models reject a wrong-typed leaf (for example `"active": "true"` fails `Device`
+  deserialization) where the oracle's dynamic `**kwargs` constructor stores the leaf verbatim
+  (`models.py:54,117,157`). This deliberate divergence is recorded here and pinned by
+  `device_wrong_typed_leaf_is_rejected`.
+- `DeviceInfo.mac_address` is `Option<String>` in the model. The oracle's required-MAC guard runs
+  after the aggregate read has already returned, so it fires only on the legacy per-leaf fallback;
+  the REST `/api/v1/device` branch passes `mac_address` through and may return `None`
+  (`client.py:743-793`). The typed read enforces the guard on the fallback path only.
+- `SpeedTestResult.timestamp` is formatted by `format_timestamp(epoch, offset)` with an explicit UTC
+  offset, never `time.localtime`: the oracle's output depends on the host TZ (RD-3).
 - Derive `Debug` through `redact.rs`, which replaces password-like fields. Never derive a raw
   `Debug` on a type that holds the password.
 - `WanStatus` carries: `status`, `ifname`, `last_change_secs`, `ipv4[]`, `ipv6[]`,
@@ -1125,6 +1142,10 @@ An `axum` server on loopback:
 - A TCP listener for the daemon's step-2 probe.
 - Configurable failure modes: connection refused, timeout, 500, invalid JSON, non-UTF-8 bytes.
 
+In the repository today the fake modem is legacy-only: only `POST /cgi/json-req` is implemented.
+The REST typed parsers are unit-tested through the `Transport` seam because the merge gate is
+unit-only (`CI-AND-RELEASE.md` §4.9); RE2 recorded the same deviation for the REST login/cookie rows.
+
 ## 16. Migration and incrementality
 
 ### 16.1 Epic order
@@ -1166,13 +1187,13 @@ Each epic is one PR series on a `topic/*` branch, squash-merged. Tests come firs
 |---|---|---|---|
 | 1 | Does the target firmware accept the REST `/api/v1` login and cookie flow? | Interop | REST parity rows |
 | 2 | Exact `WanStatus` xpath set (`IP_DATA` and fields) | Interop | Daemon step 3 |
-| 3 | `pyhumps` acronym output for `SNMP`, `CLID`, `gui_firmware_version`, `guiapi_version` | API | Legacy model field names |
+| 3 | `pyhumps` acronym output for `SNMP`, `CLID`, `gui_firmware_version`, `guiapi_version` | API | Legacy model field names — **closed 2026-12-06:** `docs/spikes/03-pyhumps.md` (RT03) pins the literal table; `SNMP`/`CLID` need `#[serde(rename)]` and three `Device` fields drop (RE3 sheet RT39) |
 | 4 | saltrouter transport redirect and timeout details (timeout default is 30 s, `sr_client.py:147`) | API/CLI | `None` policy parity |
 | 5 | `gui_xpaths.json` provenance | Licensing | `paths` bundling |
 | 6 | Does the pinned axum version serve a `UnixListener` directly? | Daemon | Control-plane implementation shape |
 | 7 | macOS peer-credential API (`getpeereid` via `UCred`) availability | Daemon | Optional hardening |
 | 8 | Byte-exact float formatting: which surfaces really match Python? | CLI | Tier downgrades in `PARITY.md` |
-| 9 | UTC timestamp formatting without `chrono` | Daemon | `/v1/status` body |
+| 9 | UTC timestamp formatting without `chrono` | Daemon | `/v1/status` body — **closed 2026-12-06:** `format_timestamp(epoch, offset)` uses an explicit UTC offset and no `chrono` (RD-3; RE3 sheet RT41) |
 | 10 | Should a successful probe shorten a cooldown? (Current design: no.) | Architect | None; recorded |
 
 Items 1–5 are inherited from the plan and `source-inventory.md`. Items 6–10 are implementation

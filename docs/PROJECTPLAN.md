@@ -909,9 +909,10 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   replays byte-for-byte; a multi-match predicate is left to RT55's unwrap rule (`client.py:642,678`;
   `PT test_client_basic.py:285`). *RFR-3.* `tdd-rust-writer`.
 - **RT36 [PORT]** `get_values_by_xpaths`. Emit one `getValue` per entry with ids in input-map order;
-  suppress unknown-path errors per action; require equal input lengths (the oracle's
-  `zip(strict=True)`). *Acceptance:* a mixed-error fixture returns the good values and the suppressed
-  ones; action ids follow insertion order; a length mismatch is a typed error, never a silent zip
+  suppress unknown-path errors per action. The API takes an ordered `(key, xpath)` pair slice, so
+  unequal lengths are unrepresentable; the oracle's `zip(strict=True)` is dead because both
+  iterables have equal length. *Acceptance:* a mixed-error fixture returns the good values and the
+  suppressed ones; action ids follow insertion order; a suppressed key is `null`
   (`client.py:664-686`). *RFR-3, RFR-26.* `tdd-rust-writer`.
 - **RT37 [PORT]** `set_value_by_xpath` and `set_values_by_xpaths`. Emit `setValue` with
   `parameters.value = str(value)` (Python `str` semantics for bool/int/float), one action per entry

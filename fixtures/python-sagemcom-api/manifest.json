@@ -15,6 +15,8 @@
     "xpaths_mixed_errors.json": {"sha256": "806b3088471a414324a0741fa558e1d0c99290ac69bc0b540d69d9c8f0fde4f2", "bytes": 840, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1056 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1056", "tier": "byte"},
     "device_info.json": {"sha256": "9617e4f235533b15d8b8d82fec28690671ab76f8ee60ac8529778aba712f7c34", "bytes": 37654, "kind": "oracle", "capture": "python-sagemcom-api tests/conftest.py:56 (defined, unasserted) @ v1.6.0", "source_assertion": "none", "tier": "semantic"},
     "device_info_fallback_partial.json": {"sha256": "a969ae0e9d293eebd3cbb81d67a3824db8cf0af4c6db94cc827f86667b3a9093", "bytes": 2721, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1108 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1108", "tier": "semantic"},
-    "hosts.json": {"sha256": "3af43eea8bab154b5db4329cdf4fca903054565bf8b9496310ae31281e821a6b", "bytes": 4431, "kind": "oracle", "capture": "python-sagemcom-api tests/conftest.py:62 (defined, unasserted) @ v1.6.0", "source_assertion": "none", "tier": "semantic"}
+    "hosts.json": {"sha256": "3af43eea8bab154b5db4329cdf4fca903054565bf8b9496310ae31281e821a6b", "bytes": 4431, "kind": "oracle", "capture": "python-sagemcom-api tests/conftest.py:62 (defined, unasserted) @ v1.6.0", "source_assertion": "none", "tier": "semantic"},
+    "port_mappings_synthetic.json": {"sha256": "f0c1a4de7674c23efac6ec500caca842a1081062607f344d4d96ff8f2978a301", "bytes": 1144, "kind": "synthesized", "capture": "synthesized for RE3", "source_assertion": "none", "tier": "semantic"},
+    "speed_test_results_synthetic.json": {"sha256": "989173314a550a0b7901ce2330320accdb97cbfb59ba794da02ae8f382380ab8", "bytes": 184, "kind": "synthesized", "capture": "synthesized for RE3", "source_assertion": "none", "tier": "semantic"}
   }
 }
