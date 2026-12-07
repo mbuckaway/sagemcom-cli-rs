@@ -69,7 +69,9 @@ Deliver, in order:
    `false`; empty history `[]`; `RemoteHost` not a field; the timestamp is formatted with an explicit
    offset (RD-3); fixture `kind: "synthesized"`.
 8. **RT42** — `get_device_info` with fallback. Trace `RFR-5`. Acceptance: fallback fixture parses;
-   missing MAC fails; aggregate and fallback models equal; REST branch on the fake modem.
+   missing MAC fails; the aggregate path leaves the nested `software_version` untouched while the
+   fallback decamelizes the top-level value (the tests assert different values,
+   `client/tests.rs:1294,1377`); REST branch on the fake modem.
 9. **RT43** — `get_hosts`/`get_port_mappings`. Trace `RFR-5`. Acceptance: hosts fixture parses;
    active filter; synthesized port map parses; missing `uid`/`enable` fails.
 10. **RT44** — REST typed parsers. Traces `RFR-5`, `RFR-19`. Acceptance: explicit field maps;

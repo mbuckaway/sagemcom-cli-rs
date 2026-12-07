@@ -551,19 +551,32 @@ no per-method wrappers.
 pub enum Action {
     GetValue { xpath: String, options: Option<Value> },
     SetValue { xpath: String, value: Value, options: Option<Value> },
-    AddChild { xpath: String, parameters: Value },
+    AddChild { xpath: String, value: Value, uid: Option<i64> },
     DeleteChild { xpath: String },
     Rpc { method: String, xpath: Option<String>, parameters: Option<Value> },
-    Login, Logout,
+    Login { user: String, saltrouter: bool },
+    Logout,
 }
 
 pub struct ActionOutcome {
+    pub method: String,
+    pub xpath: Option<String>,
     pub ok: bool,
     pub value: Option<Value>,       // getValue
     pub parameters: Option<Value>,  // writes and RPC
+    pub capability: Option<Value>,  // getValue
     pub error: Option<WireError>,
 }
+
+pub struct WireError {
+    pub code: Option<i64>,
+    pub description: Option<String>,
+}
 ```
+
+A pre-send `Action` serializes without an `id`; the envelope assigns `0..n` at send. The
+saltrouter-compatible path sends xpaths verbatim and omits `options` unless the caller supplies it;
+the typed legacy path keeps its percent-encoding and `options: {}`.
 
 Behaviour:
 
@@ -572,12 +585,16 @@ Behaviour:
   action and leaves the others (`sr_client.py:245-283`).
 - `getValue` unwraps the single-key `{Leaf: value}` shape; a multi-node predicate returns a
   list (`sr_client.py:285-294`).
-- `rpc("reboot")` overwrites parameters with `{"source": "GUI"}` in the CLI oracle
-  (`sr_client.py:329-330`). Keep that in the CLI command, not in the generic primitive.
+- The raw primitive never rewrites caller parameters. `rpc("reboot")` forces
+  `{"source": "GUI"}` only in the CLI command (`sr_client.py:329-330`); the typed library
+  reboot path is `Client::reboot()`, which is sent once (`ConnectorOnly`).
 - `--dry-run` serialises the actions without sending them.
+- The batch uses one transport attempt (`RetryPolicy::None`), matching the oracle's `httpx`
+  call; only the typed read paths use the retry matrix.
 - saltrouter compatibility mode adds `"persistent": "true"` and the session options to
-  `logIn` (`sr_client.py:50-60,213-234`), uses the numeric error model, and lets `request()`
-  auto-login and retry once on a session error (`sr_client.py:245-272`).
+  `logIn` (`sr_client.py:50-60,213-234`), uses the numeric error model, and lets the primitive
+  auto-login and re-login once on a session error after a full session reset
+  (`sr_client.py:245-272`).
 
 The typed API methods use the same primitive for legacy; REST typed methods bypass it. This is
 the seam the plan calls out: typed API for parity, primitive for the CLI escape hatch.
@@ -1072,8 +1089,9 @@ pub enum TransportError {
   cookie value.
 - macOS writes to the plist's log files (0600). Linux writes to journald.
 - CLI: no `tracing` (the runbook bans it for the bespoke output). Errors are the JSON envelope.
-- The library's `Debug` implementations redact. `WanStatus` and models carry no secrets, but
-  `ClientConfig` and `Session` do.
+- The library's `Debug` implementations redact with the literal `<redacted>`: `ClientConfig`
+  (password), `Session` (session id, nonce), and `EnvelopeBody` (session id, auth key). `WanStatus`
+  and the models carry no secrets. The redaction is asserted by tests, not by a comment.
 
 ## 15. Testing strategy
 

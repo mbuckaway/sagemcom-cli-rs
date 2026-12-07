@@ -285,8 +285,8 @@ generated artifact other than the fixture manifest. That absence is stated so a 
 hunt for a gate that was never meant to exist.
 
 `fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` exists and records all
-13 fixtures (11 oracle + 2 synthesized; `PARITY.md` §5.1, §8 item 2), so the script verifies them
-offline; a new fixture must land with its manifest entry in the same PR.
+15 fixtures (11 oracle + 3 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
+script verifies them offline; a new fixture must land with its manifest entry in the same PR.
 
 `parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads
 the row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from
@@ -796,9 +796,10 @@ daemon's `POST /v1/reboot` (`AGENTS.md`, plan Decision 8, `ARCHITECTURE.md` C1/A
 `DESIGN.md` §15.4, `PINS.md:42-47`).
 
 Agent-run tests prove the request shape and the response parsing: `-P unit: api_reboot_action`,
-`-P unit: api_reboot_connector_only`, `-P integration: control_reboot_requires_confirm`,
-`-P functional: cli_system_reboot_confirm`, with a mock client that records the call. Those stay in
-their suites. They do not prove the modem accepts a reboot and recovers.
+`-P unit: api_reboot_connector_only`, `-P unit: api_reboot_post_send_io_not_resent`, with a mock
+client that records the call. The CLI/daemon confirm tests `control_reboot_requires_confirm` and
+`cli_system_reboot_confirm` are **RE8/RE12-planned** and do not exist yet; when written they join
+their suites. None of these proves the modem accepts a reboot and recovers.
 
 ### 8.1 How it gates a release
 

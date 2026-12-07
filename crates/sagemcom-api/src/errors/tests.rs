@@ -2,9 +2,10 @@
 
 use super::{
     ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_PATH_ERR,
-    XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR, XMO_NON_WRITABLE_PARAMETER_ERR,
-    XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status, from_rest_status,
-    from_transport,
+    XMO_INVALID_SESSION_ERR, XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR,
+    XMO_NON_WRITABLE_PARAMETER_ERR, XMO_REQUEST_ID_ERR, XMO_SESSION_LOGOUT_ERR,
+    XMO_SESSION_TIMEOUT_ERR, XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status,
+    from_rest_status, from_transport, is_session_error,
 };
 use crate::transport::TransportError;
 
@@ -93,6 +94,44 @@ fn from_error_description_other_is_unknown() {
 
     // Assert
     assert_eq!(error, ApiError::Unknown("SOMETHING_UNEXPECTED".to_owned()));
+}
+
+#[test]
+fn from_error_description_invalid_session() {
+    // Act
+    let error = from_error_description(XMO_INVALID_SESSION_ERR);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::InvalidSession(XMO_INVALID_SESSION_ERR.to_owned())
+    );
+}
+
+#[test]
+fn from_error_description_session_variants() {
+    // Arrange — the three other session descriptions share one typed variant.
+    let descriptions = [
+        XMO_SESSION_TIMEOUT_ERR,
+        XMO_SESSION_LOGOUT_ERR,
+        XMO_REQUEST_ID_ERR,
+    ];
+
+    // Act
+    let mapped: Vec<ApiError> = descriptions
+        .iter()
+        .map(|description| from_error_description(description))
+        .collect();
+
+    // Assert — a terminal session error stays a re-login-triggering variant.
+    assert_eq!(
+        mapped,
+        vec![
+            ApiError::InvalidSession(XMO_SESSION_TIMEOUT_ERR.to_owned()),
+            ApiError::InvalidSession(XMO_SESSION_LOGOUT_ERR.to_owned()),
+            ApiError::InvalidSession(XMO_REQUEST_ID_ERR.to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -288,6 +327,20 @@ fn auth_is_unauthorized() {
 
     // Assert
     assert_eq!(unauthorized, [true, true, false, false]);
+}
+
+#[test]
+fn is_session_error_code_outside_set() {
+    // Arrange — a present numeric code outside `SESSION_ERRORS` and a session
+    // description that must not be used as a fallback.
+    let code = Some(16_777_240);
+
+    // Act
+    let is_session = is_session_error(code, XMO_INVALID_SESSION_ERR);
+
+    // Assert — the numeric code suppresses the description fallback, matching
+    // the oracle's `code in SESSION_ERRORS` check (`sr_client.py:43-48`).
+    assert!(!is_session);
 }
 
 #[test]

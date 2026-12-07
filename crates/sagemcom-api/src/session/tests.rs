@@ -188,7 +188,7 @@ fn session_debug_redacts_credentials() {
     // Assert
     assert!(!rendered.contains("12345"));
     assert!(!rendered.contains(NONCE));
-    assert!(rendered.contains("***"));
+    assert!(rendered.contains("<redacted>"));
     assert!(rendered.contains("request_id"));
     assert!(rendered.contains("cookies"));
 }

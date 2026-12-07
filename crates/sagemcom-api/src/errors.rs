@@ -28,6 +28,24 @@ pub(crate) const XMO_UNKNOWN_PATH_ERR: &str = "XMO_UNKNOWN_PATH_ERR";
 pub(crate) const XMO_MAX_SESSION_COUNT_ERR: &str = "XMO_MAX_SESSION_COUNT_ERR";
 /// Report that the router locked logins after too many attempts.
 pub(crate) const XMO_LOGIN_RETRY_ERR: &str = "XMO_LOGIN_RETRY_ERR";
+/// Report that the router ended the session by timeout
+/// (`saltrouter_cli/client.py:33`).
+pub(crate) const XMO_SESSION_TIMEOUT_ERR: &str = "XMO_SESSION_TIMEOUT_ERR";
+/// Report that the router ended the session by logout
+/// (`saltrouter_cli/client.py:34`).
+pub(crate) const XMO_SESSION_LOGOUT_ERR: &str = "XMO_SESSION_LOGOUT_ERR";
+/// Report that the router rejected the request id
+/// (`saltrouter_cli/client.py:38`).
+pub(crate) const XMO_REQUEST_ID_ERR: &str = "XMO_REQUEST_ID_ERR";
+
+/// Set the numeric invalid-session code (`saltrouter_cli/client.py:32`).
+pub(crate) const XMO_INVALID_SESSION_CODE: i64 = 16_777_219;
+/// Set the numeric session-timeout code (`saltrouter_cli/client.py:33`).
+pub(crate) const XMO_SESSION_TIMEOUT_CODE: i64 = 16_777_220;
+/// Set the numeric session-logout code (`saltrouter_cli/client.py:34`).
+pub(crate) const XMO_SESSION_LOGOUT_CODE: i64 = 16_777_221;
+/// Set the numeric bad-request-id code (`saltrouter_cli/client.py:38`).
+pub(crate) const XMO_REQUEST_ID_CODE: i64 = 16_777_233;
 
 /// Report one API failure with a typed variant.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -115,6 +133,33 @@ impl ApiError {
     }
 }
 
+/// Return whether a request-level error ends the session.
+///
+/// Match the numeric `reply.error.code` first
+/// (`saltrouter_cli/client.py:43-48`), because a reply may carry both a code
+/// and a description. When the code is absent, fall back to the four
+/// descriptions, because some firmware sends only the description
+/// (`fixtures/python-sagemcom-api/login_invalid_session.json`).
+#[must_use]
+pub(crate) fn is_session_error(code: Option<i64>, description: &str) -> bool {
+    match code {
+        Some(code) => matches!(
+            code,
+            XMO_INVALID_SESSION_CODE
+                | XMO_SESSION_TIMEOUT_CODE
+                | XMO_SESSION_LOGOUT_CODE
+                | XMO_REQUEST_ID_CODE
+        ),
+        None => matches!(
+            description,
+            XMO_INVALID_SESSION_ERR
+                | XMO_SESSION_TIMEOUT_ERR
+                | XMO_SESSION_LOGOUT_ERR
+                | XMO_REQUEST_ID_ERR
+        ),
+    }
+}
+
 /// Map a poisoned lock to a protocol error, because a panic held the lock.
 impl<T> From<std::sync::PoisonError<T>> for ApiError {
     fn from(_: std::sync::PoisonError<T>) -> Self {
@@ -151,7 +196,7 @@ fn from_status(status: u16, body: &str, mode: StatusMode) -> ApiError {
 /// A legacy 401 is not `Unauthorized`: the legacy oracle maps every status
 /// other than 400 and 404 to `UnknownException`.
 #[must_use]
-pub fn from_legacy_status(status: u16, body: &str) -> ApiError {
+pub(crate) fn from_legacy_status(status: u16, body: &str) -> ApiError {
     from_status(status, body, StatusMode::Legacy)
 }
 
@@ -166,9 +211,12 @@ pub(crate) fn from_rest_status(status: u16, body: &str) -> ApiError {
 
 /// Map an error description to its typed variant.
 ///
-/// The map mirrors `action_error_exception_handler.py:74-92` exactly.
+/// The map follows `action_error_exception_handler.py:74-92`, with one added
+/// arm: each of the four session descriptions returns [`ApiError::InvalidSession`],
+/// so a terminal session error stays a re-login-triggering typed variant instead
+/// of degrading to `Unknown`.
 #[must_use]
-pub fn from_error_description(description: &str) -> ApiError {
+pub(crate) fn from_error_description(description: &str) -> ApiError {
     match description {
         XMO_AUTHENTICATION_ERR => ApiError::Authentication(description.to_owned()),
         XMO_ACCESS_RESTRICTION_ERR => ApiError::AccessRestriction(description.to_owned()),
@@ -176,6 +224,10 @@ pub fn from_error_description(description: &str) -> ApiError {
         XMO_INVALID_PATH_ERR | XMO_UNKNOWN_PATH_ERR => {
             ApiError::UnknownPath(description.to_owned())
         }
+        XMO_INVALID_SESSION_ERR
+        | XMO_SESSION_TIMEOUT_ERR
+        | XMO_SESSION_LOGOUT_ERR
+        | XMO_REQUEST_ID_ERR => ApiError::InvalidSession(description.to_owned()),
         XMO_MAX_SESSION_COUNT_ERR => ApiError::MaximumSessionCount,
         XMO_LOGIN_RETRY_ERR => ApiError::LoginRetry(description.to_owned()),
         _ => ApiError::Unknown(description.to_owned()),
@@ -184,7 +236,7 @@ pub fn from_error_description(description: &str) -> ApiError {
 
 /// Map a transport failure to its typed variant.
 #[must_use]
-pub fn from_transport(error: &TransportError) -> ApiError {
+pub(crate) fn from_transport(error: &TransportError) -> ApiError {
     match error {
         TransportError::Connect(message) | TransportError::Io(message) => {
             ApiError::Connection(message.clone())

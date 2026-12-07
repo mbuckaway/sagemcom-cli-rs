@@ -10,6 +10,10 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::Value;
+
+use crate::errors::ApiError;
+
 /// Name the boxed future that the [`Transport`] trait returns.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -332,6 +336,71 @@ pub(crate) fn classify_error(is_timeout: bool, is_connect: bool, message: &str) 
     } else {
         TransportError::Io(message.to_owned())
     }
+}
+
+/// Parse JSON and retry once without trailing commas (`sr_client.py:350-358`).
+///
+/// The strict parse runs first, so a valid body keeps its strings untouched.
+/// Only a strict failure reaches [`strip_trailing_commas`]; the second failure
+/// is a protocol error.
+///
+/// # Errors
+///
+/// Return [`ApiError::Protocol`] when the text is still invalid after one
+/// trailing-comma pass.
+pub(crate) fn parse_json_lenient(text: &str) -> Result<Value, ApiError> {
+    if let Ok(value) = serde_json::from_str(text) {
+        return Ok(value);
+    }
+    serde_json::from_str(&strip_trailing_commas(text))
+        .map_err(|error| ApiError::Protocol(error.to_string()))
+}
+
+/// Remove each comma that precedes optional whitespace and then `}` or `]`.
+///
+/// One non-overlapping pass mirrors the oracle's `re.sub` (`sr_client.py:350`)
+/// and respects JSON strings and backslash escapes, so a comma inside a string
+/// survives. A comma that does not close the container stays, which leaves
+/// `[1,,]` invalid after the pass.
+fn strip_trailing_commas(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            cleaned.push(ch);
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            cleaned.push(ch);
+            continue;
+        }
+        if ch == ',' && closes_after_whitespace(text, index + 1) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
+}
+
+/// Return whether the next non-whitespace character is `}` or `]`.
+///
+/// The text after the comma is inspected without consuming it, so a comma that
+/// does not close the container keeps the whitespace that follows it.
+fn closes_after_whitespace(text: &str, start: usize) -> bool {
+    matches!(
+        text.get(start..)
+            .and_then(|rest| rest.chars().find(|ch| !ch.is_ascii_whitespace())),
+        Some('}' | ']')
+    )
 }
 
 /// Encode the form fields as `application/x-www-form-urlencoded`.

@@ -9,9 +9,10 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 3 (plan) — executable once the Phase 0 spikes are recorded. The repo is
-documentation-only today: no crate has been created and the parity gate is CLOSED
-(`PARITY.md` §0, §8).
+**Status:** Phase 4 (execution) — RE0–RE4 are merged (RE4 at `1ef5370`); RE5 is in progress on
+`topic/re5-action-primitive-public-api`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+`sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
+`fixed`/exclusion (`PARITY.md` §8).
 
 **Companion specs:**
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DESIGN.md`](DESIGN.md) · [`PARITY.md`](PARITY.md) ·
@@ -95,7 +96,7 @@ task it gates, never resolved by guessing):
 
 - `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06).
 - `BLOCKING: PortMapping and SpeedTestResult have no oracle fixture or test — operator captures a read-only live reply, or the rows become semantic exclusions with that reason.` Gates the flip of `RFR-29`; RT41/RT48 proceed with synthesized fixtures marked `oracle: false`.
-- `BLOCKING: the WanStatus xpath set is not fully specified — validate the IP_DATA reply on the live box; unknown leaves stay optional.` Gates RT50's flip and RE11's WAN step evidence.
+- **Closed 2026-12-06 (RE4): the WanStatus xpath set** — the leaf set is `cli.py:892-916` and the committed live-readonly capture `wan_ip_data.json` carries every projected leaf; unknown leaves stay `None` (`PARITY.md:955`, §7.3). This no longer gates RT50's flip or RE11's WAN step evidence; the row stays `unverified` only because no typed oracle method exists.
 - `BLOCKING: byte float formatting is unproven — run the float corpus on captured fixtures; downgrade any failing surface to semantic with a recorded reason.` RT04 decides; gates every `byte` claim in RT65/RT78/RT88.
 - `BLOCKING: gui_xpaths.json provenance is unresolved — clear the licensing assessment or make paths a named exclusion.` RT05 decides; gates RT77's bundle step.
 - `BLOCKING: pyhumps acronym mapping is unverified — pin SNMP/CLID/gui_firmware_version/guiapi_version with a uv run before locking serde.` RT03 decides; gates RT39/RT40 field names.
@@ -291,7 +292,8 @@ parse synthesized fixtures (marked `oracle: false`); REST device/home/hosts pars
 reboot posts `/api/v1/device/reboot`. The speed-test action asserts `BlockTraffic` and no retry after
 send.
 **Exit:** every reboot test in `DESIGN.md` §15.4 is present and mocked; no test opens a live
-connection; the reboot rows are promotable except the operator transcript.
+connection; the reboot rows are not promotable until a committed `reboot_dry_run.json` fixture exists
+(RE14 capture list), and the live operator transcript remains outstanding.
 
 ### RE4.P2 — Logs and WAN status
 
@@ -300,8 +302,10 @@ connection; the reboot rows are promotable except the operator transcript.
 **Prove:** `get_logs` performs the `getVendorLogDownloadURI` action then a separate unauthenticated,
 non-retried GET, asserted with a fake modem; `get_wan_status` parses an `IP_DATA` reply into
 `WanStatus` and treats unknown leaves as absent.
-**Exit:** logs and WAN rows have in-gate tests; a synthesized WAN fixture exists and is labelled
-`oracle: false`; RT52's operator procedure is documented and the agent never runs it.
+**Exit:** logs and WAN rows have in-gate tests; the WAN fixture is the landed live-readonly capture
+`fixtures/python-sagemcom-api/wan_ip_data.json` (`kind: live-readonly`,
+`docs/captures/live-read-20261206T160458.txt:34`), not a synthesized `oracle: false` shape; RT52's
+operator procedure is documented and the agent never runs it.
 
 ### RE5.P1 — Action primitive
 
@@ -944,7 +948,9 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 - **RT42 [PORT]** `get_device_info` with per-leaf fallback. Read the aggregate `Device/DeviceInfo`;
   on unknown aggregate, fetch leaves individually; require `mac_address`; support the REST
   `/api/v1/device` branch. *Acceptance:* the fallback fixture parses; a missing MAC fails; the
-  aggregate fixture and the fallback produce equal models; REST is exercised with the fake modem
+  aggregate path leaves the nested `software_version` untouched while the fallback decamelizes the
+  top-level value, and the two tests assert different `software_version` values
+  (`client/tests.rs:1294,1377`); REST is exercised with the fake modem
   (`client.py:743-752`; `PT test_client_basic.py:1108,1255`). *RFR-5.* `tdd-rust-writer`.
 - **RT43 [PORT]** `get_hosts` and `get_port_mappings`. Parse `Device/Hosts/Hosts` including
   `capability-flags.interface`, apply active-only filtering, and parse `Device/NAT/PortMappings`.
@@ -1033,14 +1039,14 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 - **RT57 [PORT]** `rpc` primitive and reboot parameter override. Implement one arbitrary action from
   `(xpath, method, parameters)`; in the CLI command layer (not the generic primitive) force
   `{"source":"GUI"}` for `reboot`. *Acceptance:* a generic `rpc` keeps caller parameters; the CLI
-  reboot path overrides them; a dry-run serializes without sending (`sr_client.py:328-331`). *RFR-64.*
-  `tdd-rust-writer`.
+  reboot path overrides them in RE8; a dry-run serializes without sending (`sr_client.py:328-331`).
+  The §4.5 `rpc` row stays `unverified` until RE8's `cmd_rpc` lands. *RFR-64.* `tdd-rust-writer`.
 
 #### RE5.P2 — Public surface
 
 - **RT58 [PORT]** Public surface, rustdoc and Debug redaction. Curate `lib.rs` exports, document every
-  public item, add the crate-level example against the fake modem as a doctest, and implement
-  `Debug` redaction for `ClientConfig`/`Session`. *Acceptance:* `cargo doc -- -D warnings` passes; the
+  public item, add the crate-level example as a network-free doctest, and implement `Debug` redaction
+  for `ClientConfig`/`Session`/`EnvelopeBody`. *Acceptance:* `cargo doc -- -D warnings` passes; the
   doctest runs in the gate; `Debug` prints `<redacted>` for password/auth key/session; no public item
   is undocumented (`DESIGN.md` §14). *RFR-0.* `tdd-rust-writer`.
 - **RT59 [TEST]** Raw-action contract suite. Combine builders, batch results, unwrap, parse and RPC

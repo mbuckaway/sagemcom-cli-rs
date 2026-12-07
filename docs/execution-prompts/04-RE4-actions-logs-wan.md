@@ -80,9 +80,11 @@ Deliver, in order:
    mode is the operator's, per the runbook.
 
 **Epic exit.** `RE4.P1`: every `DESIGN.md` §15.4 reboot test is present and mocked; no live
-connection; the reboot rows are promotable except the operator transcript. `RE4.P2`: logs and WAN
-rows have in-gate tests; the synthesized WAN fixture is `oracle: false`; RT52's procedure is
-documented and never run by an agent; the live-reboot `BLOCKING:` is restated.
+connection; the reboot rows are not promotable until a committed `reboot_dry_run.json` fixture exists
+(RE14 capture list). `RE4.P2`: logs and WAN rows have in-gate tests; the WAN fixture is the landed
+live-readonly capture `wan_ip_data.json` (`kind: live-readonly`), not a synthesized `oracle: false`
+shape; RT52's procedure is documented and never run by an agent; the live-reboot `BLOCKING:` is
+restated.
 
 **Entry condition.** `RE3.P2` Exit and the `RE1.P2` policy layer green. For `RE4.P2`, verify the
 WanStatus decision is recorded; if not, implement only the leaves the plan fixes and record the rest

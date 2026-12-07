@@ -6,13 +6,21 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::action::{self, Envelope, EnvelopeBody, SPEED_TEST_XPATH, WireAction};
+use crate::action::{
+    self, Action, ActionOutcome, Envelope, EnvelopeBody, SPEED_TEST_XPATH, WireAction,
+};
 use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
-use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
+use crate::errors::{
+    ApiError, XMO_AUTHENTICATION_ERR, XMO_OK_DESCRIPTION, XMO_REQUEST_ACTION_ERR,
+    XMO_REQUEST_NO_ERR, from_error_description, from_legacy_status, from_rest_status,
+    from_transport, is_session_error,
+};
 use crate::models::{self, Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus};
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
-use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
+use crate::transport::{
+    COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport, parse_json_lenient,
+};
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -422,7 +430,7 @@ impl<T: Transport> Client<T> {
     /// (`client.py:664-688`).
     ///
     /// Each `(key, xpath)` pair emits one `getValue` action in input order, and
-    /// [`EnvelopeBody::new`] numbers the actions by that position. The result
+    /// the request builder numbers the actions by that position. The result
     /// repeats the input order, so the caller can destructure without a map.
     /// An action without a callback (an unknown path suppressed by
     /// `ignore_unknown_paths`) reads as [`Value::Null`].
@@ -519,7 +527,7 @@ impl<T: Transport> Client<T> {
     /// Set several xpath values in one legacy request (`client.py:699-730`).
     ///
     /// Each `(xpath, value)` pair emits one `setValue` action in input order,
-    /// and [`EnvelopeBody::new`] numbers the actions by that position. The
+    /// and the request builder numbers the actions by that position. The
     /// value is coerced by `python_str`, and the decoded reply returns
     /// unchanged.
     ///
@@ -1052,8 +1060,9 @@ impl<T: Transport> Client<T> {
     ///
     /// Return [`ApiError::NotSupportedInRest`] before building the envelope
     /// when REST is active, so an `AUTO` fallback during a re-login cannot send
-    /// a legacy read to a REST router.
-    async fn send(
+    /// a legacy read to a REST router. The reply decode stops before
+    /// [`action::check_reply`], so a caller can read a request-level error.
+    async fn send_raw(
         &mut self,
         actions: Vec<WireAction>,
         options: SendOptions,
@@ -1081,9 +1090,151 @@ impl<T: Transport> Client<T> {
             let body = String::from_utf8_lossy(&response.body);
             return Err(from_legacy_status(response.status, &body));
         }
-        let reply = decode_reply(&response.body)?;
+        decode_reply(&response.body)
+    }
+
+    /// Send one envelope and apply the reply guard of the typed methods.
+    ///
+    /// The typed path keeps its behaviour: [`send_raw`](Self::send_raw) plus
+    /// [`action::check_reply`].
+    async fn send(
+        &mut self,
+        actions: Vec<WireAction>,
+        options: SendOptions,
+    ) -> Result<Value, ApiError> {
+        let reply = self.send_raw(actions, options).await?;
         action::check_reply(&reply, &mut self.session, options.ignore_unknown_paths)?;
         Ok(reply)
+    }
+
+    /// Execute a batch of raw actions and return one outcome per sent position.
+    ///
+    /// The method is the legacy-only primitive behind the saltrouter client
+    /// (`saltrouter_cli/client.py:245-272`). An empty batch returns no outcome
+    /// and sends nothing. When the session id is 0 the client logs in first
+    /// (`saltrouter_cli/client.py:187-188,253-254`). A session error resets the
+    /// session, logs in once and resends once; a second session error returns
+    /// its mapped error without a third send. A request-level authentication
+    /// error clears the session; every other request-level error aborts the
+    /// batch without outcomes. An action-level error stays in its outcome as
+    /// `ok: false`.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
+    /// the primitive is legacy-only. Return the login [`ApiError`] when the
+    /// automatic login fails. Return [`ApiError::Protocol`] when
+    /// `reply.actions` is missing or its length differs from the sent batch.
+    /// Return [`ApiError`] for a request-level error, a missing reply
+    /// description, or a transport failure.
+    pub async fn execute_actions(
+        &mut self,
+        actions: Vec<Action>,
+    ) -> Result<Vec<ActionOutcome>, ApiError> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "execute_actions is not available with REST API mode".to_owned(),
+            ));
+        }
+        if self.session.id() == 0 {
+            self.login().await?;
+        }
+        let wire_actions = actions.iter().map(Action::to_wire).collect::<Vec<_>>();
+        let options = SendOptions {
+            priority: false,
+            ignore_unknown_paths: false,
+            policy: RetryPolicy::None,
+        };
+        let reply = self.send_batch_with_relogin(&wire_actions, options).await?;
+        let (_, description) = action::reply_error(&reply)?;
+        if description == XMO_AUTHENTICATION_ERR {
+            self.session.reset_after_invalid_session();
+            return Err(from_error_description(description));
+        }
+        if !is_batch_success(description) {
+            return Err(from_error_description(description));
+        }
+        let reply_actions = reply
+            .pointer("/reply/actions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ApiError::Protocol("reply.actions is missing".to_owned()))?;
+        if reply_actions.len() != wire_actions.len() {
+            return Err(ApiError::Protocol(
+                "reply.actions length does not match the sent batch".to_owned(),
+            ));
+        }
+        Ok(wire_actions
+            .iter()
+            .zip(reply_actions)
+            .map(|(sent, got)| action::parse_outcome(sent, got))
+            .collect())
+    }
+
+    /// Send one batch and retry once after a session error.
+    ///
+    /// A session error clears the session, logs in again and resends the same
+    /// actions once (`saltrouter_cli/client.py:255-260`). A second session
+    /// error clears the session again and returns its mapped error without a
+    /// third send.
+    async fn send_batch_with_relogin(
+        &mut self,
+        wire_actions: &[WireAction],
+        options: SendOptions,
+    ) -> Result<Value, ApiError> {
+        let mut reply = self.send_raw(wire_actions.to_vec(), options).await?;
+        let (code, description) = action::reply_error(&reply)?;
+        if !is_session_error(code, description) {
+            return Ok(reply);
+        }
+        self.session.reset_after_invalid_session();
+        self.login().await?;
+        reply = self.send_raw(wire_actions.to_vec(), options).await?;
+        let (retried_code, retried_description) = action::reply_error(&reply)?;
+        if is_session_error(retried_code, retried_description) {
+            self.session.reset_after_invalid_session();
+            return Err(from_error_description(retried_description));
+        }
+        Ok(reply)
+    }
+
+    /// Read several xpath expressions in chunks of 90
+    /// (`saltrouter_cli/client.py:305-314`).
+    ///
+    /// Each `(key, xpath)` pair emits one `getValue` action, and one
+    /// [`Self::execute_actions`] call carries at most 90 actions. The result
+    /// repeats the input order. An action that failed reads as `None` for its
+    /// key; when `raise_on_error` is set, the first failed action returns its
+    /// mapped error instead. An empty input sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Return the [`ApiError`] of a failed chunk: a request-level error, a
+    /// transport failure, or, with `raise_on_error`, the first failed action's
+    /// mapped description. A failed action without a description maps to
+    /// [`ApiError::Unknown`].
+    pub async fn get_many(
+        &mut self,
+        xpaths: &[(String, String)],
+        raise_on_error: bool,
+    ) -> Result<Vec<(String, Option<Value>)>, ApiError> {
+        let mut values = Vec::with_capacity(xpaths.len());
+        for chunk in xpaths.chunks(GET_MANY_CHUNK) {
+            let actions = chunk
+                .iter()
+                .map(|(_, xpath)| Action::get_value(xpath))
+                .collect();
+            let outcomes = self.execute_actions(actions).await?;
+            if raise_on_error && let Some(failed) = outcomes.iter().find(|outcome| !outcome.ok) {
+                return Err(failed_action_error(failed));
+            }
+            values.extend(chunk.iter().zip(outcomes).map(|((key, _), outcome)| {
+                (key.clone(), outcome.ok.then_some(outcome.value).flatten())
+            }));
+        }
+        Ok(values)
     }
 
     /// Send one REST request and decode its reply (`client.py:368-402`).
@@ -1607,17 +1758,48 @@ const JSON_CONTENT_TYPE_MARKER: &str = "application/json";
 /// Set the structured-syntax suffix that also selects the JSON decoder.
 const JSON_SUFFIX_CONTENT_TYPE_MARKER: &str = "+json";
 
+/// Set the number of actions in one `get_many` request
+/// (`saltrouter_cli/client.py:306`).
+const GET_MANY_CHUNK: usize = 90;
+
+/// Set the fallback error of a failed action without a description.
+const GET_MANY_MISSING_DESCRIPTION: &str = "action failed without a description";
+
+/// Map one failed action outcome to its typed error.
+///
+/// The oracle builds `XmoError` from the error code and description
+/// (`saltrouter_cli/client.py:311-314`); the typed target maps the description
+/// and falls back to [`ApiError::Unknown`] when it is absent.
+fn failed_action_error(outcome: &ActionOutcome) -> ApiError {
+    outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.as_deref())
+        .map_or_else(
+            || ApiError::Unknown(GET_MANY_MISSING_DESCRIPTION.to_owned()),
+            from_error_description,
+        )
+}
+
+/// Return whether a request-level description lets a batch map its outcomes.
+///
+/// The oracle maps the actions only for `XMO_REQUEST_NO_ERR` and
+/// `XMO_REQUEST_ACTION_ERR`; `Ok` is the firmware variant the legacy guard also
+/// accepts (`saltrouter_cli/client.py:259-260`; `client.py:267`).
+fn is_batch_success(description: &str) -> bool {
+    matches!(
+        description,
+        XMO_REQUEST_NO_ERR | XMO_OK_DESCRIPTION | XMO_REQUEST_ACTION_ERR
+    )
+}
+
 /// Decode the reply body the way the oracle does.
 ///
 /// Some firmware emits valid JSON around non-UTF-8 bytes, so the body is
-/// decoded with replacement characters (`client.py:270-272`).
+/// decoded with replacement characters (`client.py:270-272`). A trailing
+/// comma is tolerated through [`parse_json_lenient`] (`sr_client.py:350-358`).
 pub(crate) fn decode_reply(body: &[u8]) -> Result<Value, ApiError> {
-    parse_reply(&String::from_utf8_lossy(body))
-}
-
-/// Parse one JSON reply.
-fn parse_reply(text: &str) -> Result<Value, ApiError> {
-    serde_json::from_str(text).map_err(|error| ApiError::Protocol(error.to_string()))
+    parse_json_lenient(&String::from_utf8_lossy(body))
 }
 
 #[cfg(test)]
