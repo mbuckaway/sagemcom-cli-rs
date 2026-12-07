@@ -7,7 +7,7 @@
 | Milestone | `M3` |
 | Size | L (11 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re3-values-and-models` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE3, §4 RE3, §4.0 (`RFR-3`–`RFR-5`, `RFR-26`, `RFR-28`, `RFR-29`, `RFR-19`); `PARITY.md` §3.1, §3.4, §7.1; `DESIGN.md` §5, §9 |
 
@@ -334,17 +334,17 @@ typed reads (`client.rs`), REST parsers (`client.rs`), the value and model suite
 
 `RE3.P1` Exit:
 
-- [ ] The four value-method rows in `PARITY.md` §3.1 have in-gate tests.
-- [ ] Mixed-error suppression works per action.
-- [ ] No test uses a live modem.
+- [x] The four value-method rows in `PARITY.md` §3.1 have in-gate tests.
+- [x] Mixed-error suppression works per action.
+- [x] No test uses a live modem.
 
 `RE3.P2` Exit:
 
-- [ ] All §3.4 model rows and the three typed-read §3.1 rows have named tests.
-- [ ] RD-1 and RD-3 have their regression tests, green and in the gate.
-- [ ] The fallback test fails when the MAC is absent.
+- [x] All §3.4 model rows and the three typed-read §3.1 rows have named tests.
+- [x] RD-1 and RD-3 have their regression tests, green and in the gate.
+- [x] The fallback test fails when the MAC is absent.
 
-Status line: `2026-12-06 — RT35–RT45 complete; RE3 PR pending (unit/integration counts and coverage recorded in the PR).`
+Status line: `2026-12-06 — RE3 merged (PR #18, squash a239490); unit 378 / integration 29; 97.00% lines / 92.15% branches; PortMapping and the REST rows unverified.`
 
 ## 12 Open questions & risks
 
