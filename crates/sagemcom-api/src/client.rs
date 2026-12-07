@@ -1123,8 +1123,10 @@ impl<T: Transport> Client<T> {
     ///
     /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
     /// the primitive is legacy-only. Return the login [`ApiError`] when the
-    /// automatic login fails. Return [`ApiError`] for a request-level error, a
-    /// missing reply description, or a transport failure.
+    /// automatic login fails. Return [`ApiError::Protocol`] when
+    /// `reply.actions` is missing or its length differs from the sent batch.
+    /// Return [`ApiError`] for a request-level error, a missing reply
+    /// description, or a transport failure.
     pub async fn execute_actions(
         &mut self,
         actions: Vec<Action>,
@@ -1140,10 +1142,7 @@ impl<T: Transport> Client<T> {
         if self.session.id() == 0 {
             self.login().await?;
         }
-        let wire_actions = actions
-            .iter()
-            .map(|action| action.to_wire(None))
-            .collect::<Vec<_>>();
+        let wire_actions = actions.iter().map(Action::to_wire).collect::<Vec<_>>();
         let options = SendOptions {
             priority: false,
             ignore_unknown_paths: false,
@@ -1162,6 +1161,11 @@ impl<T: Transport> Client<T> {
             .pointer("/reply/actions")
             .and_then(Value::as_array)
             .ok_or_else(|| ApiError::Protocol("reply.actions is missing".to_owned()))?;
+        if reply_actions.len() != wire_actions.len() {
+            return Err(ApiError::Protocol(
+                "reply.actions length does not match the sent batch".to_owned(),
+            ));
+        }
         Ok(wire_actions
             .iter()
             .zip(reply_actions)
@@ -1171,9 +1175,10 @@ impl<T: Transport> Client<T> {
 
     /// Send one batch and retry once after a session error.
     ///
-    /// A session error clears the login probe, logs in again and resends the
-    /// same actions once (`saltrouter_cli/client.py:255-260`). A second session
-    /// error returns its mapped error without a third send.
+    /// A session error clears the session, logs in again and resends the same
+    /// actions once (`saltrouter_cli/client.py:255-260`). A second session
+    /// error clears the session again and returns its mapped error without a
+    /// third send.
     async fn send_batch_with_relogin(
         &mut self,
         wire_actions: &[WireAction],
@@ -1184,11 +1189,12 @@ impl<T: Transport> Client<T> {
         if !is_session_error(code, description) {
             return Ok(reply);
         }
-        self.session.reset_after_login_probe();
+        self.session.reset_after_invalid_session();
         self.login().await?;
         reply = self.send_raw(wire_actions.to_vec(), options).await?;
         let (retried_code, retried_description) = action::reply_error(&reply)?;
         if is_session_error(retried_code, retried_description) {
+            self.session.reset_after_invalid_session();
             return Err(from_error_description(retried_description));
         }
         Ok(reply)

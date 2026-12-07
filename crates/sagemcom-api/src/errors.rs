@@ -212,10 +212,9 @@ pub(crate) fn from_rest_status(status: u16, body: &str) -> ApiError {
 /// Map an error description to its typed variant.
 ///
 /// The map follows `action_error_exception_handler.py:74-92`, with one added
-/// arm: `XMO_INVALID_SESSION_ERR` returns [`ApiError::InvalidSession`], matching
-/// the typed path, so a second session error keeps that variant instead of
-/// degrading to `Unknown`. The other three session descriptions stay `Unknown`
-/// and keep their description.
+/// arm: each of the four session descriptions returns [`ApiError::InvalidSession`],
+/// so a terminal session error stays a re-login-triggering typed variant instead
+/// of degrading to `Unknown`.
 #[must_use]
 pub(crate) fn from_error_description(description: &str) -> ApiError {
     match description {
@@ -225,7 +224,10 @@ pub(crate) fn from_error_description(description: &str) -> ApiError {
         XMO_INVALID_PATH_ERR | XMO_UNKNOWN_PATH_ERR => {
             ApiError::UnknownPath(description.to_owned())
         }
-        XMO_INVALID_SESSION_ERR => ApiError::InvalidSession(description.to_owned()),
+        XMO_INVALID_SESSION_ERR
+        | XMO_SESSION_TIMEOUT_ERR
+        | XMO_SESSION_LOGOUT_ERR
+        | XMO_REQUEST_ID_ERR => ApiError::InvalidSession(description.to_owned()),
         XMO_MAX_SESSION_COUNT_ERR => ApiError::MaximumSessionCount,
         XMO_LOGIN_RETRY_ERR => ApiError::LoginRetry(description.to_owned()),
         _ => ApiError::Unknown(description.to_owned()),

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-//! Hold the legacy request envelope and walk one reply for its errors.
+//! Hold the legacy request envelope, the raw action surface and its reply walk.
+//!
+//! [`Action`] is the pre-send raw action, [`ActionOutcome`] is its positional
+//! reply result, and [`WireError`] is the action-level error it may carry.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -289,10 +292,10 @@ impl Action {
     /// The builder never inspects the method. A `None` parameters value becomes
     /// an empty object (`saltrouter_cli/client.py:328-331`).
     #[must_use]
-    pub fn rpc(xpath: Option<String>, method: &str, parameters: Option<Value>) -> Self {
+    pub fn rpc(xpath: Option<&str>, method: &str, parameters: Option<Value>) -> Self {
         Self::Rpc {
             method: method.to_owned(),
-            xpath,
+            xpath: xpath.map(str::to_owned),
             parameters,
         }
     }
@@ -318,13 +321,13 @@ impl Action {
         Self::Logout
     }
 
-    /// Build the wire object with the caller's id.
+    /// Build the wire object with no id.
     ///
-    /// The envelope assigns the id at send, so a pre-send builder passes `None`
-    /// and the serialized action omits the key
+    /// The envelope assigns the id at send, so the pre-send builder leaves the
+    /// id `None` and the serialized action omits the key
     /// (`saltrouter_cli/client.py:88-96,203`).
     #[must_use]
-    pub(crate) fn to_wire(&self, id: Option<u64>) -> WireAction {
+    pub(crate) fn to_wire(&self) -> WireAction {
         let mut wire = match self {
             Self::GetValue { xpath, options } => {
                 WireAction::without_id("getValue", Some(xpath.as_str()), None, options.clone())
@@ -342,7 +345,7 @@ impl Action {
             Self::AddChild { xpath, value, uid } => WireAction::without_id(
                 "addChild",
                 Some(xpath.as_str()),
-                Some(add_child_parameters(value, uid.as_ref())),
+                Some(add_child_parameters(value, *uid)),
                 None,
             ),
             Self::DeleteChild { xpath } => {
@@ -361,7 +364,7 @@ impl Action {
             Self::Login { user, saltrouter } => WireAction::log_in(user, *saltrouter),
             Self::Logout => WireAction::log_out(),
         };
-        wire.id = id;
+        wire.id = None;
         wire
     }
 }
@@ -370,11 +373,11 @@ impl Action {
 ///
 /// The oracle inserts `value` first and `uid` only when it is present
 /// (`saltrouter_cli/client.py:107-111`).
-fn add_child_parameters(value: &Value, uid: Option<&i64>) -> Value {
+fn add_child_parameters(value: &Value, uid: Option<i64>) -> Value {
     let mut parameters = serde_json::Map::new();
     parameters.insert("value".to_owned(), value.clone());
     if let Some(uid) = uid {
-        parameters.insert("uid".to_owned(), Value::from(*uid));
+        parameters.insert("uid".to_owned(), Value::from(uid));
     }
     Value::Object(parameters)
 }
@@ -382,9 +385,7 @@ fn add_child_parameters(value: &Value, uid: Option<&i64>) -> Value {
 /// Build the RPC parameters, with an empty object when the caller passes none
 /// (`saltrouter_cli/client.py:328-331`).
 fn rpc_parameters(parameters: Option<&Value>) -> Value {
-    parameters
-        .cloned()
-        .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
+    parameters.cloned().unwrap_or_else(empty_object)
 }
 
 impl Serialize for Action {
@@ -392,7 +393,7 @@ impl Serialize for Action {
     where
         S: serde::Serializer,
     {
-        self.to_wire(None).serialize(serializer)
+        self.to_wire().serialize(serializer)
     }
 }
 
@@ -794,13 +795,15 @@ fn callbacks_of(got: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-/// Return whether a node carries a numeric code other than `XMO_NO_ERR`.
+/// Return whether a node carries a present code other than the numeric
+/// `XMO_NO_ERR_CODE`.
+///
+/// The oracle compares the code to the success integer
+/// (`saltrouter_cli/client.py:40`), so a string, float or bool code is an
+/// error. An absent code, or an empty error object, is success.
 fn is_action_error(node: Option<&Value>) -> bool {
-    matches!(
-        node.and_then(|value| value.get("code"))
-            .and_then(Value::as_i64),
-        Some(code) if code != XMO_NO_ERR_CODE
-    )
+    node.and_then(|value| value.get("code"))
+        .is_some_and(|code| code.as_i64() != Some(XMO_NO_ERR_CODE))
 }
 
 /// Read the optional numeric code and description of one error node.

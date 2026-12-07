@@ -517,16 +517,18 @@ fn action_login_matches_legacy_login_action() -> Result<(), serde_json::Error> {
 
 #[test]
 fn action_order_is_wire_order() -> Result<(), serde_json::Error> {
-    // Arrange
-    let action = Action::set_value("Device/DeviceInfo/SerialNumber", json!(7));
+    // Arrange — one action with every key present and a two-field parameters
+    // object, so the order test covers more than the `setValue` golden.
+    let action = Action::add_child("Device/Hosts/Host", json!("x"), Some(9));
 
     // Act
     let serialized = serde_json::to_string(&action)?;
 
-    // Assert — the key order is `method`, then `xpath`, then `parameters`.
+    // Assert — the key order is `method`, `xpath`, `parameters`, then `value`
+    // and `uid` (`saltrouter_cli/client.py:88-111`).
     assert_eq!(
         serialized,
-        r#"{"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":7}}"#
+        r#"{"method":"addChild","xpath":"Device/Hosts/Host","parameters":{"value":"x","uid":9}}"#
     );
     Ok(())
 }
@@ -571,12 +573,8 @@ fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
         Action::add_child("Device", json!("x"), Some(7)),
         Action::add_child("Device", json!("x"), None),
         Action::delete_child("Device"),
-        Action::rpc(
-            Some("Device".to_owned()),
-            "reboot",
-            Some(json!({"source": "GUI"})),
-        ),
-        Action::rpc(Some("Device".to_owned()), "reboot", None),
+        Action::rpc(Some("Device"), "reboot", Some(json!({"source": "GUI"}))),
+        Action::rpc(Some("Device"), "reboot", None),
         Action::login("admin", false),
         Action::login("admin", true),
         Action::logout(),
@@ -589,7 +587,7 @@ fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
         .collect::<Result<Vec<_>, _>>()?;
     let wire = actions
         .iter()
-        .map(|action| serde_json::to_value(action.to_wire(None)))
+        .map(|action| serde_json::to_value(action.to_wire()))
         .collect::<Result<Vec<_>, _>>()?;
 
     // Assert — `Serialize` and the single `to_wire` builder never diverge.
@@ -601,11 +599,7 @@ fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
 fn rpc_keeps_caller_parameters() -> Result<(), serde_json::Error> {
     // Arrange — the caller passes a method the oracle special-cases, plus its
     // own parameters.
-    let action = Action::rpc(
-        Some("Device".to_owned()),
-        "reboot",
-        Some(json!({"source": "native"})),
-    );
+    let action = Action::rpc(Some("Device"), "reboot", Some(json!({"source": "native"})));
 
     // Act
     let serialized = serde_json::to_string(&action)?;
@@ -623,7 +617,7 @@ fn rpc_keeps_caller_parameters() -> Result<(), serde_json::Error> {
 #[test]
 fn rpc_defaults_parameters_to_empty_object() -> Result<(), serde_json::Error> {
     // Arrange — `None` parameters, which the oracle sends as `{}`.
-    let action = Action::rpc(Some("Device".to_owned()), "reboot", None);
+    let action = Action::rpc(Some("Device"), "reboot", None);
 
     // Act
     let serialized = serde_json::to_string(&action)?;
@@ -640,11 +634,7 @@ fn rpc_defaults_parameters_to_empty_object() -> Result<(), serde_json::Error> {
 #[test]
 fn rpc_reboot_dry_run_shape() -> Result<(), serde_json::Error> {
     // Arrange — the CLI layer (RE8) supplies the GUI override, not the library.
-    let action = Action::rpc(
-        Some("Device".to_owned()),
-        "reboot",
-        Some(json!({"source": "GUI"})),
-    );
+    let action = Action::rpc(Some("Device"), "reboot", Some(json!({"source": "GUI"})));
 
     // Act — serialization only: no client and no transport is built.
     let serialized = serde_json::to_string(&action)?;
@@ -774,7 +764,7 @@ mod contract {
 fn parse_action_callback_error() {
     // Arrange — the action error carries the invalid path and the callback
     // carries the more specific unknown path.
-    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire();
     let got = json!({
         "error": {"code": 16_777_242, "description": "XMO_INVALID_PATH_ERR"},
         "callbacks": [{
@@ -816,7 +806,7 @@ fn parse_action_callback_error() {
 #[test]
 fn parse_action_value_one() {
     // Arrange — one callback whose value is wrapped in a single leaf key.
-    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire();
     let got = json!({"callbacks": [{"parameters": {"value": {"Leaf": 42}}}]});
 
     // Act
@@ -833,7 +823,7 @@ fn parse_action_value_one() {
 #[test]
 fn get_value_multi_match() {
     // Arrange — a predicate matched two nodes, so one callback arrives per node.
-    let sent = Action::get_value("Device/Hosts/Hosts/Host[Active=\"true\"]/HostName").to_wire(None);
+    let sent = Action::get_value("Device/Hosts/Hosts/Host[Active=\"true\"]/HostName").to_wire();
     let got = json!({
         "callbacks": [
             {"parameters": {"value": {"A": 1}}},
@@ -854,7 +844,7 @@ fn get_value_multi_match() {
 #[test]
 fn parse_action_value_zero_callbacks() {
     // Arrange — a successful `getValue` with no matching callback.
-    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire(None);
+    let sent = Action::get_value("Device/DeviceInfo/SerialNumber").to_wire();
     let got = json!({"callbacks": []});
 
     // Act
@@ -901,9 +891,21 @@ fn unwrap_value_multi_key_unchanged() {
 }
 
 #[test]
+fn unwrap_value_empty_object() {
+    // Arrange — an empty object carries no leaf wrapper.
+    let value = json!({});
+
+    // Act
+    let unwrapped = super::unwrap_value(&value);
+
+    // Assert
+    assert_eq!(unwrapped, value);
+}
+
+#[test]
 fn capability_passthrough() {
     // Arrange — the first callback parameters carry the capability.
-    let sent = Action::get_value("Device/Firewall/Config").to_wire(None);
+    let sent = Action::get_value("Device/Firewall/Config").to_wire();
     let got = json!({
         "callbacks": [{
             "parameters": {
@@ -926,7 +928,7 @@ fn capability_passthrough() {
 #[test]
 fn parse_action_non_get_value_empty_parameters() {
     // Arrange — a successful `setValue` with no callback.
-    let sent = Action::set_value("Device/DeviceInfo/SerialNumber", json!(5)).to_wire(None);
+    let sent = Action::set_value("Device/DeviceInfo/SerialNumber", json!(5)).to_wire();
     let got = json!({});
 
     // Act
@@ -938,4 +940,44 @@ fn parse_action_non_get_value_empty_parameters() {
     assert_eq!(outcome.value, None);
     assert_eq!(outcome.capability, None);
     assert_eq!(outcome.error, None);
+}
+
+#[test]
+fn is_action_error_success_code_is_not_error() {
+    // Arrange — the numeric success code the oracle compares against
+    // (`saltrouter_cli/client.py:40`).
+    let node = json!({"code": 16_777_238});
+
+    // Act
+    let is_error = super::is_action_error(Some(&node));
+
+    // Assert
+    assert!(!is_error);
+}
+
+#[test]
+fn parse_action_non_numeric_error_code_is_error() {
+    // Arrange — the oracle compares the code to the success int, so a string,
+    // float or bool code is an error even though it is not a numeric mismatch.
+    let sent = Action::get_value("Device/Status").to_wire();
+    let string_code = json!({"error": {"code": "0"}});
+    let float_code = json!({"error": {"code": 1.5}});
+    let bool_code = json!({"error": {"code": false}});
+
+    // Act
+    let from_string = parse_outcome(&sent, &string_code);
+    let from_float = parse_outcome(&sent, &float_code);
+    let from_bool = parse_outcome(&sent, &bool_code);
+
+    // Assert — each is a failed outcome with no numeric code.
+    assert!(!from_string.ok);
+    assert!(!from_float.ok);
+    assert!(!from_bool.ok);
+    assert_eq!(
+        from_string.error,
+        Some(WireError {
+            code: None,
+            description: None,
+        })
+    );
 }

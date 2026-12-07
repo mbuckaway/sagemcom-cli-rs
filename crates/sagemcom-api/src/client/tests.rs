@@ -5579,6 +5579,7 @@ async fn request_second_session_error_is_err() {
             "XMO_INVALID_SESSION_ERR".to_owned()
         ))
     );
+    assert_eq!(client.session.id(), 0);
     let requests = sent_requests(&recorder);
     assert_eq!(requests.len(), 3);
     let relogin = request_body(requests.get(1).expect("the second request is the re-login"));
@@ -5609,6 +5610,64 @@ async fn request_missing_actions_is_protocol() {
         result,
         Err(ApiError::Protocol("reply.actions is missing".to_owned()))
     );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_short_reply_is_protocol() {
+    // Arrange — three actions sent but only two replied, so the positional
+    // mapping must refuse instead of truncating to two outcomes.
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![
+            no_err_action(json!({"value": 1})),
+            no_err_action(json!({"value": 2})),
+        ],
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![
+            Action::get_value("Device/A"),
+            Action::get_value("Device/B"),
+            Action::get_value("Device/C"),
+        ])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Protocol(
+            "reply.actions length does not match the sent batch".to_owned()
+        ))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_ok_description_batch() {
+    // Arrange — a firmware that describes a batch reply `"Ok"` while the
+    // actions stay positional (`client.py:267`).
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "Ok",
+        vec![no_err_action(json!({"value": {"Status": "UP"}}))],
+    ))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Status")])
+        .await;
+
+    // Assert — the reply maps its one positional outcome.
+    let outcomes = result.expect("an Ok batch returns its positional outcomes");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes.first().map(|outcome| outcome.ok), Some(true));
     assert_eq!(sent_requests(&recorder).len(), 1);
 }
 
@@ -5789,6 +5848,64 @@ async fn get_many_empty_sends_nothing() {
     assert_eq!(recorder.requests().len(), 0);
 }
 
+#[tokio::test]
+async fn get_many_exactly_ninety() {
+    // Arrange — exactly one full chunk needs one request with 90 actions
+    // (`saltrouter_cli/client.py:306`).
+    let xpaths = (0..90)
+        .map(|index| (format!("key{index}"), format!("Device/Leaf{index}")))
+        .collect::<Vec<_>>();
+    let body = reply(
+        "XMO_REQUEST_NO_ERR",
+        (0..90)
+            .map(|index| no_err_action(json!({"value": index})))
+            .collect(),
+    );
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let values = client
+        .get_many(&xpaths, false)
+        .await
+        .expect("one full chunk reads");
+
+    // Assert
+    assert_eq!(values.len(), 90);
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        action_count(requests.first().expect("the one chunk")),
+        Some(90)
+    );
+}
+
+#[tokio::test]
+async fn get_many_missing_description_is_unknown() {
+    // Arrange — the failed action carries a code but no description.
+    let xpaths = vec![("first".to_owned(), "Device/First".to_owned())];
+    let body = reply(
+        "XMO_REQUEST_ACTION_ERR",
+        vec![json!({"error": {"code": 16_777_242_i64}})],
+    );
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client.get_many(&xpaths, true).await;
+
+    // Assert — a missing description maps to the documented fallback.
+    assert_eq!(
+        result,
+        Err(ApiError::Unknown(
+            "action failed without a description".to_owned()
+        ))
+    );
+}
+
 /// Hold the raw-action contract suite (`PARITY.md` §4.5).
 ///
 /// The suite pins four §4.5 rows on one recorded batch:
@@ -5859,7 +5976,7 @@ mod contract {
             .execute_actions(vec![
                 Action::get_value("Device/Info/Name"),
                 Action::rpc(
-                    Some("Device".to_owned()),
+                    Some("Device"),
                     "customMethod",
                     Some(json!({"source": "GUI"})),
                 ),

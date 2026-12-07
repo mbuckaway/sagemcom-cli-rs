@@ -109,8 +109,8 @@ fn from_error_description_invalid_session() {
 }
 
 #[test]
-fn from_error_description_session_variants_are_unknown() {
-    // Arrange — the three other session descriptions have no typed variant.
+fn from_error_description_session_variants() {
+    // Arrange — the three other session descriptions share one typed variant.
     let descriptions = [
         XMO_SESSION_TIMEOUT_ERR,
         XMO_SESSION_LOGOUT_ERR,
@@ -123,13 +123,13 @@ fn from_error_description_session_variants_are_unknown() {
         .map(|description| from_error_description(description))
         .collect();
 
-    // Assert — each keeps its description.
+    // Assert — a terminal session error stays a re-login-triggering variant.
     assert_eq!(
         mapped,
         vec![
-            ApiError::Unknown(XMO_SESSION_TIMEOUT_ERR.to_owned()),
-            ApiError::Unknown(XMO_SESSION_LOGOUT_ERR.to_owned()),
-            ApiError::Unknown(XMO_REQUEST_ID_ERR.to_owned()),
+            ApiError::InvalidSession(XMO_SESSION_TIMEOUT_ERR.to_owned()),
+            ApiError::InvalidSession(XMO_SESSION_LOGOUT_ERR.to_owned()),
+            ApiError::InvalidSession(XMO_REQUEST_ID_ERR.to_owned()),
         ]
     );
 }
