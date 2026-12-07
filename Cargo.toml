@@ -56,6 +56,9 @@ unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unreachable_pub = "warn"
 missing_debug_implementations = "warn"
+# Declare the `kani` cfg used by the scheduled harness; this is a cfg
+# declaration, not a lint relaxation.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.release]
 lto = "thin"

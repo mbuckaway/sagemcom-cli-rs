@@ -612,6 +612,33 @@ async fn get_values_by_xpaths_action_order() {
     );
 }
 
+#[tokio::test]
+async fn get_values_by_xpaths_decamelizes_values() {
+    // Arrange — the oracle passes every extracted value through
+    // `humps.decamelize` (`client.py:228`), so each object key becomes
+    // snake_case while the values stay untouched.
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![no_err_action(json!({
+            "value": {"DeviceInfo": {"MACAddress": "AA", "UpTime": 5}}
+        }))],
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let xpaths = [("info".to_owned(), "Device/DeviceInfo".to_owned())];
+
+    // Act
+    let result = client.get_values_by_xpaths(&xpaths, None, false).await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(vec![(
+            "info".to_owned(),
+            json!({"device_info": {"mac_address": "AA", "up_time": 5}}),
+        )])
+    );
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the three options shapes are asserted in one recorded sequence"

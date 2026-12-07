@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
 use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
 use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
+use crate::models;
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session};
 use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
@@ -383,13 +384,12 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// Return the raw value of one xpath expression.
+    /// Return the value of one xpath expression.
     ///
-    /// The value is returned verbatim. The oracle applies
-    /// `humps.decamelize(value)` (`client.py:228`), which is a no-op for the
-    /// committed `xpath_value` fixture ("UP") but lowercases other CamelCase
-    /// strings. The typed decamelize mapping belongs to the model layer, so
-    /// this method does not apply it.
+    /// The extracted value passes through the pinned pyhumps `decamelize`
+    /// walk before it returns (`client.py:228`): every object key becomes
+    /// `snake_case` at any depth, while scalar values are untouched. The
+    /// envelope around the value is outside the walk.
     ///
     /// This is the oracle's one-entry form of
     /// [`Self::get_values_by_xpaths`] (`client.py:642-651`), so it inherits the
@@ -418,7 +418,7 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Return the raw values of several xpath expressions
+    /// Return the values of several xpath expressions
     /// (`client.py:664-688`).
     ///
     /// Each `(key, xpath)` pair emits one `getValue` action in input order, and
@@ -426,6 +426,10 @@ impl<T: Transport> Client<T> {
     /// repeats the input order, so the caller can destructure without a map.
     /// An action without a callback (an unknown path suppressed by
     /// `ignore_unknown_paths`) reads as [`Value::Null`].
+    ///
+    /// Every extracted value is decamelized with the pinned pyhumps walker
+    /// before it returns (`client.py:228`), so object keys are `snake_case` at
+    /// every depth and scalar values are untouched.
     ///
     /// The oracle's auth layer wraps this read (`client.py:653-663`): when the
     /// read fails with a re-login trigger (`Authentication`, `LoginRetry`,
@@ -468,7 +472,8 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Perform one multi-xpath read without the auth re-login layer.
+    /// Perform one multi-xpath read without the auth re-login layer,
+    /// decamelizing each action value.
     #[expect(
         clippy::too_many_arguments,
         reason = "the read forwards the caller's xpaths, options and suppression flag"
@@ -496,7 +501,11 @@ impl<T: Transport> Client<T> {
         xpaths
             .iter()
             .enumerate()
-            .map(|(index, (key, _))| Ok((key.clone(), action_value(&reply, index)?)))
+            .map(|(index, (key, _))| {
+                let mut value = action_value(&reply, index)?;
+                models::decamelize(&mut value);
+                Ok((key.clone(), value))
+            })
             .collect()
     }
 

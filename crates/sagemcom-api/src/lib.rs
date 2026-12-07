@@ -9,6 +9,7 @@ mod action;
 pub mod auth;
 mod client;
 mod errors;
+mod models;
 mod retry;
 mod session;
 mod transport;
