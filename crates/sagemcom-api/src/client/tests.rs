@@ -13,6 +13,15 @@
 //!   fallback on `UnsupportedHost` or on `Unknown`/`BadRequest` text carrying
 //!   "service unavailable" or "<html"; no fallback on authentication; legacy
 //!   state restored when the REST login also fails.
+//!
+//! The value-method contract suite covers the four §3.1 rows:
+//! `get_value_by_xpath`, `get_values_by_xpaths`, `set_value_by_xpath` and
+//! `set_values_by_xpaths`. Its assertions pin the oracle percent-encoding of
+//! an xpath, the `ignore_unknown_paths` suppression per action, the Python
+//! `str()` coercion table for a write value, and the input-order action
+//! numbering. `value_suite_decoded_req` decodes the recorded `req` form field
+//! for one plural read and one plural write, so the wire actions are asserted
+//! after JSON decoding rather than as raw form text.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -805,6 +814,95 @@ async fn set_values_action_order() {
             (Some(0), Some("setValue"), Some("Device/Zulu")),
             (Some(1), Some("setValue"), Some("Device/Alpha")),
         ]
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one plural read and one plural write share a single recorded sequence"
+)]
+#[tokio::test]
+async fn value_suite_decoded_req() {
+    // Arrange — one plural read and one plural write, each recorded as the
+    // single `req` form field. The read pairs carry an xpath that needs no
+    // escaping and one whose `&` becomes `%26`; the write coerces a JSON bool
+    // through `str()` (`client.py:678,723`).
+    let read_reply = reply(
+        "XMO_REQUEST_NO_ERR",
+        vec![
+            no_err_action(json!({"value": "UP"})),
+            no_err_action(json!({"value": "Home"})),
+        ],
+    );
+    let transport = RecordingTransport::new(vec![
+        ok_response(read_reply),
+        ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new())),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321]),
+    );
+    let options = json!({"capability-flags": {"interface": true}});
+    let read_pairs = [
+        (
+            "radio".to_owned(),
+            "Device/WiFi/Radio[@uid='1']/Status".to_owned(),
+        ),
+        ("ssid".to_owned(), "Device/WiFi/SSID&Label".to_owned()),
+    ];
+    let write_pairs = [("Device/WiFi/Radio[@uid='1']/Enable".to_owned(), json!(true))];
+
+    // Act
+    let read = client
+        .get_values_by_xpaths(&read_pairs, Some(options.clone()), false)
+        .await;
+    let write = client.set_values_by_xpaths(&write_pairs, None).await;
+
+    // Assert — the results first, then each decoded `req` field.
+    assert_eq!(
+        read,
+        Ok(vec![
+            ("radio".to_owned(), json!("UP")),
+            ("ssid".to_owned(), json!("Home")),
+        ])
+    );
+    assert!(write.is_ok());
+    let decoded = recorder
+        .requests()
+        .iter()
+        .map(decoded_request)
+        .collect::<Vec<_>>();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(
+        request_body(decoded.first().expect("the read request")).get("actions"),
+        Some(&json!([
+            {
+                "id": 0,
+                "method": "getValue",
+                "xpath": "Device/WiFi/Radio[@uid='1']/Status",
+                "options": options,
+            },
+            {
+                "id": 1,
+                "method": "getValue",
+                "xpath": "Device/WiFi/SSID%26Label",
+                "options": {"capability-flags": {"interface": true}},
+            },
+        ]))
+    );
+    assert_eq!(
+        request_body(decoded.get(1).expect("the write request")).get("actions"),
+        Some(&json!([
+            {
+                "id": 0,
+                "method": "setValue",
+                "xpath": "Device/WiFi/Radio[@uid='1']/Enable",
+                "parameters": {"value": "True"},
+                "options": {},
+            },
+        ]))
     );
 }
 
