@@ -22,7 +22,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint};
+use super::{
+    Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint,
+    python_str,
+};
 use crate::auth::{
     EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
 };
@@ -682,6 +685,290 @@ async fn rest_mode_rejects_legacy_multi_read() {
 
     // Assert
     assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn set_value_coercion_table() {
+    // Arrange — the oracle sends `str(value)` in `parameters.value`
+    // (`client.py:723`). Python spells a bool `True`/`False`, a null `None`,
+    // an int in digits, a float through `repr` and a string verbatim.
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new()))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let pairs = [
+        ("bool_true".to_owned(), json!(true)),
+        ("bool_false".to_owned(), json!(false)),
+        ("null".to_owned(), Value::Null),
+        ("int".to_owned(), json!(42)),
+        ("neg".to_owned(), json!(-7)),
+        ("float".to_owned(), json!(1.0)),
+        ("text".to_owned(), json!("hello")),
+    ];
+
+    // Act
+    let result = client.set_values_by_xpaths(&pairs, None).await;
+
+    // Assert
+    assert!(result.is_ok());
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let actions = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    let values = actions
+        .iter()
+        .map(|action| action.pointer("/parameters/value").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        vec![
+            Some("True"),
+            Some("False"),
+            Some("None"),
+            Some("42"),
+            Some("-7"),
+            Some("1.0"),
+            Some("hello"),
+        ]
+    );
+}
+
+#[expect(
+    clippy::excessive_precision,
+    clippy::unreadable_literal,
+    reason = "the corpus literal is quoted verbatim from RT04 (`docs/spikes/04-floats.md`)"
+)]
+#[test]
+fn python_float_repr_corpus() {
+    // Arrange — RT04's named corpus (`docs/spikes/04-floats.md` §1) against the
+    // pinned `serde_json` 1.0.155 formatter (zmij). F1–F4 match Python 3.15's
+    // `float.__repr__`. `1e-7` does not: Rust spells `1e-7` where Python pads
+    // the exponent to two digits (`1e-07`), so a float-bearing set payload is
+    // semantic, not byte, exact for that value.
+    let corpus = [
+        (json!(1e20), "1e+20"),
+        (json!(1.0), "1.0"),
+        (json!(-0.0), "-0.0"),
+        (
+            json!(0.123456789012345678901234567890),
+            "0.12345678901234568",
+        ),
+        (json!(1e-7), "1e-7"),
+    ];
+
+    // Act and Assert
+    for (value, expected) in corpus {
+        assert_eq!(python_str(&value), expected);
+    }
+}
+
+#[tokio::test]
+async fn set_values_action_order() {
+    // Arrange — two writes whose xpaths sort the other way, so a map-ordered
+    // batch would reorder them.
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new()))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let pairs = [
+        ("Device/Zulu".to_owned(), json!(1)),
+        ("Device/Alpha".to_owned(), json!(2)),
+    ];
+
+    // Act
+    let result = client.set_values_by_xpaths(&pairs, None).await;
+
+    // Assert
+    assert!(result.is_ok());
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let actions = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    let wire = actions
+        .iter()
+        .map(|action| {
+            (
+                action.get("id").and_then(Value::as_u64),
+                action.get("method").and_then(Value::as_str),
+                action.get("xpath").and_then(Value::as_str),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wire,
+        vec![
+            (Some(0), Some("setValue"), Some("Device/Zulu")),
+            (Some(1), Some("setValue"), Some("Device/Alpha")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn set_value_container_uses_compact_json() {
+    // Arrange — Python `str([1, 2])` is `"[1, 2]"` and `str({"a": 1})` is
+    // `"{'a': 1}"` (a spaced `repr` with single quotes). The pinned
+    // `serde_json` Display writes compact JSON instead: a recorded semantic
+    // divergence. No oracle surface accepts a container as a set value.
+    let transport =
+        RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new()))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    let pairs = [
+        ("list".to_owned(), json!([1, 2])),
+        ("map".to_owned(), json!({"a": 1})),
+    ];
+
+    // Act
+    let result = client.set_values_by_xpaths(&pairs, None).await;
+
+    // Assert
+    assert!(result.is_ok());
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 1);
+    let actions = request_body(requests.first().expect("one request"))
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions array");
+    let values = actions
+        .iter()
+        .map(|action| action.pointer("/parameters/value").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(values, vec![Some("[1,2]"), Some("{\"a\":1}")]);
+}
+
+#[tokio::test]
+async fn set_values_options_capability_flags() {
+    // Arrange — three replies for the options, null-options and absent-options
+    // calls.
+    let success = || reply("XMO_REQUEST_NO_ERR", Vec::new());
+    let transport = RecordingTransport::new(vec![
+        ok_response(success()),
+        ok_response(success()),
+        ok_response(success()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![NONCE, 654_321, 987_654]),
+    );
+    let pairs = [
+        ("first".to_owned(), json!(1)),
+        ("second".to_owned(), json!(2)),
+    ];
+    let options = json!({"capability-flags": {"interface": true}});
+
+    // Act — the oracle sends `options if options else {}` (`client.py:724`).
+    client
+        .set_values_by_xpaths(&pairs, Some(options.clone()))
+        .await
+        .expect("the options write succeeds");
+    client
+        .set_values_by_xpaths(&pairs, Some(Value::Null))
+        .await
+        .expect("the null-options write succeeds");
+    client
+        .set_values_by_xpaths(&pairs, None)
+        .await
+        .expect("the absent-options write succeeds");
+
+    // Assert
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let options_of = |index: usize| {
+        request_body(requests.get(index).expect("request is present"))
+            .get("actions")
+            .and_then(Value::as_array)
+            .expect("actions array")
+            .iter()
+            .map(|action| action.get("options").cloned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(options_of(0), vec![Some(options.clone()), Some(options)]);
+    assert_eq!(options_of(1), vec![Some(json!({})), Some(json!({}))]);
+    assert_eq!(options_of(2), vec![Some(json!({})), Some(json!({}))]);
+}
+
+#[tokio::test]
+async fn set_values_relogin_layer() {
+    // Arrange — the write returns an invalid session, then the re-login
+    // succeeds, then the retried write succeeds. The oracle decorates
+    // `set_values_by_xpaths` with the same auth layer as the reads
+    // (`client.py:699-709`).
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        ok_response(fixture("login_success.json")),
+        ok_response(reply("XMO_REQUEST_NO_ERR", Vec::new())),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+    let pairs = [("value".to_owned(), json!("UP"))];
+
+    // Act
+    let result = client.set_values_by_xpaths(&pairs, None).await;
+
+    // Assert
+    assert!(result.is_ok());
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests
+            .get(1)
+            .and_then(|request| request_body(request).pointer("/actions/0/method"))
+            .and_then(Value::as_str),
+        Some("logIn")
+    );
+    let retried = request_body(
+        requests
+            .get(2)
+            .expect("the third request is the retried write"),
+    );
+    assert_eq!(
+        retried.pointer("/actions/0/method").and_then(Value::as_str),
+        Some("setValue")
+    );
+    assert_eq!(
+        retried
+            .pointer("/actions/0/parameters/value")
+            .and_then(Value::as_str),
+        Some("UP")
+    );
+    assert_eq!(
+        retried.get("session-id").and_then(Value::as_i64),
+        Some(12_345)
+    );
+}
+
+#[tokio::test]
+async fn rest_mode_rejects_legacy_set() {
+    // Arrange — the REST mode comes from the config, before any request.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+    let pairs = [("value".to_owned(), json!("UP"))];
+
+    // Act
+    let multi = client.set_values_by_xpaths(&pairs, None).await;
+    let single = client
+        .set_value_by_xpath("Device/Status", &json!("UP"))
+        .await;
+
+    // Assert
+    assert!(matches!(multi, Err(ApiError::NotSupportedInRest(_))));
+    assert!(matches!(single, Err(ApiError::NotSupportedInRest(_))));
     assert_eq!(recorder.requests().len(), 0);
 }
 

@@ -200,6 +200,33 @@ impl WireAction {
     pub fn get_value(xpath: &str) -> Self {
         Self::get_value_with_options(xpath, None)
     }
+
+    /// Build the oracle `setValue` action with the caller's write options
+    /// (`client.py:718-727`).
+    ///
+    /// The oracle sends `options if options else {}`, so an absent or JSON
+    /// null options value becomes an empty object.
+    #[must_use]
+    pub fn set_value_with_options(xpath: &str, value: &str, options: Option<&Value>) -> Self {
+        let options = match options {
+            Some(raw) if !raw.is_null() => raw.clone(),
+            _ => Value::Object(serde_json::Map::new()),
+        };
+        Self {
+            id: 0,
+            method: "setValue".to_owned(),
+            xpath: Some(percent_encode_xpath(xpath)),
+            parameters: Some(serde_json::json!({"value": value})),
+            options: Some(options),
+        }
+    }
+
+    /// Build the oracle `setValue` action without write options
+    /// (`client.py:718-727`).
+    #[must_use]
+    pub fn set_value(xpath: &str, value: &str) -> Self {
+        Self::set_value_with_options(xpath, value, None)
+    }
 }
 
 /// Apply the `__send` and `throw_if_error` stages in oracle order.

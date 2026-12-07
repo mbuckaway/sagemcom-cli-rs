@@ -500,6 +500,87 @@ impl<T: Transport> Client<T> {
             .collect()
     }
 
+    /// Set several xpath values in one legacy request (`client.py:699-730`).
+    ///
+    /// Each `(xpath, value)` pair emits one `setValue` action in input order,
+    /// and [`EnvelopeBody::new`] numbers the actions by that position. The
+    /// value is coerced by `python_str`, and the decoded reply returns
+    /// unchanged.
+    ///
+    /// The oracle's auth layer wraps this write (`client.py:699-709`): when the
+    /// write fails with a re-login trigger (`Authentication`, `LoginRetry`,
+    /// `LoginTimeout` or `InvalidSession`), it logs in once and retries the
+    /// write once. A second failure propagates unchanged, and a successful
+    /// write never logs in. The layer sits outside the transport retry loop.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
+    /// the oracle's `__ensure_legacy_api` rejects a legacy-only method
+    /// (`client.py:587-592`). Return [`ApiError`] for an HTTP status, a reply
+    /// error, a transport failure, an undecodable reply, or a failed re-login.
+    pub async fn set_values_by_xpaths(
+        &mut self,
+        xpaths: &[(String, Value)],
+        options: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "set_values_by_xpaths is not available with REST API mode".to_owned(),
+            ));
+        }
+        match self.write_values(xpaths, options.as_ref()).await {
+            Err(error) if error.is_relogin_trigger() => {
+                self.login().await?;
+                self.write_values(xpaths, options.as_ref()).await
+            }
+            result => result,
+        }
+    }
+
+    /// Perform one multi-xpath write without the auth re-login layer.
+    async fn write_values(
+        &mut self,
+        xpaths: &[(String, Value)],
+        options: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        let actions = xpaths
+            .iter()
+            .map(|(xpath, value)| {
+                WireAction::set_value_with_options(xpath, &python_str(value), options)
+            })
+            .collect();
+        self.send(
+            actions,
+            SendOptions {
+                priority: false,
+                ignore_unknown_paths: false,
+                policy: RetryPolicy::Full,
+            },
+        )
+        .await
+    }
+
+    /// Set one xpath value (`client.py:690-697`).
+    ///
+    /// This is the oracle's one-entry form of
+    /// [`Self::set_values_by_xpaths`], so it inherits the same one-re-login
+    /// retry layer.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active. Return
+    /// [`ApiError`] for an HTTP status, a reply error, a transport failure, an
+    /// undecodable reply, or a failed re-login.
+    pub async fn set_value_by_xpath(
+        &mut self,
+        xpath: &str,
+        value: &Value,
+    ) -> Result<Value, ApiError> {
+        let xpaths = [(xpath.to_owned(), value.clone())];
+        self.set_values_by_xpaths(&xpaths, None).await
+    }
+
     /// Advance the request counters and send one envelope.
     ///
     /// Return [`ApiError::NotSupportedInRest`] before building the envelope
@@ -621,6 +702,29 @@ impl<T: Transport> Client<T> {
                 auth_key,
             ),
         }
+    }
+}
+
+/// Coerce one JSON value to the string the oracle sends in `parameters.value`.
+///
+/// The oracle calls `str(value)` (`client.py:723`). Python spells a boolean
+/// `True`/`False`, a null `None`, a string verbatim and an integer in digits;
+/// a float goes through `repr`. The pinned `serde_json` formatter reproduces
+/// Python `float.__repr__` for RT04's named corpus F1–F4 but not for every
+/// float, for example `1e-7` (Rust `1e-7`, Python `1e-07`), so a float-bearing
+/// set payload is semantic, not byte, exact (`docs/spikes/04-floats.md` §1).
+///
+/// An array or object falls back to compact [`Value`] JSON, which diverges from
+/// Python's spaced `repr` (`[1, 2]`, `{'a': 1}`); no oracle surface accepts a
+/// container as a set value.
+#[must_use]
+pub(crate) fn python_str(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "True".to_owned(),
+        Value::Bool(false) => "False".to_owned(),
+        Value::Null => "None".to_owned(),
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Array(_) | Value::Object(_) => value.to_string(),
     }
 }
 
