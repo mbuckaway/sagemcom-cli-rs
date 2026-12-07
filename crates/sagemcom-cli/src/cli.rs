@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use sagemcom_api::{
-    ApiError, BoxFuture, Client, ClientConfig, RandNonceSource, ReqwestTransport, TransportError,
+    ApiError, ApiMode, BoxFuture, Client, ClientConfig, EncryptionMethod, RandNonceSource,
+    ReqwestTransport, TransportError,
 };
 use serde_json::Value;
 
@@ -187,6 +188,8 @@ where
         user: resolved.config.user.clone(),
         password: password.to_owned(),
         saltrouter_compat: false,
+        authentication_method: EncryptionMethod::Sha512,
+        api_mode: ApiMode::Legacy,
     };
     fetch(config, xpath).await
 }

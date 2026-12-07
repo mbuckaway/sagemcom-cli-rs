@@ -207,3 +207,98 @@ fn cookie_map_is_empty() {
     assert_eq!(one.len(), 1);
     assert_eq!(one.get("sess"), Some("abc"));
 }
+
+#[test]
+fn cookie_absorb_and_header() {
+    // Arrange — one real header with attributes, one bare pair, and two
+    // malformed entries that carry no name.
+    let mut cookies = CookieMap::default();
+
+    // Act
+    cookies.absorb(&["a=1; Path=/; HttpOnly", "b=2", "malformed", "=3"]);
+
+    // Assert
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(cookies.get("a"), Some("1"));
+    assert_eq!(cookies.get("b"), Some("2"));
+    assert_eq!(cookies.header(), Some("a=1; b=2".to_owned()));
+}
+
+#[test]
+fn cookie_absorb_rejects_oversized_and_caps_count() {
+    // Arrange — one boundary-sized pair, one oversized name and one oversized
+    // value.
+    let mut cookies = CookieMap::default();
+    let max_name = "n".repeat(256);
+    let oversized_name = "n".repeat(257);
+    let max_value = "v".repeat(4096);
+    let oversized_value = "v".repeat(4097);
+    let boundary = format!("{max_name}={max_value}");
+    let long_name = format!("{oversized_name}=x");
+    let long_value = format!("short={oversized_value}");
+
+    // Act
+    cookies.absorb(&[boundary.as_str(), long_name.as_str(), long_value.as_str()]);
+
+    // Assert — the boundary pair is kept and both oversized entries are skipped.
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies.get(&max_name), Some(max_value.as_str()));
+    assert_eq!(cookies.get(&oversized_name), None);
+    assert_eq!(cookies.get("short"), None);
+
+    // Arrange — more entries than the cookie cap.
+    let mut capped = CookieMap::default();
+    let entries = (0..40)
+        .map(|index| format!("cookie{index}=value"))
+        .collect::<Vec<_>>();
+    let headers = entries.iter().map(String::as_str).collect::<Vec<_>>();
+
+    // Act
+    capped.absorb(&headers);
+
+    // Assert
+    assert_eq!(capped.len(), 32);
+}
+
+#[test]
+fn cookie_reset_clears() {
+    // Arrange
+    let mut session = Session::default();
+    session.set_mode(ApiMode::Rest);
+    session.absorb_cookies(&["a=1", "b=2"]);
+
+    // Act
+    session.reset_after_logout();
+
+    // Assert
+    assert!(session.cookies().is_empty());
+    assert_eq!(session.cookies().header(), None);
+}
+
+#[test]
+fn cookie_legacy_rejects_header() {
+    // Arrange — the default mode is legacy.
+    let mut session = Session::default();
+
+    // Act
+    session.absorb_cookies(&["a=1"]);
+
+    // Assert
+    assert!(session.cookies().is_empty());
+    assert_eq!(session.cookies().header(), None);
+}
+
+#[test]
+fn invalid_session_keeps_cookies() {
+    // Arrange
+    let mut session = Session::default();
+    session.set_mode(ApiMode::Rest);
+    session.absorb_cookies(&["a=1"]);
+
+    // Act
+    session.reset_after_invalid_session();
+
+    // Assert
+    assert_eq!(session.cookies().get("a"), Some("1"));
+    assert_eq!(session.cookies().header(), Some("a=1".to_owned()));
+}

@@ -4,9 +4,16 @@
 
 use std::fmt;
 
+/// Cap one absorbed cookie name at 256 bytes.
+const MAX_COOKIE_NAME_LEN: usize = 256;
+
+/// Cap one absorbed cookie value at 4096 bytes.
+const MAX_COOKIE_VALUE_LEN: usize = 4096;
+
+/// Cap the cookie map at 32 entries.
+const MAX_COOKIES: usize = 32;
+
 /// Select the active API family.
-///
-/// `Auto` arrives with its legacy-first fallback in RE2.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApiMode {
     /// Use the legacy `/cgi/json-req` endpoint.
@@ -14,6 +21,9 @@ pub enum ApiMode {
     Legacy,
     /// Use the REST `/api/v1` endpoints.
     Rest,
+    /// Try the legacy API first and fall back to REST for a REST-only firmware
+    /// (`client.py:90,544-573`).
+    Auto,
 }
 
 /// Hold the REST cookies in insertion order.
@@ -52,6 +62,46 @@ impl CookieMap {
         self.0.push((name.to_owned(), value.to_owned()));
     }
 
+    /// Absorb one `Set-Cookie` header per entry.
+    ///
+    /// Only the `name=value` pair before the first `;` is kept. An entry with
+    /// no `=` or no name is skipped rather than stored (`client.py:100-127`).
+    /// A name longer than `MAX_COOKIE_NAME_LEN`, a value longer than
+    /// `MAX_COOKIE_VALUE_LEN` and any entry past `MAX_COOKIES` are skipped,
+    /// so a hostile reply cannot grow the map without bound.
+    pub fn absorb(&mut self, set_cookie: &[&str]) {
+        for entry in set_cookie {
+            if self.0.len() >= MAX_COOKIES {
+                break;
+            }
+            let Some((name, value)) = parse_cookie(entry) else {
+                continue;
+            };
+            if name.len() > MAX_COOKIE_NAME_LEN || value.len() > MAX_COOKIE_VALUE_LEN {
+                continue;
+            }
+            self.insert(name, value);
+        }
+    }
+
+    /// Render the stored cookies as one `Cookie` header value.
+    ///
+    /// The pairs keep their insertion order: `"a=1; b=2"`. The result is
+    /// `None` when the map is empty.
+    #[must_use]
+    pub fn header(&self) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(
+            self.0
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
     /// Return the number of stored cookies.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -70,6 +120,19 @@ impl CookieMap {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
+}
+
+/// Parse `name=value` from one `Set-Cookie` entry.
+fn parse_cookie(entry: &str) -> Option<(&str, &str)> {
+    let (name, value) = entry.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((
+        name,
+        value.split_once(';').map_or(value, |(head, _)| head).trim(),
+    ))
 }
 
 /// Hold the session state shared by the legacy and REST paths.
@@ -155,7 +218,7 @@ impl Session {
     }
 
     /// Select the API family used by the next request.
-    pub fn set_mode(&mut self, mode: ApiMode) {
+    pub(crate) fn set_mode(&mut self, mode: ApiMode) {
         self.mode = mode;
     }
 
@@ -163,6 +226,17 @@ impl Session {
     pub fn accept_cookie(&mut self, name: &str, value: &str) {
         if self.mode == ApiMode::Rest {
             self.cookies.insert(name, value);
+        }
+    }
+
+    /// Absorb the `Set-Cookie` headers of one REST reply.
+    ///
+    /// The cookie policy matches the oracle's `unsafe` cookie jar: REST accepts
+    /// a cookie set by an IP literal, legacy ignores the same header
+    /// (`client.py:100-127`).
+    pub fn absorb_cookies(&mut self, set_cookie: &[&str]) {
+        if self.mode == ApiMode::Rest {
+            self.cookies.absorb(set_cookie);
         }
     }
 
@@ -177,15 +251,30 @@ impl Session {
         self.request_id
     }
 
-    /// Clear the session after a successful legacy logout (`client.py:583-585`).
+    /// Clear the session after a successful logout (`client.py:583-585`).
+    ///
+    /// A logout also drops every stored REST cookie; an invalid session keeps
+    /// them, because the caller re-logs in with the same jar.
     pub fn reset_after_logout(&mut self) {
         self.id = -1;
         self.nonce.clear();
         self.request_id = -1;
+        self.cookies = CookieMap::default();
     }
 
     /// Clear the session after `XMO_INVALID_SESSION_ERR` (`client.py:279-283`).
     pub fn reset_after_invalid_session(&mut self) {
+        self.id = 0;
+        self.nonce.clear();
+        self.request_id = -1;
+    }
+
+    /// Clear the login used to probe the encryption method (`client.py:618-622`).
+    ///
+    /// A successful probe logs in only to learn which method the firmware
+    /// accepts, so the probe's session id, server nonce and request counter are
+    /// discarded before the caller issues its real login.
+    pub fn reset_after_login_probe(&mut self) {
         self.id = 0;
         self.nonce.clear();
         self.request_id = -1;

@@ -98,79 +98,96 @@ fn from_error_description_other_is_unknown() {
 #[test]
 fn from_legacy_status_400_is_bad_request() {
     // Act
-    let error = from_legacy_status(400);
+    let error = from_legacy_status(400, "bad request body");
 
     // Assert
-    assert_eq!(error, ApiError::BadRequest("http status 400".to_owned()));
+    assert_eq!(error, ApiError::BadRequest("bad request body".to_owned()));
 }
 
 #[test]
 fn from_legacy_status_404_is_unsupported_host() {
     // Act
-    let error = from_legacy_status(404);
+    let error = from_legacy_status(404, "missing endpoint");
 
     // Assert
     assert_eq!(
         error,
-        ApiError::UnsupportedHost("http status 404".to_owned())
+        ApiError::UnsupportedHost("missing endpoint".to_owned())
     );
 }
 
 #[test]
 fn from_legacy_status_401_is_unknown() {
     // Act
-    let error = from_legacy_status(401);
+    let error = from_legacy_status(401, "unauthorized body");
 
     // Assert
-    assert_eq!(error, ApiError::Unknown("http status 401".to_owned()));
+    assert_eq!(error, ApiError::Unknown("unauthorized body".to_owned()));
 }
 
 #[test]
 fn from_legacy_status_500_is_unknown() {
     // Act
-    let error = from_legacy_status(500);
+    let error = from_legacy_status(500, "server error body");
 
     // Assert
-    assert_eq!(error, ApiError::Unknown("http status 500".to_owned()));
+    assert_eq!(error, ApiError::Unknown("server error body".to_owned()));
 }
 
 #[test]
 fn transport_status_map() {
-    // Arrange — 400, 404 and two other non-200 statuses.
-    let statuses = [400_u16, 404, 401, 500];
+    // Arrange — 400, 404 and two other non-200 statuses, each with its body.
+    let statuses = [
+        (400_u16, "400 body"),
+        (404, "404 body"),
+        (401, "401 body"),
+        (500, "500 body"),
+    ];
 
     // Act
-    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_legacy_status).collect();
+    let mapped: Vec<ApiError> = statuses
+        .iter()
+        .map(|(status, body)| from_legacy_status(*status, body))
+        .collect();
 
     // Assert
     assert_eq!(
         mapped,
         vec![
-            ApiError::BadRequest("http status 400".to_owned()),
-            ApiError::UnsupportedHost("http status 404".to_owned()),
-            ApiError::Unknown("http status 401".to_owned()),
-            ApiError::Unknown("http status 500".to_owned()),
+            ApiError::BadRequest("400 body".to_owned()),
+            ApiError::UnsupportedHost("404 body".to_owned()),
+            ApiError::Unknown("401 body".to_owned()),
+            ApiError::Unknown("500 body".to_owned()),
         ]
     );
 }
 
 #[test]
 fn rest_status_map() {
-    // Arrange — 401, 403, 404, 400 and another non-200 status.
-    let statuses = [401_u16, 403, 404, 400, 500];
+    // Arrange — 401, 403, 404, 400 and another non-200 status, each with its body.
+    let statuses = [
+        (401_u16, "401 body"),
+        (403, "403 body"),
+        (404, "404 body"),
+        (400, "400 body"),
+        (500, "500 body"),
+    ];
 
     // Act
-    let mapped: Vec<ApiError> = statuses.iter().copied().map(from_rest_status).collect();
+    let mapped: Vec<ApiError> = statuses
+        .iter()
+        .map(|(status, body)| from_rest_status(*status, body))
+        .collect();
 
     // Assert
     assert_eq!(
         mapped,
         vec![
-            ApiError::Unauthorized("http status 401".to_owned()),
-            ApiError::Unauthorized("http status 403".to_owned()),
-            ApiError::UnsupportedHost("http status 404".to_owned()),
-            ApiError::BadRequest("http status 400".to_owned()),
-            ApiError::Unknown("http status 500".to_owned()),
+            ApiError::Unauthorized("401 body".to_owned()),
+            ApiError::Unauthorized("403 body".to_owned()),
+            ApiError::UnsupportedHost("404 body".to_owned()),
+            ApiError::BadRequest("400 body".to_owned()),
+            ApiError::Unknown("500 body".to_owned()),
         ]
     );
 }

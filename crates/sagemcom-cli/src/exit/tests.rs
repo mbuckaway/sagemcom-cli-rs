@@ -328,3 +328,31 @@ fn test_error_type_usage_is_usage() {
     // Assert
     assert_eq!(kind, "usage");
 }
+
+#[test]
+fn test_exit_codes_not_supported_in_rest_is_two() {
+    // Arrange
+    let error = CliError::Api(ApiError::NotSupportedInRest(
+        "get_value_by_xpath is legacy-only".to_owned(),
+    ));
+
+    // Act
+    let code = exit_code(&error);
+
+    // Assert
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn test_error_type_not_supported_in_rest_is_usage() {
+    // Arrange
+    let error = CliError::Api(ApiError::NotSupportedInRest(
+        "get_value_by_xpath is legacy-only".to_owned(),
+    ));
+
+    // Act
+    let kind = error_type(&error);
+
+    // Assert
+    assert_eq!(kind, "usage");
+}

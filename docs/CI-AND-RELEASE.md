@@ -126,7 +126,9 @@ Notes that prevent a false green:
 - `gate-success` runs `if: always()` and `needs:` every other gate job. It fails if any needed job is
   `failure`, `skipped` or `cancelled`; it passes only when all are `success`.
 - Kani is a scheduled lane, not a merge gate (`DESIGN.md` §15.2). Adding it to the required
-  contexts would make a nightly-only tool a merge blocker; do not.
+  contexts would make a nightly-only tool a merge blocker; do not. The lane is planned for RE15;
+  `.github/workflows/kani.yml` does not exist in the repository yet (only `gate.yml` is committed),
+  so the Kani row above is a planned workflow, not a present one.
 - The release workflow has no aggregator and no required context. A release is green only when
   `promote` (which needs `roundtrip-macos` and `roundtrip-deb`) is green — a green `publish` is not
   a release, for the same reason a green `deploy` is not proof in `rules/runner-fleet.md`.

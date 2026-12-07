@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 
 use sagemcom_api::{
-    Client, ClientConfig, RandNonceSource, ReqwestTransport, auth_key_sha512, credential_sha512,
-    sha512_hex,
+    ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
+    auth_key_sha512, credential_sha512, sha512_hex,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,6 +80,8 @@ fn config(address: SocketAddr) -> ClientConfig {
         user: USER.to_owned(),
         password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
+        authentication_method: EncryptionMethod::Sha512,
+        api_mode: ApiMode::Legacy,
     }
 }
 

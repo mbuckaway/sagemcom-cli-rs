@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-//! Provide the legacy client for `login`, `logout` and `get_value_by_xpath`.
+//! Provide the client for `login`, `logout`, legacy reads and REST requests.
 
 use std::fmt;
 
 use serde_json::Value;
 
 use crate::action::{self, Envelope, EnvelopeBody, WireAction};
-use crate::auth::{self, API_ENDPOINT, auth_key_sha512, credential_sha512, sha512_hex};
-use crate::errors::{ApiError, from_legacy_status, from_transport};
+use crate::auth::{self, API_ENDPOINT, EncryptionMethod};
+use crate::errors::{ApiError, from_legacy_status, from_rest_status, from_transport};
 use crate::retry::{self, RetryPolicy, TokioClock};
-use crate::session::Session;
-use crate::transport::{HttpRequest, Transport};
+use crate::session::{ApiMode, Session};
+use crate::transport::{COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport};
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -24,6 +24,11 @@ pub struct ClientConfig {
     /// Switch the saltrouter compat policies: the cnonce range, the request
     /// id wrap, the `logIn` priority and its persistent flag.
     pub saltrouter_compat: bool,
+    /// Select the digest used to sign each request.
+    pub authentication_method: EncryptionMethod,
+    /// Select the active API family: legacy `/cgi/json-req`, REST `/api/v1`,
+    /// or `Auto` to try legacy first and fall back to REST.
+    pub api_mode: ApiMode,
 }
 
 impl fmt::Debug for ClientConfig {
@@ -34,8 +39,21 @@ impl fmt::Debug for ClientConfig {
             .field("user", &self.user)
             .field("password", &"<redacted>")
             .field("saltrouter_compat", &self.saltrouter_compat)
+            .field("authentication_method", &self.authentication_method)
+            .field("api_mode", &self.api_mode)
             .finish()
     }
+}
+
+/// Hold one decoded REST reply.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RestBody {
+    /// Hold a JSON reply (`client.py:384-391`).
+    Json(Value),
+    /// Hold a non-JSON 200 reply body.
+    Text(String),
+    /// Hold the empty reply of a 204.
+    Empty,
 }
 
 /// Supply one client nonce per request.
@@ -76,6 +94,8 @@ pub struct Client<T: Transport> {
     session: Session,
     nonce: Box<dyn NonceSource>,
     clock: TokioClock,
+    /// Select the digest used to sign each request; the probe updates it.
+    authentication_method: EncryptionMethod,
 }
 
 impl<T: Transport> fmt::Debug for Client<T> {
@@ -90,17 +110,68 @@ impl<T: Transport> fmt::Debug for Client<T> {
 
 impl<T: Transport> Client<T> {
     /// Build one client around a transport and a nonce source.
+    ///
+    /// The active mode starts as the configured mode, except that `AUTO` starts
+    /// on the legacy API and falls back later (`client.py:90`).
     pub fn new(transport: T, config: ClientConfig, nonce: impl NonceSource + 'static) -> Self {
+        let authentication_method = config.authentication_method;
+        let mut session = Session::default();
+        let mode = match config.api_mode {
+            ApiMode::Auto | ApiMode::Legacy => ApiMode::Legacy,
+            ApiMode::Rest => ApiMode::Rest,
+        };
+        session.set_mode(mode);
         Self {
             transport,
             config,
-            session: Session::default(),
+            session,
             nonce: Box::new(nonce),
             clock: TokioClock,
+            authentication_method,
         }
     }
 
-    /// Log in with the legacy `logIn` action.
+    /// Return the API mode that is currently active.
+    #[must_use]
+    pub fn active_api_mode(&self) -> ApiMode {
+        self.session.mode()
+    }
+
+    /// Log in with the configured API family (`client.py:555-573`).
+    ///
+    /// The legacy mode sends the `logIn` action. The REST mode posts
+    /// `/api/v1/login`. `AUTO` tries the legacy `logIn` first and falls back to
+    /// REST only when the failure indicates a REST-only firmware. When REST
+    /// also fails, the active mode returns to legacy.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::LoginTimeout`] when the legacy login request times
+    /// out. Return [`ApiError::Authentication`] when REST rejects the
+    /// credentials. Return [`ApiError`] for any other HTTP status, reply
+    /// error, transport failure, undecodable reply, or reply without a
+    /// session id or nonce.
+    pub async fn login(&mut self) -> Result<(), ApiError> {
+        match self.config.api_mode {
+            ApiMode::Legacy => {
+                self.session.set_mode(ApiMode::Legacy);
+                self.legacy_login().await
+            }
+            ApiMode::Rest => self.rest_login().await,
+            ApiMode::Auto => {
+                self.session.set_mode(ApiMode::Legacy);
+                match self.legacy_login().await {
+                    Ok(()) => Ok(()),
+                    Err(error) if should_fallback_to_rest(&error) => {
+                        self.fallback_to_rest_login(error).await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        }
+    }
+
+    /// Send one legacy `logIn` and store the session it returns.
     ///
     /// The request id, nonce and auth key are regenerated for this request.
     /// On success the session id and server nonce come from the first callback
@@ -112,7 +183,7 @@ impl<T: Transport> Client<T> {
     /// Return [`ApiError`] for an HTTP status, a reply error, any other
     /// transport failure, an undecodable reply, or a reply without a session
     /// id or nonce.
-    pub async fn login(&mut self) -> Result<(), ApiError> {
+    async fn legacy_login(&mut self) -> Result<(), ApiError> {
         let reply = self
             .send(
                 vec![WireAction::log_in(
@@ -144,15 +215,150 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// Log out with the legacy `logOut` action.
+    /// Probe the firmware for the encryption method it accepts.
     ///
-    /// The session clears only after the reply succeeds (`client.py:575-585`).
+    /// The oracle walks `MD5`, `MD5_NONCE` and `SHA512` in order, never
+    /// `NONE`, and stops at the first successful `logIn` (`client.py:594-640`).
+    /// REST firmware always answers `NONE` without a request. A lockout reply
+    /// stops the probe because extending it is harmful; any other failure
+    /// propagates unchanged, except that `AUTO` falls back to REST when the
+    /// failure indicates a REST-only firmware. The successful probe's session
+    /// is then cleared so the caller logs in again with the detected method.
+    ///
+    /// # Errors
+    ///
+    /// Return the first [`ApiError`] that is neither an authentication failure
+    /// nor a login timeout, including a failed `AUTO` fallback.
+    pub async fn detect_encryption_method(&mut self) -> Result<Option<EncryptionMethod>, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Ok(Some(EncryptionMethod::None));
+        }
+        for method in [
+            EncryptionMethod::Md5,
+            EncryptionMethod::Md5Nonce,
+            EncryptionMethod::Sha512,
+        ] {
+            self.authentication_method = method;
+            match self.legacy_login().await {
+                Ok(()) => {
+                    self.session.reset_after_login_probe();
+                    return Ok(Some(method));
+                }
+                Err(ApiError::Authentication(_) | ApiError::LoginTimeout) => {}
+                Err(error) => return self.probe_fallback(error).await,
+            }
+        }
+        Ok(None)
+    }
+
+    /// Handle a probe failure, falling back to REST in `AUTO` mode.
+    ///
+    /// A failure that does not indicate a REST-only firmware propagates
+    /// unchanged. A successful fallback logs out the REST session and reports
+    /// `NONE`; a failed fallback propagates its error.
+    async fn probe_fallback(
+        &mut self,
+        error: ApiError,
+    ) -> Result<Option<EncryptionMethod>, ApiError> {
+        if self.config.api_mode != ApiMode::Auto || !should_fallback_to_rest(&error) {
+            return Err(error);
+        }
+        self.fallback_to_rest_login(error).await?;
+        self.authentication_method = EncryptionMethod::None;
+        // A REST-only firmware has logged in; a failed logout must not turn a
+        // successful detection into an error.
+        if self.logout().await.is_err() {
+            // Best-effort logout: the detection result already stands.
+        }
+        Ok(Some(EncryptionMethod::None))
+    }
+
+    /// Log in over REST (`client.py:404-414`).
+    ///
+    /// The mode switches to REST before the request, then the form carries
+    /// `login` and `password`. A 401 or 403 becomes
+    /// [`ApiError::Authentication`]; every other failure propagates.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::Authentication`] when REST rejects the credentials.
+    /// Return [`ApiError`] for any other HTTP status, a transport failure, or
+    /// a reply error.
+    async fn rest_login(&mut self) -> Result<(), ApiError> {
+        self.session.set_mode(ApiMode::Rest);
+        let form = vec![
+            ("login".to_owned(), self.config.user.clone()),
+            ("password".to_owned(), self.config.password.clone()),
+        ];
+        match self
+            .rest_request(reqwest::Method::POST, REST_LOGIN_PATH, form)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ApiError::Unauthorized(text)) => Err(ApiError::Authentication(text)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fall back to the REST login after a legacy failure (`client.py:416-427`).
+    ///
+    /// The active mode becomes REST. A successful REST login leaves it there.
+    /// A REST authentication failure returns that error and restores legacy.
+    /// Every other REST failure restores legacy and returns the original
+    /// legacy error, because a host without a REST endpoint is a legacy host.
+    ///
+    /// # Errors
+    ///
+    /// Return the REST [`ApiError::Authentication`] on rejected credentials, or
+    /// `legacy_error` for any other REST failure.
+    async fn fallback_to_rest_login(&mut self, legacy_error: ApiError) -> Result<(), ApiError> {
+        self.session.set_mode(ApiMode::Rest);
+        match self.rest_login().await {
+            Ok(()) => Ok(()),
+            Err(ApiError::Authentication(text)) => {
+                self.session.set_mode(ApiMode::Legacy);
+                Err(ApiError::Authentication(text))
+            }
+            Err(_) => {
+                self.session.set_mode(ApiMode::Legacy);
+                Err(legacy_error)
+            }
+        }
+    }
+
+    /// Log out over REST (`client.py:575-585`).
+    ///
+    /// The form carries one empty `_` field. The session, including its
+    /// cookies, clears only after the request succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError`] for a non-success HTTP status or a transport
+    /// failure.
+    async fn rest_logout(&mut self) -> Result<(), ApiError> {
+        self.rest_request(
+            reqwest::Method::POST,
+            REST_LOGOUT_PATH,
+            vec![("_".to_owned(), String::new())],
+        )
+        .await?;
+        self.session.reset_after_logout();
+        Ok(())
+    }
+
+    /// Log out with the active API family (`client.py:575-585`).
+    ///
+    /// REST posts `/api/v1/logout`; legacy sends the `logOut` action. The
+    /// session clears only after the request succeeds.
     ///
     /// # Errors
     ///
     /// Return [`ApiError`] for an HTTP status, a reply error, a transport
     /// failure, or an undecodable reply.
     pub async fn logout(&mut self) -> Result<(), ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return self.rest_logout().await;
+        }
         self.send(
             vec![WireAction::log_out()],
             SendOptions {
@@ -183,10 +389,17 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// Return [`ApiError`] for an HTTP status, a reply error, a transport
-    /// failure, an undecodable reply, a reply without the requested value, or
-    /// a failed re-login.
+    /// Return [`ApiError::NotSupportedInRest`] when REST is active, because
+    /// the oracle's `__ensure_legacy_api` rejects a legacy-only method
+    /// (`client.py:587-592`). Return [`ApiError`] for an HTTP status, a reply
+    /// error, a transport failure, an undecodable reply, a reply without the
+    /// requested value, or a failed re-login.
     pub async fn get_value_by_xpath(&mut self, xpath: &str) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "get_value_by_xpath is not available with REST API mode".to_owned(),
+            ));
+        }
         match self.read_value(xpath).await {
             Err(error) if error.is_relogin_trigger() => {
                 self.login().await?;
@@ -215,15 +428,25 @@ impl<T: Transport> Client<T> {
     }
 
     /// Advance the request counters and send one envelope.
+    ///
+    /// Return [`ApiError::NotSupportedInRest`] before building the envelope
+    /// when REST is active, so an `AUTO` fallback during a re-login cannot send
+    /// a legacy read to a REST router.
     async fn send(
         &mut self,
         actions: Vec<WireAction>,
         options: SendOptions,
     ) -> Result<Value, ApiError> {
+        if self.session.mode() == ApiMode::Rest {
+            return Err(ApiError::NotSupportedInRest(
+                "legacy request is not available with REST API mode".to_owned(),
+            ));
+        }
         let envelope = self.begin_request(actions, options.priority);
         let request = HttpRequest {
             method: reqwest::Method::POST,
             url: endpoint(&self.config.host),
+            headers: Vec::new(),
             form: envelope
                 .to_form()
                 .map_err(|error| ApiError::Protocol(error.to_string()))?,
@@ -234,11 +457,71 @@ impl<T: Transport> Client<T> {
         .await
         .map_err(|error| from_transport(&error))?;
         if response.status != 200 {
-            return Err(from_legacy_status(response.status));
+            let body = String::from_utf8_lossy(&response.body);
+            return Err(from_legacy_status(response.status, &body));
         }
         let reply = decode_reply(&response.body)?;
         action::check_reply(&reply, &mut self.session, options.ignore_unknown_paths)?;
         Ok(reply)
+    }
+
+    /// Send one REST request and decode its reply (`client.py:368-402`).
+    ///
+    /// The cookie header is the stored REST cookie map, so a cookie set by an
+    /// IP literal is replayed. Every `Set-Cookie` header of the reply is
+    /// absorbed when REST is active. The request uses the `Full` retry policy,
+    /// exactly like the oracle's decorated `__rest_request`.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ApiError::Unauthorized`] for 401/403,
+    /// [`ApiError::UnsupportedHost`] for 404, [`ApiError::BadRequest`] for
+    /// 400, and [`ApiError::Unknown`] for any other non-success status, each
+    /// carrying the lossy reply body. Return [`ApiError`] for a transport
+    /// failure.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "method, path and form are the oracle's three REST arguments"
+    )]
+    pub(crate) async fn rest_request(
+        &mut self,
+        method: reqwest::Method,
+        path: &str,
+        form: Vec<(String, String)>,
+    ) -> Result<RestBody, ApiError> {
+        let mut headers = Vec::new();
+        if let Some(cookie) = self.session.cookies().header() {
+            headers.push((COOKIE_HEADER.to_owned(), cookie));
+        }
+        let request = HttpRequest {
+            method,
+            url: format!("{}{path}", base_url(&self.config.host)),
+            headers,
+            form,
+        };
+        let response = retry::run(RetryPolicy::Full, &self.clock, || {
+            self.transport.execute(request.clone())
+        })
+        .await
+        .map_err(|error| from_transport(&error))?;
+        let set_cookie = response
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(SET_COOKIE_HEADER))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>();
+        if !set_cookie.is_empty() {
+            self.session.absorb_cookies(&set_cookie);
+        }
+        let body = String::from_utf8_lossy(&response.body).into_owned();
+        match response.status {
+            204 => Ok(RestBody::Empty),
+            200 => Ok(match serde_json::from_str(&body) {
+                Ok(value) => RestBody::Json(value),
+                Err(_) => RestBody::Text(body),
+            }),
+            status => Err(from_rest_status(status, &body)),
+        }
     }
 
     /// Build the next envelope and mutate the request id and nonce.
@@ -247,9 +530,14 @@ impl<T: Transport> Client<T> {
         let cnonce = self
             .nonce
             .next(auth::nonce_upper(self.config.saltrouter_compat));
-        let password_hash = sha512_hex(&self.config.password);
-        let credential = credential_sha512(&self.config.user, self.session.nonce(), &password_hash);
-        let auth_key = auth_key_sha512(&credential, request_id, cnonce);
+        let auth_key = auth::auth_key(
+            self.authentication_method,
+            &self.config.user,
+            &self.config.password,
+            self.session.nonce(),
+            request_id,
+            cnonce,
+        );
         Envelope {
             request: EnvelopeBody::new(
                 request_id,
@@ -268,12 +556,75 @@ impl<T: Transport> Client<T> {
 /// A host that starts with `http://` or `https://` is used as given; a bare
 /// host uses the oracle default scheme `http` (`client.py:94`).
 fn endpoint(host: &str) -> String {
-    if host.starts_with("http://") || host.starts_with("https://") {
-        format!("{host}{API_ENDPOINT}")
+    format!("{}{API_ENDPOINT}", base_url(host))
+}
+
+/// Build the REST base URL without an endpoint.
+///
+/// The oracle builds `f"{self.protocol}://{self.host}{endpoint}"`
+/// (`client.py:375`); a bare host uses the default scheme `http`.
+fn base_url(host: &str) -> String {
+    if host.starts_with(HTTP_SCHEME_PREFIX) || host.starts_with(HTTPS_SCHEME_PREFIX) {
+        host.to_owned()
     } else {
-        format!("http://{host}{API_ENDPOINT}")
+        format!("{DEFAULT_SCHEME}://{host}")
     }
 }
+
+/// Return whether a legacy failure indicates a REST-only firmware.
+///
+/// Only a missing legacy endpoint, or an unknown/bad-request reply whose text
+/// carries a service-unavailable or HTML marker, triggers the fallback. An
+/// authentication failure, a lockout, a login timeout or an invalid session
+/// never does (`client.py:544-553`). Every [`ApiError`] variant is matched
+/// explicitly, so a new variant forces a decision here.
+fn should_fallback_to_rest(error: &ApiError) -> bool {
+    match error {
+        ApiError::UnsupportedHost(_) => true,
+        ApiError::Unknown(text) | ApiError::BadRequest(text) => has_rest_only_marker(text),
+        ApiError::Authentication(_)
+        | ApiError::AccessRestriction(_)
+        | ApiError::NonWritableParameter(_)
+        | ApiError::UnknownPath(_)
+        | ApiError::MaximumSessionCount
+        | ApiError::LoginRetry(_)
+        | ApiError::InvalidSession(_)
+        | ApiError::Unauthorized(_)
+        | ApiError::Connection(_)
+        | ApiError::Timeout
+        | ApiError::LoginTimeout
+        | ApiError::Tls(_)
+        | ApiError::Protocol(_)
+        | ApiError::NotSupportedInRest(_) => false,
+    }
+}
+
+/// Return whether reply text names a REST-only firmware.
+fn has_rest_only_marker(text: &str) -> bool {
+    let content = text.to_lowercase();
+    content.contains(SERVICE_UNAVAILABLE_MARKER) || content.contains(HTML_MARKER)
+}
+
+/// Set the fallback marker of a service-unavailable reply.
+const SERVICE_UNAVAILABLE_MARKER: &str = "service unavailable";
+
+/// Set the fallback marker of an HTML error page.
+const HTML_MARKER: &str = "<html";
+
+/// Set the oracle default scheme for a bare host (`client.py:94,375`).
+const DEFAULT_SCHEME: &str = "http";
+
+/// Set the explicit plain-HTTP scheme prefix.
+const HTTP_SCHEME_PREFIX: &str = "http://";
+
+/// Set the explicit HTTPS scheme prefix.
+const HTTPS_SCHEME_PREFIX: &str = "https://";
+
+/// Set the REST login path (`client.py:409`).
+const REST_LOGIN_PATH: &str = "/api/v1/login";
+
+/// Set the REST logout path (`client.py:578`).
+const REST_LOGOUT_PATH: &str = "/api/v1/logout";
 
 /// Decode the reply body the way the oracle does.
 ///

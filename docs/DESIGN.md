@@ -305,8 +305,9 @@ covered by a fixture test with a `Set-Cookie` on an IP literal.
 | `session-id` | int, 0 before login, -1 after logout `client.py:97,583` | int, 0 before login | `i32` |
 
 The API crate defaults to the python-sagemcom-api ranges. `ClientConfig::saltrouter_compat`
-switches the cnonce range, the request-id wrap, the `logIn` priority and `persistent` flags, the
-error model and the default retry policy.
+switches exactly three behaviours: the `logIn` fields (`priority: false`, `persistent: "true"`),
+the request-id wrap, and the cnonce range. The error model and the default retry policy are
+unchanged.
 
 This `i64` request id and the saltrouter wrap rule supersede the earlier `u32` sketch: the wire
 value stays integral and API mode never wraps.
@@ -403,7 +404,7 @@ Let `H` be MD5 or SHA512, lowercase hex.
 |---|---|---|---|---|
 | `MD5` | `md5(password)` | `md5(user:server_nonce:pass_hash)` | `md5(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
 | `SHA512` | `sha512(password)` | `sha512(user:server_nonce:pass_hash)` | `sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` | 0..=499999 |
-| `MD5_NONCE` | `md5(password)` | `md5(user::pass_hash)` | `md5(credential:0:cnonce:JSON:/cgi/json-req)` | current cnonce, 0..=499999 |
+| `MD5_NONCE` | `md5(password)` | `md5(md5(user::md5(password)):0:cnonce:JSON:/cgi/json-req)` | same value as the credential (the two are equal) | current cnonce, 0..=499999 |
 | `NONE` | password | no hash | no hash | 0..=499999 |
 
 Sources: `enums.py:10-13`; `client.py:151-197`; MD5_NONCE `client.py:159-170`.
@@ -414,6 +415,8 @@ Implementation notes:
 - `MD5_NONCE` uses the **same** `_current_nonce` as the envelope cnonce. The `UINT_MAX` branch
   runs only if the nonce is `None` (`client.py:165`), which the Rust flow never does. The `0` in
   its auth-key input is a hard-coded field (`f = 0`, `client.py:159-170`), not the request id.
+  Because `__generate_hash` ignores its input for this method, the credential and the auth key
+  are the same string.
 - `NONE` returns the input unchanged (`client.py:189`).
 - The probe iterates MD5 → MD5_NONCE → SHA512 (the enum order minus NONE). It stops on
   `LoginRetryErrorException`, because more attempts extend a lockout (`client.py:594-640`).
@@ -464,8 +467,7 @@ field" rule (`01-RE1-request-pipeline.md` RT23) wins over the earlier `pub` sket
 - `XMO_INVALID_SESSION_ERR` resets id/nonce/request-id and raises `InvalidSession`. The auth
   retry layer then re-logs in.
 - Methods that are legacy-only raise `NotImplemented` in REST mode (`client.py:587-592`).
-  `ApiError::NotSupportedInRest` is the intended Rust equivalent; it lands with the REST typed
-  methods (RE2).
+  `ApiError::NotSupportedInRest` is the Rust equivalent; the legacy-only reads return it (RT32).
 
 The daemon uses a private in-memory session and re-logins on `InvalidSession`. It never reads or
 writes the CLI cache.
@@ -891,6 +893,7 @@ Mapping from `ApiError`:
 - `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
   `AccessRestriction` → 4.
 - `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
+- `NotSupportedInRest` → 2: the requested method is legacy-only and REST is active.
 - Clap usage errors → 2.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
@@ -1030,8 +1033,8 @@ pub enum TransportError {
   request-level and action-level (`action_error_exception_handler.py:41-94`). Do not key on
   numeric codes for the python oracle; numeric codes belong to the saltrouter compatibility
   mode.
-- `NotSupportedInRest` is not a variant yet: rejecting legacy-only methods in REST mode lands with
-  the REST typed methods (RE2).
+- `NotSupportedInRest` rejects a legacy-only method while REST is active
+  (`client.py:587-592`); the CLI maps it to exit 2 (`usage`).
 - No `unwrap`/`expect` in production. A poisoned lock is mapped to `Protocol("lock poisoned")`,
   not a panic.
 

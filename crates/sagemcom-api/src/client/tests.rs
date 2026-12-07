@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: MIT
 
+//! Unit tests for the `client` module.
+//!
+//! The REST/AUTO request-pipeline contract suite lives in this module:
+//!
+//! - `rest_contract_endpoint_shapes` pins the six `/api/v1` shapes through the
+//!   `Transport` seam: `POST /login`, `POST /logout`, `GET /device`,
+//!   `GET /home`, `GET /hosts`, `POST /device/reboot`.
+//! - The cookie tests pin accept-on-login, replay on the next request, clear
+//!   on logout and rejection in legacy mode.
+//! - The `auto_*` tests pin the `ApiMode::AUTO` branches: legacy first; REST
+//!   fallback on `UnsupportedHost` or on `Unknown`/`BadRequest` text carrying
+//!   "service unavailable" or "<html"; no fallback on authentication; legacy
+//!   state restored when the REST login also fails.
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,10 +22,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Client, ClientConfig, NonceSource, RandNonceSource, decode_reply, endpoint};
-use crate::auth::{auth_key_sha512, credential_sha512, nonce_upper, sha512_hex};
+use super::{Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint};
+use crate::auth::{
+    EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
+};
 use crate::errors::ApiError;
 use crate::retry::{self, Clock, RetryPolicy};
+use crate::session::ApiMode;
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
 const USER: &str = "admin";
@@ -33,6 +50,22 @@ fn config() -> ClientConfig {
         user: USER.to_owned(),
         password: CREDENTIAL.to_owned(),
         saltrouter_compat: false,
+        authentication_method: EncryptionMethod::Sha512,
+        api_mode: ApiMode::Legacy,
+    }
+}
+
+fn rest_config() -> ClientConfig {
+    ClientConfig {
+        api_mode: ApiMode::Rest,
+        ..config()
+    }
+}
+
+fn auto_config() -> ClientConfig {
+    ClientConfig {
+        api_mode: ApiMode::Auto,
+        ..config()
     }
 }
 
@@ -48,17 +81,41 @@ fn saltrouter_config() -> ClientConfig {
     reason = "the recorder queue holds a Result so a test can seed a transport failure"
 )]
 fn ok_response(body: Vec<u8>) -> Result<HttpResponse, TransportError> {
-    Ok(HttpResponse { status: 200, body })
+    Ok(HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body,
+    })
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the recorder queue holds a Result so a test can seed a transport failure"
 )]
-fn status_response(status: u16) -> Result<HttpResponse, TransportError> {
+fn status_response(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
     Ok(HttpResponse {
         status,
-        body: Vec::new(),
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+    })
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder queue holds a Result so a test can seed a transport failure"
+)]
+fn response(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse {
+        status,
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        body: body.to_vec(),
     })
 }
 
@@ -415,7 +472,7 @@ async fn api_logout_legacy() {
 #[tokio::test]
 async fn api_http_400_maps_to_bad_request() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let transport = RecordingTransport::new(vec![status_response(400, "bad request body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
 
     // Act
@@ -424,27 +481,14 @@ async fn api_http_400_maps_to_bad_request() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::BadRequest("http status 400".to_owned()))
+        Err(ApiError::BadRequest("bad request body".to_owned()))
     );
 }
 
 #[tokio::test]
 async fn api_legacy_401_maps_to_unknown() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(401)]);
-    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
-
-    // Act
-    let result = client.login().await;
-
-    // Assert
-    assert_eq!(result, Err(ApiError::Unknown("http status 401".to_owned())));
-}
-
-#[tokio::test]
-async fn api_http_404_maps_to_unsupported_host() {
-    // Arrange
-    let transport = RecordingTransport::new(vec![status_response(404)]);
+    let transport = RecordingTransport::new(vec![status_response(401, "unauthorized body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
 
     // Act
@@ -453,7 +497,23 @@ async fn api_http_404_maps_to_unsupported_host() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::UnsupportedHost("http status 404".to_owned()))
+        Err(ApiError::Unknown("unauthorized body".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn api_http_404_maps_to_unsupported_host() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![status_response(404, "missing endpoint")]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::UnsupportedHost("missing endpoint".to_owned()))
     );
 }
 
@@ -577,6 +637,7 @@ fn client_config_debug_redacts_password() {
     // Assert
     assert!(!rendered.contains(CREDENTIAL));
     assert!(rendered.contains("<redacted>"));
+    assert!(rendered.contains("Legacy"));
 }
 
 #[tokio::test]
@@ -950,7 +1011,7 @@ async fn api_get_value_missing_value_is_protocol() {
 #[tokio::test]
 async fn api_logout_does_not_reset_on_failure() {
     // Arrange
-    let transport = RecordingTransport::new(vec![status_response(400)]);
+    let transport = RecordingTransport::new(vec![status_response(400, "bad request body")]);
     let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
     client.session.store_login(12_345, "abcdef1234567890");
     let _ = client.session.next_request_id(false);
@@ -961,7 +1022,7 @@ async fn api_logout_does_not_reset_on_failure() {
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::BadRequest("http status 400".to_owned()))
+        Err(ApiError::BadRequest("bad request body".to_owned()))
     );
     assert_eq!(client.session.id(), 12_345);
     assert_eq!(client.session.nonce(), "abcdef1234567890");
@@ -1308,7 +1369,7 @@ async fn reboot_shaped_transport_error_is_sent_once() {
         Box::pin(async { Err::<(), TransportError>(TransportError::Io("dropped".to_owned())) })
     })
     .await;
-    assert!(outcome.is_err());
+    assert_eq!(outcome, Err(TransportError::Io("dropped".to_owned())));
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(clock.delays(), Vec::<Duration>::new());
 }
@@ -1357,4 +1418,899 @@ fn rand_nonce_zero_upper_is_zero() {
     // Act and Assert
     assert_eq!(source.next(0), 0);
     assert_eq!(source.next(1), 0);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the probe's two request digests are asserted in one sequence"
+)]
+#[tokio::test]
+async fn api_encryption_probe_order() {
+    // Arrange — MD5 is rejected, MD5_NONCE succeeds, and each attempt draws
+    // its own cnonce.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — the probe stops at the second method after exactly two requests.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 2);
+    // The first attempt signs with the MD5 digest over its own id and cnonce.
+    let first = request_body(requests.first().expect("the first probe request"));
+    let first_id = first
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let first_cnonce = first
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(first_cnonce, 111);
+    let expected_first = auth_key(
+        EncryptionMethod::Md5,
+        USER,
+        CREDENTIAL,
+        "",
+        first_id,
+        first_cnonce,
+    );
+    assert_eq!(
+        first.get("auth-key").and_then(Value::as_str),
+        Some(expected_first.as_str())
+    );
+    let body = request_body(requests.get(1).expect("the second probe request"));
+    let request_id = body
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let cnonce = body
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(cnonce, 222);
+    // The failed MD5 attempt never stored a server nonce, so the MD5_NONCE
+    // formula signs with the empty nonce it ignores anyway.
+    let expected = auth_key(
+        EncryptionMethod::Md5Nonce,
+        USER,
+        CREDENTIAL,
+        "",
+        request_id,
+        cnonce,
+    );
+    assert_eq!(
+        body.get("auth-key").and_then(Value::as_str),
+        Some(expected.as_str())
+    );
+}
+
+#[tokio::test]
+async fn api_encryption_lockout_stops() {
+    // Arrange — a login lockout must stop the probe immediately.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_retry_error.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::LoginRetry("XMO_LOGIN_RETRY_ERR".to_owned()))
+    );
+    assert_eq!(recorder.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_resets_session() {
+    // Arrange — the second method succeeds and leaves a logged-in session.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — the probe clears the login it used to detect the method.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    assert_eq!(client.session.id(), 0);
+    assert_eq!(client.session.nonce(), "");
+    assert_eq!(client.session.request_id(), -1);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_rest_returns_none() {
+    // Arrange — REST firmware always uses the NONE passthrough.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+    client.session.set_mode(ApiMode::Rest);
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — detection makes no request in REST mode.
+    assert_eq!(result, Ok(Some(EncryptionMethod::None)));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_no_match_returns_none() {
+    // Arrange — every legacy method is rejected.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — three methods probed, no method matched.
+    assert_eq!(result, Ok(None));
+    assert_eq!(recorder.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn api_encryption_probe_timeout_continues() {
+    // Arrange — a login timeout means "try the next method", not "stop".
+    let transport = RecordingTransport::new(vec![
+        Err(TransportError::Timeout),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5Nonce)));
+    assert_eq!(recorder.requests().len(), 2);
+}
+
+fn request_header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
+}
+
+#[tokio::test]
+async fn rest_login_posts_form_and_absorbs_cookie() {
+    // Arrange — the login reply sets a session cookie on an IP literal; the
+    // next REST request must replay it.
+    let transport = RecordingTransport::new(vec![
+        response(200, &[("set-cookie", "sess=abc; Path=/; HttpOnly")], b"{}"),
+        response(200, &[], br#"{"ok":true}"#),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.login().await;
+    let read = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(read, Ok(RestBody::Json(json!({"ok": true}))));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    assert_eq!(client.session.cookies().get("sess"), Some("abc"));
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 2);
+    let login = requests.first().expect("one login request");
+    assert_eq!(login.method, reqwest::Method::POST);
+    assert_eq!(login.url, "http://192.168.1.1/api/v1/login");
+    assert_eq!(
+        login.form,
+        vec![
+            ("login".to_owned(), USER.to_owned()),
+            ("password".to_owned(), CREDENTIAL.to_owned()),
+        ]
+    );
+    let device = requests.get(1).expect("one device request");
+    assert_eq!(request_header(device, "cookie"), Some("sess=abc"));
+    assert_eq!(device.url, "http://192.168.1.1/api/v1/device");
+}
+
+#[tokio::test]
+async fn rest_login_401_is_authentication() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(401, &[], b"bad credentials")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication("bad credentials".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn rest_logout_posts_underscore_and_clears() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(204, &[], b"")]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+    client.session.absorb_cookies(&["sess=abc"]);
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert!(client.session.cookies().is_empty());
+    assert_eq!(client.session.id(), -1);
+    let requests = recorder.requests();
+    let logout = requests.first().expect("one logout request");
+    assert_eq!(logout.method, reqwest::Method::POST);
+    assert_eq!(logout.url, "http://192.168.1.1/api/v1/logout");
+    assert_eq!(logout.form, vec![("_".to_owned(), String::new())]);
+}
+
+#[tokio::test]
+async fn rest_204_is_empty() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(204, &[], b"")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::POST, "/api/v1/device/reboot", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(RestBody::Empty));
+}
+
+#[tokio::test]
+async fn rest_non_json_200_is_text() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![response(200, &[], b"<html>ok</html>")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(result, Ok(RestBody::Text("<html>ok</html>".to_owned())));
+}
+
+#[tokio::test]
+async fn rest_status_errors_carry_body() {
+    // Arrange — one reply per mapped status.
+    let transport = RecordingTransport::new(vec![
+        response(401, &[], b"no session"),
+        response(403, &[], b"forbidden"),
+        response(404, &[], b"missing endpoint"),
+        response(400, &[], b"bad form"),
+    ]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act and Assert
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::Unauthorized("no session".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::Unauthorized("forbidden".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::UnsupportedHost("missing endpoint".to_owned()))
+    );
+    assert_eq!(
+        client
+            .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+            .await,
+        Err(ApiError::BadRequest("bad form".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn legacy_ignores_set_cookie() {
+    // Arrange — a legacy reply that carries a cookie header must not store it.
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("set-cookie", "sess=abc; Path=/")],
+        &fixture("login_success.json"),
+    )]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+    assert!(client.session.cookies().is_empty());
+}
+
+#[tokio::test]
+async fn rest_mode_rejects_legacy_read() {
+    // Arrange — the REST mode comes from the config, before any request.
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert
+    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the six endpoint shapes are asserted in one table"
+)]
+#[tokio::test]
+async fn rest_contract_endpoint_shapes() {
+    // Arrange — one 204 reply per endpoint.
+    let transport = RecordingTransport::new(vec![
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+        response(204, &[], b""),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    client.login().await.expect("rest login succeeds");
+    client.logout().await.expect("rest logout succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await
+        .expect("device read succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/home", Vec::new())
+        .await
+        .expect("home read succeeds");
+    client
+        .rest_request(reqwest::Method::GET, "/api/v1/hosts", Vec::new())
+        .await
+        .expect("hosts read succeeds");
+    client
+        .rest_request(reqwest::Method::POST, "/api/v1/device/reboot", Vec::new())
+        .await
+        .expect("reboot succeeds");
+
+    // Assert
+    let shapes = recorder
+        .requests()
+        .iter()
+        .map(|request| (request.method.clone(), request.url.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shapes,
+        vec![
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/login".to_owned()
+            ),
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/logout".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/device".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/home".to_owned()
+            ),
+            (
+                reqwest::Method::GET,
+                "http://192.168.1.1/api/v1/hosts".to_owned()
+            ),
+            (
+                reqwest::Method::POST,
+                "http://192.168.1.1/api/v1/device/reboot".to_owned()
+            ),
+        ]
+    );
+}
+
+fn count_rest_logins(recorder: &Recorder) -> usize {
+    recorder
+        .requests()
+        .iter()
+        .filter(|request| request.url.ends_with("/api/v1/login"))
+        .count()
+}
+
+#[tokio::test]
+async fn auto_legacy_success() {
+    // Arrange — the configured AUTO mode starts on the legacy API.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_success.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+
+    // Act
+    let result = client.login().await;
+
+    // Assert — a successful legacy login never tries REST.
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+    assert_eq!(client.session.id(), 12_345);
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(count_rest_logins(&recorder), 0);
+}
+
+#[tokio::test]
+async fn auto_fallback_on_unsupported_host() {
+    // Arrange — the legacy endpoint is missing, so the host is REST-only.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    assert_eq!(count_rest_logins(&recorder), 1);
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests.first().map(|request| request.url.as_str()),
+        Some("http://192.168.1.1/cgi/json-req")
+    );
+    assert_eq!(
+        requests.get(1).map(|request| request.url.as_str()),
+        Some("http://192.168.1.1/api/v1/login")
+    );
+}
+
+#[tokio::test]
+async fn auto_fallback_on_service_unavailable_text() {
+    // Arrange — a 503 body with the trigger text in mixed case.
+    let transport = RecordingTransport::new(vec![
+        status_response(503, "Service Unavailable"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    assert_eq!(count_rest_logins(&recorder), 1);
+}
+
+#[tokio::test]
+async fn auto_fallback_on_html_text() {
+    // Arrange — a 400 body that is an HTML error page.
+    let transport = RecordingTransport::new(vec![
+        status_response(400, "<html><body>bad request</body></html>"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    assert_eq!(count_rest_logins(&recorder), 1);
+}
+
+#[tokio::test]
+async fn auto_no_fallback_on_authentication() {
+    // Arrange — a legacy reply that rejects the credentials.
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_auth_error.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert — an authentication failure must never fall back to REST.
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication(
+            "XMO_AUTHENTICATION_ERR".to_owned()
+        ))
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(count_rest_logins(&recorder), 0);
+}
+
+#[tokio::test]
+async fn auto_rest_failure_restores_legacy_state() {
+    // Arrange — legacy is missing and REST rejects the credentials.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        status_response(401, "bad credentials"),
+    ]);
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert — the REST authentication error wins and legacy is restored.
+    assert_eq!(
+        result,
+        Err(ApiError::Authentication("bad credentials".to_owned()))
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+}
+
+#[tokio::test]
+async fn auto_active_mode_is_observable() {
+    // Arrange — a REST-only host.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+
+    // Act
+    client.login().await.expect("fallback login succeeds");
+
+    // Assert — the client exposes the mode that the fallback selected.
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+}
+
+#[tokio::test]
+async fn api_encryption_probe_auto_detects_rest() {
+    // Arrange — the legacy probe is missing, so REST login then logout follow.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        ok_response(b"{}".to_vec()),
+        response(204, &[], b""),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(result, Ok(Some(EncryptionMethod::None)));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests.get(1).map(|request| request.url.as_str()),
+        Some("http://192.168.1.1/api/v1/login")
+    );
+    assert_eq!(
+        requests.get(2).map(|request| request.url.as_str()),
+        Some("http://192.168.1.1/api/v1/logout")
+    );
+}
+
+#[tokio::test]
+async fn api_encryption_probe_auto_propagates_non_fallback_error() {
+    // Arrange — a legacy 500 whose body carries no fallback trigger.
+    let transport = RecordingTransport::new(vec![status_response(500, "internal failure")]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Unknown("internal failure".to_owned()))
+    );
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(count_rest_logins(&recorder), 0);
+}
+
+#[tokio::test]
+async fn auto_rest_failure_returns_legacy_error() {
+    // Arrange — legacy is missing and the REST login fails with a server error.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        status_response(500, "rest internal failure"),
+    ]);
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert — the original legacy error wins and legacy is restored.
+    assert_eq!(
+        result,
+        Err(ApiError::UnsupportedHost("missing endpoint".to_owned()))
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+}
+
+#[tokio::test]
+async fn rest_login_non_401_failure_propagates() {
+    // Arrange — a REST 400 must not become an authentication error.
+    let transport = RecordingTransport::new(vec![status_response(400, "bad form")]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client.login().await;
+
+    // Assert
+    assert_eq!(result, Err(ApiError::BadRequest("bad form".to_owned())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rest_request_transport_error_maps() {
+    // Arrange — the `Full` policy retries a connect failure and an I/O failure
+    // five times each before it returns the last attempt's failure.
+    let mut responses = Vec::new();
+    responses.resize_with(5, || Err(TransportError::Connect("refused".to_owned())));
+    responses.resize_with(10, || Err(TransportError::Io("reset".to_owned())));
+    let transport = RecordingTransport::new(responses);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let connect = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+    let io = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert
+    assert_eq!(connect, Err(ApiError::Connection("refused".to_owned())));
+    assert_eq!(io, Err(ApiError::Connection("reset".to_owned())));
+    assert_eq!(recorder.requests().len(), 10);
+}
+
+#[tokio::test]
+async fn probe_logout_failure_is_suppressed() {
+    // Arrange — the AUTO probe falls back to REST, then the REST logout fails.
+    let transport = RecordingTransport::new(vec![
+        status_response(404, "missing endpoint"),
+        ok_response(b"{}".to_vec()),
+        status_response(500, "logout failed"),
+    ]);
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — a failed best-effort logout cannot fail a successful detection.
+    assert_eq!(result, Ok(Some(EncryptionMethod::None)));
+}
+
+#[tokio::test]
+async fn auto_text_matrix_unknown_html_and_badrequest_service_unavailable() {
+    // Arrange — `Unknown` carrying HTML, then `BadRequest` carrying the text.
+    let html_transport = RecordingTransport::new(vec![
+        status_response(500, "<html><body>failure</body></html>"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let mut html_client = Client::new(
+        html_transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let html_result = html_client.login().await;
+
+    // Assert
+    assert_eq!(html_result, Ok(()));
+    assert_eq!(html_client.active_api_mode(), ApiMode::Rest);
+
+    // Arrange
+    let text_transport = RecordingTransport::new(vec![
+        status_response(400, "Service Unavailable"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let mut text_client = Client::new(
+        text_transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+
+    // Act
+    let text_result = text_client.login().await;
+
+    // Assert
+    assert_eq!(text_result, Ok(()));
+    assert_eq!(text_client.active_api_mode(), ApiMode::Rest);
+}
+
+#[test]
+fn client_debug_redacts_password() {
+    // Arrange
+    let client = Client::new(
+        RecordingTransport::new(Vec::new()),
+        config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let rendered = format!("{client:?}");
+
+    // Assert
+    assert!(!rendered.contains(CREDENTIAL));
+    assert!(rendered.contains("Client"));
+    assert!(rendered.contains("Session"));
+}
+
+#[tokio::test]
+async fn auto_relogin_fallback_blocks_legacy_read() {
+    // Arrange — the read fails with an invalid session; the AUTO re-login then
+    // falls back to REST; the retried read must not go to a REST router's
+    // legacy endpoint.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_invalid_session.json")),
+        status_response(404, "missing endpoint"),
+        ok_response(b"{}".to_vec()),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![111, 222]),
+    );
+
+    // Act
+    let result = client.get_value_by_xpath("Device/Status").await;
+
+    // Assert — only the failed read, its legacy re-login and the REST login
+    // are sent; the retried read never reaches the wire.
+    assert!(matches!(result, Err(ApiError::NotSupportedInRest(_))));
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    let urls = recorder
+        .requests()
+        .iter()
+        .map(|request| request.url.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        vec![
+            "http://192.168.1.1/cgi/json-req".to_owned(),
+            "http://192.168.1.1/cgi/json-req".to_owned(),
+            "http://192.168.1.1/api/v1/login".to_owned(),
+        ]
+    );
+    assert_eq!(count_rest_logins(&recorder), 1);
 }

@@ -93,7 +93,7 @@ unavailable" error and the command still exists.
 **Carried `BLOCKING:` contracts** (each already recorded in `PARITY.md` §7.3; repeated here with the
 task it gates, never resolved by guessing):
 
-- `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates RE2.P2 exit and the flip of `RFR-19`–`RFR-21`.
+- `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06).
 - `BLOCKING: PortMapping and SpeedTestResult have no oracle fixture or test — operator captures a read-only live reply, or the rows become semantic exclusions with that reason.` Gates the flip of `RFR-29`; RT41/RT48 proceed with synthesized fixtures marked `oracle: false`.
 - `BLOCKING: the WanStatus xpath set is not fully specified — validate the IP_DATA reply on the live box; unknown leaves stay optional.` Gates RT50's flip and RE11's WAN step evidence.
 - `BLOCKING: byte float formatting is unproven — run the float corpus on captured fixtures; downgrade any failing surface to semantic with a recorded reason.` RT04 decides; gates every `byte` claim in RT65/RT78/RT88.

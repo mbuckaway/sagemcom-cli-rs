@@ -8,6 +8,8 @@
 # (they also suppress the occurrence in the GitGuardian dashboard).
 version: 2
 secret:
+  ignored_paths:
+    - fixtures/auth-vectors.json
   ignored_matches:
     - name: non-secret test fixture credential
       match: \Qfixture-input\E
