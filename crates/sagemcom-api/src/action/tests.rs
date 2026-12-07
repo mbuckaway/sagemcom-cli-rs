@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Envelope, EnvelopeBody, WireAction, check_reply};
+use super::{Action, Envelope, EnvelopeBody, WireAction, check_reply};
 use crate::errors::ApiError;
 use crate::session::Session;
 
@@ -182,7 +182,7 @@ fn action_ids_assigned_at_send() -> Result<(), serde_json::Error> {
     // Arrange — two actions whose constructors bake the id 0
     let first = WireAction::log_out();
     let second = WireAction::get_value("/x");
-    assert_eq!((first.id, second.id), (0, 0));
+    assert_eq!((first.id, second.id), (Some(0), Some(0)));
     let envelope = Envelope {
         request: EnvelopeBody::new(0, 0, false, vec![first, second], 42, AUTH_KEY.to_owned()),
     };
@@ -377,8 +377,8 @@ fn test_wire_action_ids_are_baked_at_construction()
     serde_json::to_string(&value)?;
 
     // Assert
-    assert_eq!(before, (0, 0, 0));
-    assert_eq!((login.id, logout.id, value.id), (0, 0, 0));
+    assert_eq!(before, (Some(0), Some(0), Some(0)));
+    assert_eq!((login.id, logout.id, value.id), (Some(0), Some(0), Some(0)));
     Ok(())
 }
 
@@ -393,6 +393,182 @@ fn test_xpath_percent_encoding_uses_oracle_safe_set() {
 
     // Assert
     assert_eq!(action.xpath, Some(expected.to_owned()));
+}
+
+#[test]
+fn action_shape() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::get_value("Device/DeviceInfo/SerialNumber");
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the pre-send builder omits both `id` and `options`.
+    assert_eq!(
+        serialized,
+        r#"{"method":"getValue","xpath":"Device/DeviceInfo/SerialNumber"}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_set_value() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::set_value("Device/DeviceInfo/SerialNumber", json!(5));
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the JSON number stays a number, never a string.
+    assert_eq!(
+        serialized,
+        r#"{"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":5}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_add_child() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::add_child("Device/DeviceInfo/Hosts/Host", json!("x"), Some(7));
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert
+    assert_eq!(
+        serialized,
+        r#"{"method":"addChild","xpath":"Device/DeviceInfo/Hosts/Host","parameters":{"value":"x","uid":7}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_add_child_without_uid() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::add_child("Device/DeviceInfo/Hosts/Host", json!("x"), None);
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — only `value` reaches the wire when `uid` is `None`.
+    assert_eq!(
+        serialized,
+        r#"{"method":"addChild","xpath":"Device/DeviceInfo/Hosts/Host","parameters":{"value":"x"}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_delete_child() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::delete_child("Device/DeviceInfo/Hosts/Host");
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert
+    assert_eq!(
+        serialized,
+        r#"{"method":"deleteChild","xpath":"Device/DeviceInfo/Hosts/Host"}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_logout_has_no_xpath() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::logout();
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the oracle sends only the method (`saltrouter_cli/client.py:95-96`).
+    assert_eq!(serialized, r#"{"method":"logOut"}"#);
+    Ok(())
+}
+
+#[test]
+fn action_login_matches_legacy_login_action() -> Result<(), serde_json::Error> {
+    // Arrange — the legacy constructor bakes `id: 0`; the builder omits the key.
+    let mut expected = serde_json::to_value(WireAction::log_in("admin", false))?;
+    let expected_object = expected
+        .as_object_mut()
+        .expect("the wire action is an object");
+    assert_eq!(expected_object.remove("id"), Some(json!(0)));
+
+    // Act
+    let legacy_mode = serde_json::to_value(Action::login("admin", false))?;
+    let saltrouter_mode = serde_json::to_value(Action::login("admin", true))?;
+
+    // Assert — the fixed `session-options` body and the persistent switch agree.
+    assert_eq!(legacy_mode, expected);
+    assert_eq!(
+        legacy_mode["parameters"]["session-options"],
+        expected["parameters"]["session-options"]
+    );
+    assert_eq!(legacy_mode["parameters"]["persistent"], json!(true));
+    assert_eq!(saltrouter_mode["parameters"]["persistent"], json!("true"));
+    Ok(())
+}
+
+#[test]
+fn action_order_is_wire_order() -> Result<(), serde_json::Error> {
+    // Arrange
+    let action = Action::set_value("Device/DeviceInfo/SerialNumber", json!(7));
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the key order is `method`, then `xpath`, then `parameters`.
+    assert_eq!(
+        serialized,
+        r#"{"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":7}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
+    // Arrange — every builder, with each optional field present and absent.
+    let actions = vec![
+        Action::get_value("Device"),
+        Action::get_value_with_options("Device", Some(json!({"capability-flags": {"name": true}}))),
+        Action::get_value_with_options("Device", None),
+        Action::set_value("Device", json!(5)),
+        Action::set_value_with_options(
+            "Device",
+            json!(5),
+            Some(json!({"capability-flags": {"name": true}})),
+        ),
+        Action::set_value_with_options("Device", json!(5), None),
+        Action::add_child("Device", json!("x"), Some(7)),
+        Action::add_child("Device", json!("x"), None),
+        Action::delete_child("Device"),
+        Action::rpc(
+            Some("Device".to_owned()),
+            "reboot",
+            Some(json!({"source": "GUI"})),
+        ),
+        Action::rpc(Some("Device".to_owned()), "reboot", None),
+        Action::login("admin", false),
+        Action::login("admin", true),
+        Action::logout(),
+    ];
+
+    // Act
+    let serialized = actions
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    let wire = actions
+        .iter()
+        .map(|action| serde_json::to_value(action.to_wire(None)))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Assert — `Serialize` and the single `to_wire` builder never diverge.
+    assert_eq!(serialized, wire);
+    Ok(())
 }
 
 /// Hold the request-pipeline contract suite (`PARITY.md` §2.2-§2.3, §3.2).

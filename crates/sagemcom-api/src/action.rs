@@ -78,7 +78,7 @@ impl EnvelopeBody {
             .into_iter()
             .enumerate()
             .map(|(index, action)| WireAction {
-                id: index as u64,
+                id: Some(index as u64),
                 ..action
             })
             .collect();
@@ -97,7 +97,11 @@ impl EnvelopeBody {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WireAction {
     /// Set the action id; [`EnvelopeBody::new`] rewrites it to the action index.
-    pub id: u64,
+    ///
+    /// A pre-send builder leaves the id `None`, so the serialized action omits
+    /// the key. The legacy constructors keep `Some(0)` for the typed path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     /// Set the action method, such as `logIn`.
     pub method: String,
     /// Set the percent-encoded xpath of a read.
@@ -109,6 +113,251 @@ pub struct WireAction {
     /// Set the options of a read; an empty object is sent as `{}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<serde_json::Value>,
+}
+
+/// Hold one raw XMO action before the envelope assigns its id.
+///
+/// The variant fields follow the saltrouter oracle's `action()` dict order
+/// (`saltrouter_cli/client.py:88-103`). An xpath stays verbatim; only the
+/// typed legacy builders percent-encode it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Read one xpath. The `options` key is omitted when `None`.
+    GetValue {
+        /// Set the xpath to read.
+        xpath: String,
+        /// Set the read options; the oracle omits the key when `None`.
+        options: Option<Value>,
+    },
+    /// Write one xpath value. The `options` key is omitted when `None`.
+    SetValue {
+        /// Set the xpath to write.
+        xpath: String,
+        /// Set the JSON value to write.
+        value: Value,
+        /// Set the write options; the oracle omits the key when `None`.
+        options: Option<Value>,
+    },
+    /// Append one child node on an xpath.
+    AddChild {
+        /// Set the parent xpath.
+        xpath: String,
+        /// Set the JSON value of the new child.
+        value: Value,
+        /// Set the child uid; the oracle omits the key when `None`.
+        uid: Option<i64>,
+    },
+    /// Delete one child node on an xpath.
+    DeleteChild {
+        /// Set the xpath to delete.
+        xpath: String,
+    },
+    /// Call one arbitrary method on an optional xpath.
+    Rpc {
+        /// Set the method name, such as `reboot`.
+        method: String,
+        /// Set the target xpath; the oracle omits the key when `None`.
+        xpath: Option<String>,
+        /// Set the method parameters; the oracle sends `{}` when `None`.
+        parameters: Option<Value>,
+    },
+    /// Log in as one user.
+    Login {
+        /// Set the user name.
+        user: String,
+        /// Set the saltrouter persistent switch; `true` sends the string `"true"`.
+        saltrouter: bool,
+    },
+    /// Log out the current session.
+    Logout,
+}
+
+impl Action {
+    /// Build a `getValue` action without read options.
+    ///
+    /// The oracle sends the xpath verbatim and no `options` key
+    /// (`saltrouter_cli/client.py:100-101`). This differs from
+    /// [`WireAction::get_value`], which percent-encodes the xpath and always
+    /// sends `options: {}` for the typed legacy path.
+    #[must_use]
+    pub fn get_value(xpath: &str) -> Self {
+        Self::GetValue {
+            xpath: xpath.to_owned(),
+            options: None,
+        }
+    }
+
+    /// Build a `getValue` action with caller read options.
+    ///
+    /// The oracle sends the xpath verbatim and omits `options` when `options`
+    /// is `None` (`saltrouter_cli/client.py:100-103`).
+    #[must_use]
+    pub fn get_value_with_options(xpath: &str, options: Option<Value>) -> Self {
+        Self::GetValue {
+            xpath: xpath.to_owned(),
+            options,
+        }
+    }
+
+    /// Build a `setValue` action without write options.
+    ///
+    /// The parameters are `{"value": value}`, and the xpath stays verbatim
+    /// (`saltrouter_cli/client.py:102-103`).
+    #[must_use]
+    pub fn set_value(xpath: &str, value: Value) -> Self {
+        Self::SetValue {
+            xpath: xpath.to_owned(),
+            value,
+            options: None,
+        }
+    }
+
+    /// Build a `setValue` action with caller write options.
+    ///
+    /// The oracle omits `options` when `options` is `None`
+    /// (`saltrouter_cli/client.py:100-103`).
+    #[must_use]
+    pub fn set_value_with_options(xpath: &str, value: Value, options: Option<Value>) -> Self {
+        Self::SetValue {
+            xpath: xpath.to_owned(),
+            value,
+            options,
+        }
+    }
+
+    /// Build an `addChild` action for one child value.
+    ///
+    /// The parameters are `{"value": value}` plus `uid` only when `uid` is
+    /// `Some` (`saltrouter_cli/client.py:101,107-111`).
+    #[must_use]
+    pub fn add_child(xpath: &str, value: Value, uid: Option<i64>) -> Self {
+        Self::AddChild {
+            xpath: xpath.to_owned(),
+            value,
+            uid,
+        }
+    }
+
+    /// Build a `deleteChild` action for one xpath.
+    ///
+    /// The oracle sends no parameters (`saltrouter_cli/client.py:114-115`).
+    #[must_use]
+    pub fn delete_child(xpath: &str) -> Self {
+        Self::DeleteChild {
+            xpath: xpath.to_owned(),
+        }
+    }
+
+    /// Build one arbitrary RPC action from its xpath, method and parameters.
+    ///
+    /// The builder never inspects the method. A `None` parameters value becomes
+    /// an empty object (`saltrouter_cli/client.py:328-331`).
+    #[must_use]
+    pub fn rpc(xpath: Option<String>, method: &str, parameters: Option<Value>) -> Self {
+        Self::Rpc {
+            method: method.to_owned(),
+            xpath,
+            parameters,
+        }
+    }
+
+    /// Build a `logIn` action that matches the legacy login body.
+    ///
+    /// The builder delegates to [`WireAction::log_in`], so the fixed
+    /// `session-options` body and the persistent boolean/string switch stay in
+    /// one place (`saltrouter_cli/client.py:88-96,221-229`).
+    #[must_use]
+    pub fn login(user: &str, saltrouter: bool) -> Self {
+        Self::Login {
+            user: user.to_owned(),
+            saltrouter,
+        }
+    }
+
+    /// Build a `logOut` action with no xpath and no parameters.
+    ///
+    /// The oracle sends only the method (`saltrouter_cli/client.py:95-96`).
+    #[must_use]
+    pub fn logout() -> Self {
+        Self::Logout
+    }
+
+    /// Build the wire object with the caller's id.
+    ///
+    /// The envelope assigns the id at send, so a pre-send builder passes `None`
+    /// and the serialized action omits the key
+    /// (`saltrouter_cli/client.py:88-96,203`).
+    #[must_use]
+    pub(crate) fn to_wire(&self, id: Option<u64>) -> WireAction {
+        let mut wire = match self {
+            Self::GetValue { xpath, options } => {
+                WireAction::without_id("getValue", Some(xpath.as_str()), None, options.clone())
+            }
+            Self::SetValue {
+                xpath,
+                value,
+                options,
+            } => WireAction::without_id(
+                "setValue",
+                Some(xpath.as_str()),
+                Some(serde_json::json!({"value": value})),
+                options.clone(),
+            ),
+            Self::AddChild { xpath, value, uid } => WireAction::without_id(
+                "addChild",
+                Some(xpath.as_str()),
+                Some(add_child_parameters(value, uid.as_ref())),
+                None,
+            ),
+            Self::DeleteChild { xpath } => {
+                WireAction::without_id("deleteChild", Some(xpath.as_str()), None, None)
+            }
+            Self::Rpc {
+                method,
+                xpath,
+                parameters,
+            } => WireAction::without_id(
+                method,
+                xpath.as_deref(),
+                Some(rpc_parameters(parameters.as_ref())),
+                None,
+            ),
+            Self::Login { user, saltrouter } => WireAction::log_in(user, *saltrouter),
+            Self::Logout => WireAction::log_out(),
+        };
+        wire.id = id;
+        wire
+    }
+}
+
+/// Build the `addChild` parameters with `value` and an optional `uid`.
+///
+/// The oracle inserts `value` first and `uid` only when it is present
+/// (`saltrouter_cli/client.py:107-111`).
+fn add_child_parameters(value: &Value, uid: Option<&i64>) -> Value {
+    let mut parameters = serde_json::Map::new();
+    parameters.insert("value".to_owned(), value.clone());
+    if let Some(uid) = uid {
+        parameters.insert("uid".to_owned(), Value::from(*uid));
+    }
+    Value::Object(parameters)
+}
+
+/// Build the RPC parameters, with an empty object when the caller passes none
+/// (`saltrouter_cli/client.py:328-331`).
+fn rpc_parameters(parameters: Option<&Value>) -> Value {
+    parameters
+        .cloned()
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
+}
+
+impl Serialize for Action {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.to_wire(None).serialize(serializer)
+    }
 }
 
 impl Envelope {
@@ -124,6 +373,26 @@ impl Envelope {
 }
 
 impl WireAction {
+    /// Build one action with no id; the envelope assigns the id at send.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the four arguments are the exact wire-action fields"
+    )]
+    fn without_id(
+        method: &str,
+        xpath: Option<&str>,
+        parameters: Option<Value>,
+        options: Option<Value>,
+    ) -> Self {
+        Self {
+            id: None,
+            method: method.to_owned(),
+            xpath: xpath.map(str::to_owned),
+            parameters,
+            options,
+        }
+    }
+
     /// Build the oracle `logIn` action (`client.py:315-345`).
     ///
     /// The legacy API sends a JSON boolean and the saltrouter compat mode
@@ -136,7 +405,7 @@ impl WireAction {
             serde_json::Value::Bool(true)
         };
         Self {
-            id: 0,
+            id: Some(0),
             method: "logIn".to_owned(),
             xpath: None,
             parameters: Some(serde_json::json!({
@@ -166,7 +435,7 @@ impl WireAction {
     #[must_use]
     pub fn log_out() -> Self {
         Self {
-            id: 0,
+            id: Some(0),
             method: "logOut".to_owned(),
             xpath: None,
             parameters: None,
@@ -181,7 +450,7 @@ impl WireAction {
     #[must_use]
     pub fn reboot() -> Self {
         Self {
-            id: 0,
+            id: Some(0),
             method: "reboot".to_owned(),
             xpath: Some("Device".to_owned()),
             parameters: Some(serde_json::json!({"source": "GUI"})),
@@ -196,7 +465,7 @@ impl WireAction {
     #[must_use]
     pub fn speed_test_client(block_traffic: bool) -> Self {
         Self {
-            id: 0,
+            id: Some(0),
             method: "speedTestClient".to_owned(),
             xpath: Some(SPEED_TEST_XPATH.to_owned()),
             parameters: Some(serde_json::json!({"BlockTraffic": block_traffic})),
@@ -212,7 +481,7 @@ impl WireAction {
     #[must_use]
     pub fn vendor_log_download_uri() -> Self {
         Self {
-            id: 0,
+            id: Some(0),
             method: "getVendorLogDownloadURI".to_owned(),
             xpath: Some(percent_encode_default(VENDOR_LOG_DOWNLOAD_XPATH)),
             parameters: None,
@@ -232,7 +501,7 @@ impl WireAction {
             _ => Value::Object(serde_json::Map::new()),
         };
         Self {
-            id: 0,
+            id: Some(0),
             method: "getValue".to_owned(),
             xpath: Some(percent_encode_xpath(xpath)),
             parameters: None,
@@ -259,7 +528,7 @@ impl WireAction {
             _ => Value::Object(serde_json::Map::new()),
         };
         Self {
-            id: 0,
+            id: Some(0),
             method: "setValue".to_owned(),
             xpath: Some(percent_encode_xpath(xpath)),
             parameters: Some(serde_json::json!({"value": value})),
