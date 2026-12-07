@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 use crate::ApiError;
 
 use super::{
-    Device, DeviceInfo, PortMapping, SpeedTestResult, decamelize, decamelize_key, format_timestamp,
-    parse_bool, parse_speed_test_history,
+    Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus, decamelize, decamelize_key,
+    format_timestamp, parse_bool, parse_speed_test_history,
 };
 
 fn fixture(name: &str) -> Value {
@@ -229,24 +229,54 @@ const HOST_SNAKE_KEYS: [&str; 43] = [
     "i_pv6_client_id",
 ];
 
+/// Assert that every object key is non-empty after one `decamelize` walk.
+///
+/// A whitespace-only key is the only input that decamelizes to an empty key,
+/// and the committed fixtures carry none. This walk checks every depth.
+fn assert_no_empty_key(value: &Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object {
+                assert!(!key.is_empty(), "empty key after decamelize");
+                assert_no_empty_key(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_empty_key(item);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
 #[test]
 fn decamelize_fixture_keys() {
-    // Arrange — the first host map of the committed hosts fixture.
-    let reply = fixture("hosts.json");
-    let first_host = reply
+    // Arrange — the first host of the hosts fixture and the aggregate value of
+    // the device-info fixture, which carries 161 keys at all depths.
+    let hosts = fixture("hosts.json");
+    let device_info = fixture("device_info.json");
+    let first_host = hosts
         .pointer("/reply/actions/0/callbacks/0/parameters/value/0")
         .expect("hosts fixture carries one host");
+    let info_value = device_info
+        .pointer("/reply/actions/0/callbacks/0/parameters/value")
+        .expect("device_info fixture carries one value");
     let mut host = first_host.clone();
+    let mut info = info_value.clone();
 
     // Act
     decamelize(&mut host);
+    decamelize(&mut info);
 
-    // Assert — the pyhumps outputs are present at the top level.
+    // Assert — the pyhumps outputs are present at the host top level, and the
+    // device-info walk never panics and never leaves an empty key.
     let object = host.as_object().expect("a host is an object");
     for key in HOST_SNAKE_KEYS {
         assert!(object.contains_key(key), "missing key {key:?}");
     }
     assert_no_camel_keys(&host);
+    assert_no_empty_key(&info);
 }
 
 #[test]
@@ -331,6 +361,71 @@ fn device_info_parses_fixture() {
     assert_eq!(info.snmp, Some(false));
     assert_eq!(info.clid.as_deref(), Some(""));
     assert_eq!(info.id(), Some(DEVICE_INFO_MAC));
+}
+
+/// Assert the one captured IPv4 address (`cli.py:895-901`).
+fn assert_wan_ipv4(wan: &WanStatus) {
+    assert_eq!(wan.ipv4.len(), 1);
+    let ipv4 = wan.ipv4.first().expect("one IPv4 address");
+    assert_eq!(ipv4.ip_address.as_deref(), Some("<redacted-ipv4>"));
+    assert_eq!(ipv4.subnet_mask.as_deref(), Some("<redacted-ipv4>"));
+    assert_eq!(ipv4.ip_gateway.as_deref(), Some("<redacted-ipv4>"));
+    assert_eq!(ipv4.dns.as_deref(), Some("<redacted-ipv4>,<redacted-ipv4>"));
+    assert_eq!(ipv4.addressing_type.as_deref(), Some("IPCP"));
+    assert_eq!(ipv4.status.as_deref(), Some("ENABLED"));
+}
+
+/// Assert the captured IPv6 addresses (`cli.py:902-906`).
+fn assert_wan_ipv6(wan: &WanStatus) {
+    assert_eq!(wan.ipv6.len(), 3);
+    let ipv6 = wan.ipv6.first().expect("one IPv6 address");
+    assert_eq!(ipv6.ip_address.as_deref(), Some("<redacted-ipv6>"));
+    assert_eq!(ipv6.origin.as_deref(), Some("AUTOCONFIGURED"));
+    assert_eq!(ipv6.ip_address_status.as_deref(), Some("PREFERRED"));
+}
+
+/// Assert the captured IPv6 prefixes (`cli.py:907-912`).
+fn assert_wan_ipv6_prefixes(wan: &WanStatus) {
+    assert_eq!(wan.ipv6_prefixes.len(), 4);
+    let prefix = wan.ipv6_prefixes.first().expect("one IPv6 prefix");
+    assert_eq!(prefix.prefix.as_deref(), Some("<redacted-ipv6>/64"));
+    assert_eq!(prefix.origin.as_deref(), Some("AUTOCONFIGURED"));
+    assert_eq!(prefix.prefix_status.as_deref(), Some("PREFERRED"));
+}
+
+/// Assert the six captured traffic counters (`cli.py:913-916`).
+fn assert_wan_stats(wan: &WanStatus) {
+    assert_eq!(wan.stats.bytes_sent, Some(json!("21749412855")));
+    assert_eq!(wan.stats.bytes_received, Some(json!("23318811268")));
+    assert_eq!(wan.stats.errors_sent, Some(json!(0)));
+    assert_eq!(wan.stats.errors_received, Some(json!(0)));
+    assert_eq!(wan.stats.discard_packets_sent, Some(json!(0)));
+    assert_eq!(wan.stats.discard_packets_received, Some(json!(0)));
+}
+
+#[test]
+fn model_wan_status_fixture() {
+    // Arrange — the committed live `IP_DATA` read wrapped as a legacy reply
+    // (`docs/captures/live-read-20261206T160458.txt:34`, redacted). The walker
+    // renames `Interface` to `interface`; the model deserializes that object.
+    let reply = fixture("wan_ip_data.json");
+    let value = decamelized_pointer(&reply, "/reply/actions/0/callbacks/0/parameters/value");
+    let interface = value
+        .get("interface")
+        .expect("the walked value carries interface")
+        .clone();
+
+    // Act
+    let wan: WanStatus = serde_json::from_value(interface).expect("WAN status parses");
+
+    // Assert — the six projected leaves of `cli.py:892-916`.
+    assert_eq!(wan.status, "UP");
+    assert_eq!(wan.ifname.as_deref(), Some("ppp0"));
+    assert_eq!(wan.last_change_secs, Some(88_255));
+    assert_wan_ipv4(&wan);
+    assert_wan_ipv6(&wan);
+    assert_wan_ipv6_prefixes(&wan);
+    assert_wan_stats(&wan);
 }
 
 #[test]

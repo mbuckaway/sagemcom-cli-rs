@@ -365,8 +365,18 @@ Rules:
 - Derive `Debug` through `redact.rs`, which replaces password-like fields. Never derive a raw
   `Debug` on a type that holds the password.
 - `WanStatus` carries: `status`, `ifname`, `last_change_secs`, `ipv4[]`, `ipv6[]`,
-  `ipv6_prefixes[]`, `stats`. The exact xpath set is a design open item; the CLI oracle's
-  `wan` command is the shape oracle.
+  `ipv6_prefixes[]`, `stats`. The leaf set is closed by `cli.py:892-916` and the live `IP_DATA`
+  capture (`docs/captures/live-read-20261206T160458.txt:34`); an unknown leaf stays `None`.
+
+  | `WanStatus` field | Wire leaf | Nested leaves |
+  |---|---|---|
+  | `status` | `Status` | — |
+  | `ifname` | `IfcName` | — |
+  | `last_change_secs` | `LastChange` | — |
+  | `ipv4[]` | `IPv4Addresses` | `IPAddress`, `SubnetMask`, `IPGateway`, `Dns`, `AddressingType`, `Status` |
+  | `ipv6[]` | `IPv6Addresses` | `IPAddress`, `Origin`, `IPAddressStatus` |
+  | `ipv6_prefixes[]` | `IPv6Prefixes` | `Prefix`, `Origin`, `PrefixStatus` |
+  | `stats` | `Stats` | `BytesSent`, `BytesReceived`, `ErrorsSent`, `ErrorsReceived`, `DiscardPacketsSent`, `DiscardPacketsReceived` |
 
 ### 5.3 Value ordering
 
@@ -1113,8 +1123,9 @@ Kani needs nightly and a separate CI job; it does not gate the normal test job.
 
 | Test | Mock behaviour | Assertion |
 |---|---|---|
-| `reboot_envelope` | returns the login/reboot fixture | one POST, action `reboot`, xpath `Device`, `source: GUI` |
-| `reboot_policy_connector_only` | connector error twice, then success | retried; a `ServerDisconnected` is not retried |
+| `api_reboot_action` | returns the login/reboot fixture | one POST, action `reboot`, xpath `Device`, `source: GUI` |
+| `api_reboot_connector_only` | connector error twice, then success; I/O error after send | retried on connector only; an I/O failure is sent once |
+| `api_reboot_rest` | 204, JSON, text, then I/O error after send | one POST `/api/v1/device/reboot`, no legacy POST, null/value/text result, no resend after send |
 | `daemon_reboot_after_threshold` | mock client records `reboot` | called exactly once at N failures |
 | `daemon_no_reboot_on_link_down` | link probe down | `reboot` never called |
 | `daemon_cooldown` | time advanced | no second reboot inside cooldown |
@@ -1126,10 +1137,12 @@ live reboot procedure lives in `CI-AND-RELEASE.md` and is marked operator-only.
 
 ### 15.5 Fixtures
 
-The 11 committed fixtures (`fixtures/python-sagemcom-api/`) cover login success/auth
+The 15 committed fixtures (`fixtures/python-sagemcom-api/`) cover login success/auth
 error/invalid session/retry error, xpath value/invalid path/unknown path/mixed errors, device
-info, device info partial, and hosts. `PortMapping` and `SpeedTestResult` have no fixture; they
-need synthesized fixtures recorded in `PARITY.md`.
+info, device info partial, hosts, synthesized port mappings and speed-test results, the
+live-readonly WAN `IP_DATA` reply, and the redacted logs shape. `PortMapping` and
+`SpeedTestResult` have **synthesized** fixtures only, so they cannot flip a parity row to
+`match` (`PARITY.md` §5.6). `WanStatus` has a live-readonly capture and no typed oracle.
 
 ### 15.6 Fake modem
 
@@ -1186,7 +1199,7 @@ Each epic is one PR series on a `topic/*` branch, squash-merged. Tests come firs
 | # | Question | Owner | Blocks |
 |---|---|---|---|
 | 1 | Does the target firmware accept the REST `/api/v1` login and cookie flow? | Interop | REST parity rows |
-| 2 | Exact `WanStatus` xpath set (`IP_DATA` and fields) | Interop | Daemon step 3 |
+| 2 | Exact `WanStatus` xpath set (`IP_DATA` and fields) — **closed 2026-12-06:** the leaves are `cli.py:892-916`, confirmed by the live `IP_DATA` capture (`docs/captures/live-read-20261206T160458.txt:34`); unknown leaves stay `None` (§5.2; RE4 RT50) | Interop | Daemon step 3 |
 | 3 | `pyhumps` acronym output for `SNMP`, `CLID`, `gui_firmware_version`, `guiapi_version` | API | Legacy model field names — **closed 2026-12-06:** `docs/spikes/03-pyhumps.md` (RT03) pins the literal table; `SNMP`/`CLID` need `#[serde(rename)]` and three `Device` fields drop (RE3 sheet RT39) |
 | 4 | saltrouter transport redirect and timeout details (timeout default is 30 s, `sr_client.py:147`) | API/CLI | `None` policy parity |
 | 5 | `gui_xpaths.json` provenance | Licensing | `paths` bundling |

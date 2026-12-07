@@ -24,5 +24,10 @@ tokio = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
+# `md-5` is the package name; the code imports the `md5` crate, which
+# cargo-machete cannot map back to the package name.
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
+
 [lints]
 workspace = true

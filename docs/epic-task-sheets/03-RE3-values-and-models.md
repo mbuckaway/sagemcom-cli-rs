@@ -102,15 +102,16 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 
 ### RT39 — Decamelize walker [PORT]
 
-- **Build:** The pure `CamelCase → snake_case` walker, keeping already-snake keys unchanged and never
-  producing an empty key; pin the four acronym outputs from RT03.
+- **Build:** The pure `CamelCase → snake_case` walker, keeping already-snake keys unchanged and
+  stripping the whitespace from a key; pin the four acronym outputs from RT03. A whitespace-only
+  key decamelizes to an empty string, so the walker does not promise a non-empty output.
 - **Dev-steps:**
   - Red: write the property test and the fixture-key mapping test.
   - Green: implement the walker from RT03's literal output.
   - Refactor: no string allocation per unchanged key where avoidable.
-  - Validate: Kani harness (`decamelize` never panics, no empty key) in the nightly lane; it is
-    `#[cfg(kani)]` in `models/kani.rs`. `.github/workflows/kani.yml` does not exist yet and RE15 owns
-    the lane.
+  - Validate: Kani harness (`decamelize` never panics; only a whitespace-only key can empty) in the
+    nightly lane; it is `#[cfg(kani)]` in `models/kani.rs`. `.github/workflows/kani.yml` does not
+    exist yet and RE15 owns the lane.
 - **Acceptance:** a property test never panics; a fixture test maps every key; the acronym test
   asserts the pinned names or records the dropped field (`client.py:220-230`; `DESIGN.md` §5.1).
 - **RFR-trace:** `RFR-28` — rows `Device`, `DeviceInfo` (§3.4).
@@ -180,14 +181,17 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 ### RT44 — REST typed parsers for device, home and hosts [PORT]
 
 - **Build:** Map the REST payload fields explicitly (no decamelize); `/api/v1/home` then
-  `/api/v1/hosts` fallback for hosts; a 204 yields an empty result where the oracle does.
+  `/api/v1/hosts` fallback for hosts; a 204 from `/api/v1/home` falls back to `/api/v1/hosts`, while
+  a 204 from `/api/v1/hosts` or `/api/v1/device` is `Unknown`, never an empty result
+  (`client.py:384-386`).
 - **Dev-steps:**
-  - Red: one fake-modem test per parser.
+  - Red: one unit test per parser over the `Transport` seam.
   - Green: implement explicit field mapping.
   - Refactor: no blanket rename; a field map per payload.
   - Validate: the REST rows stay `unverified` until hardware evidence.
-- **Acceptance:** each parser has a fake-modem test; field mapping is explicit; the REST rows stay
-  `unverified` until hardware evidence (`client.py:743-752,805-819`).
+- **Acceptance:** each parser has a unit test over the `Transport` seam (a loopback fake modem is not
+  used, as in RE2); field mapping is explicit; the REST rows stay `unverified` until hardware
+  evidence (`client.py:743-752,805-819`).
 - **RFR-trace:** `RFR-5`, `RFR-19` — rows `get_device_info`, `get_hosts`, `REST /api/v1`.
 - **Agent:** `tdd-rust-writer`.
 
@@ -221,10 +225,11 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 
 ## 4 TDD protocol
 
-Unit tests own the encoding, coercion, decamelize and model parsing; integration tests own the REST
-parsers over the fake modem. Golden fixtures: `xpath_value.json`, `xpath_unknown_path_error.json`,
-`xpaths_mixed_errors.json`, `device_info.json`, `device_info_fallback_partial.json`, `hosts.json`.
-Synthesized: `port_mappings_synthetic.json`, `speed_test_results_synthetic.json`, both
+Unit tests own the encoding, coercion, decamelize, model parsing and the REST parsers through the
+`Transport` seam; integration tests own the loopback socket flows. Golden fixtures:
+`xpath_value.json`, `xpath_unknown_path_error.json`, `xpaths_mixed_errors.json`,
+`device_info.json`, `device_info_fallback_partial.json`, `hosts.json`. Synthesized:
+`port_mappings_synthetic.json`, `speed_test_results_synthetic.json`, both
 `kind: "synthesized"`.
 
 Negative matrix: every reserved byte; a multi-match predicate; an ordered pair slice (length
@@ -236,8 +241,9 @@ in the nightly lane.
 
 ## 5 CI updates
 
-No new workflow, no new required context. `unit` and `integration` grow; `coverage` covers
-`models.rs` and the value methods. RD-1's regression test is in the `unit` profile and counts.
+No new workflow, no new required context. `unit` grows, because the REST parsers run through the
+`Transport` seam; `integration` is unchanged. `coverage` covers `models.rs` and the value methods.
+RD-1's regression test is in the `unit` profile and counts.
 
 ## 6 Coding standards
 
@@ -366,6 +372,6 @@ Status line: `2026-12-06 — RE3 merged (PR #18, squash a239490); unit 378 / int
 - `R-5` float formatting breaks a byte claim — mitigation: RT37 checks RT04's corpus before any byte
   claim; otherwise semantic.
 - `R-6` WanStatus xpath set is incomplete — not this epic; RT45 must not pre-empt it.
-- `R-2` REST parsers have no hardware — mitigation: explicit field maps, fake-modem tests, rows stay
-  `unverified`.
+- `R-2` REST parsers have no hardware — mitigation: explicit field maps, unit tests over the
+  `Transport` seam, rows stay `unverified`.
 - `R-8` false green — mitigation: synthesized fixtures never flip a row alone.

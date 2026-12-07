@@ -1,0 +1,22 @@
+{
+  "reply": {
+    "error": {
+      "description": "XMO_REQUEST_NO_ERR"
+    },
+    "actions": [
+      {
+        "error": {
+          "description": "XMO_NO_ERR"
+        },
+        "callbacks": [
+          {
+            "parameters": {
+              "uri": "/logs/vendor.log"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "log_text": "<redacted-timestamp> <redacted-level> <redacted-message>\n<redacted-timestamp> <redacted-level> <redacted-message>\n"
+}
