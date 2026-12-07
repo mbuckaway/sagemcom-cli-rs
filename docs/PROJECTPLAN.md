@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE4 are merged (RE4 at `1ef5370`); RE5 is in progress on
-`topic/re5-action-primitive-public-api`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE5 are merged (RE5 at `89c878a`); RE6 is in progress on
+`topic/re6-cli-framework`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 
@@ -322,8 +322,9 @@ typed method regresses.
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE5.P1 Exit.
-**Prove:** `cargo doc -D warnings` builds; the crate README example compiles as a doctest against
-the fake modem; `lib.rs` exports exactly the documented public API; `Debug` redacts the password and
+**Prove:** `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` builds; the crate
+README example runs as a network-free doctest; `lib.rs` exports exactly the documented public API;
+`Debug` redacts the password and
 session fields.
 **Exit:** doctests pass; the README example is in the gate; no `pub` item is undocumented; the API
 crate has no CLI/daemon dependency.
@@ -1046,8 +1047,9 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 
 - **RT58 [PORT]** Public surface, rustdoc and Debug redaction. Curate `lib.rs` exports, document every
   public item, add the crate-level example as a network-free doctest, and implement `Debug` redaction
-  for `ClientConfig`/`Session`/`EnvelopeBody`. *Acceptance:* `cargo doc -- -D warnings` passes; the
-  doctest runs in the gate; `Debug` prints `<redacted>` for password/auth key/session; no public item
+  for `ClientConfig`/`Session`/`EnvelopeBody`. *Acceptance:* `RUSTDOCFLAGS="-D warnings" cargo doc
+  --workspace --no-deps --locked` passes; the doctest runs in the gate; `Debug` prints `<redacted>`
+  for password/auth key/session; no public item
   is undocumented (`DESIGN.md` §14). *RFR-0.* `tdd-rust-writer`.
 - **RT59 [TEST]** Raw-action contract suite. Combine builders, batch results, unwrap, parse and RPC
   into one named suite, including the dry-run shape and a no-send assertion. *Acceptance:* every
