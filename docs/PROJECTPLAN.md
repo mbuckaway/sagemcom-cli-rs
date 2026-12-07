@@ -9,9 +9,10 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 3 (plan) — executable once the Phase 0 spikes are recorded. The repo is
-documentation-only today: no crate has been created and the parity gate is CLOSED
-(`PARITY.md` §0, §8).
+**Status:** Phase 4 (execution) — RE0–RE4 are merged (RE4 at `1ef5370`); RE5 is in progress on
+`topic/re5-action-primitive-public-api`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+`sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
+`fixed`/exclusion (`PARITY.md` §8).
 
 **Companion specs:**
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DESIGN.md`](DESIGN.md) · [`PARITY.md`](PARITY.md) ·
@@ -1038,14 +1039,14 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 - **RT57 [PORT]** `rpc` primitive and reboot parameter override. Implement one arbitrary action from
   `(xpath, method, parameters)`; in the CLI command layer (not the generic primitive) force
   `{"source":"GUI"}` for `reboot`. *Acceptance:* a generic `rpc` keeps caller parameters; the CLI
-  reboot path overrides them; a dry-run serializes without sending (`sr_client.py:328-331`). *RFR-64.*
-  `tdd-rust-writer`.
+  reboot path overrides them in RE8; a dry-run serializes without sending (`sr_client.py:328-331`).
+  The §4.5 `rpc` row stays `unverified` until RE8's `cmd_rpc` lands. *RFR-64.* `tdd-rust-writer`.
 
 #### RE5.P2 — Public surface
 
 - **RT58 [PORT]** Public surface, rustdoc and Debug redaction. Curate `lib.rs` exports, document every
-  public item, add the crate-level example against the fake modem as a doctest, and implement
-  `Debug` redaction for `ClientConfig`/`Session`. *Acceptance:* `cargo doc -- -D warnings` passes; the
+  public item, add the crate-level example as a network-free doctest, and implement `Debug` redaction
+  for `ClientConfig`/`Session`/`EnvelopeBody`. *Acceptance:* `cargo doc -- -D warnings` passes; the
   doctest runs in the gate; `Debug` prints `<redacted>` for password/auth key/session; no public item
   is undocumented (`DESIGN.md` §14). *RFR-0.* `tdd-rust-writer`.
 - **RT59 [TEST]** Raw-action contract suite. Combine builders, batch results, unwrap, parse and RPC

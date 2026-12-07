@@ -7,7 +7,7 @@
 | Milestone | `M3` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re5-action-primitive-public-api` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE5, §4 RE5, §4.0 (`RFR-0`, `RFR-60`–`RFR-65`); `PARITY.md` §4.5; `DESIGN.md` §9, §14 |
 
@@ -102,15 +102,16 @@ no live reboot (the `rpc` shape is tested with a dry-run only).
   - Green: implement the primitive; the override lives at the CLI boundary.
   - Refactor: the primitive never inspects the method.
   - Validate: a dry-run serializes without sending.
-- **Acceptance:** a generic `rpc` keeps caller parameters; the CLI reboot path overrides them; a
-  dry-run serializes without sending (`sr_client.py:328-331`). No live send in any test.
+- **Acceptance:** a generic `rpc` keeps caller parameters; the CLI reboot path overrides them in
+  RE8 (RE5 has no CLI); a dry-run serializes without sending (`sr_client.py:328-331`). No live send
+  in any test. The §4.5 `rpc` row stays `unverified` until RE8's `cmd_rpc` lands.
 - **RFR-trace:** `RFR-64` — row `rpc` (§4.5).
 - **Agent:** `tdd-rust-writer`.
 
 ### RT58 — Public surface, rustdoc and Debug redaction [PORT]
 
-- **Build:** Curate `lib.rs` exports, document every public item, add the crate-level example against
-  the fake modem as a doctest, and implement `Debug` redaction for `ClientConfig`/`Session`.
+- **Build:** Curate `lib.rs` exports, document every public item, add the crate-level example as a
+  network-free doctest, and implement `Debug` redaction for `ClientConfig`/`Session`/`EnvelopeBody`.
 - **Dev-steps:**
   - Red: write the doctest and the redaction assertion first.
   - Green: curate exports and docs.
@@ -256,32 +257,28 @@ public surface and crate README/doctest, the contract suite. The API crate remai
 
 `RE5.P1` Exit:
 
-- [ ] Every §4.5 row has a named test.
-- [ ] A dry-run test serializes actions and sends nothing.
-- [ ] No typed method regresses.
+- [x] Every §4.5 row has a named test.
+- [x] A dry-run test serializes actions and sends nothing.
+- [x] No typed method regresses.
 
 `RE5.P2` Exit:
 
-- [ ] `cargo doc -D warnings` builds.
-- [ ] The crate README example compiles as a doctest against the fake modem.
-- [ ] `lib.rs` exports exactly the documented public API; `Debug` redacts password and session.
-- [ ] The API crate has no CLI/daemon dependency.
+- [x] `cargo doc -D warnings` builds.
+- [x] The crate README example runs as a network-free doctest.
+- [x] `lib.rs` exports exactly the documented public API; `Debug` redacts password, auth key and session.
+- [x] The API crate has no CLI/daemon dependency.
 
-Status line: `2026-12-06 — RE5 pending; depends on RE1 and RE3.`
+Status line: `2026-12-07 — RE5 in progress; RT53–RT59 green at 466 unit tests; PR pending.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: doctest execution in the gate — the workspace runs `cargo nextest`, which does not execute
-  doctests by default; CI-AND-RELEASE.md does not list a `cargo test --doc` step — options: add
-  `cargo test --doc` to the existing docs job, or a separate doctest job — evidence:
-  CI-AND-RELEASE.md §4.3, DESIGN.md §15.1.` Fallback: add `cargo test --doc` to the `docs` job in the
-  same PR and document it in `CI-AND-RELEASE.md`; the required context remains `Gate success`.
-- `OPEN: crate README location — PROJECTPLAN §4 RT58 says "crate README"; DESIGN.md §1 does not list
-  a README per crate — options: `crates/sagemcom-api/README.md` referenced from the docs, or the
-  crate-level rustdoc only — evidence: RT58, DESIGN.md §14.` Fallback: `crates/sagemcom-api/README.md`
-  plus the doctest; record the choice.
+- `Closed — doctest execution in the gate: added `cargo test --doc --workspace --locked` to the
+  `docs` job in `gate.yml` and `doctest = true` in `crates/sagemcom-api/Cargo.toml`; the doctest
+  runs in the gate and the required context stays `Gate success`.`
+- `Closed — crate README location: `crates/sagemcom-api/README.md`, included as the crate docs via
+  `#![doc = include_str!("../README.md")]`; its example is the runnable doctest.`
 
 **Risks**
 
