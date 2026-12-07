@@ -7,7 +7,7 @@
 | Milestone | `M2` |
 | Size | L (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re2-auth-and-rest` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE2, §4 RE2, §4.0 (`RFR-2`, `RFR-10`–`RFR-13`, `RFR-19`–`RFR-21`); `PARITY.md` §3.1, §3.2, §7.3; `DESIGN.md` §4.3, §6, §7 |
 
@@ -279,18 +279,18 @@ login/logout and cookie map (`client.rs`, `session.rs`), AUTO (`client.rs`), fak
 
 `RE2.P1` Exit:
 
-- [ ] Four digest tests and two probe-order tests pass.
-- [ ] `NONE` is a passthrough.
-- [ ] The probe resets the session only after success.
-- [ ] A `LoginRetry` stops the probe immediately.
+- [x] Four digest tests and two probe-order tests pass.
+- [x] `NONE` is a passthrough.
+- [x] The probe resets the session only after success.
+- [x] A `LoginRetry` stops the probe immediately.
 
 `RE2.P2` Exit:
 
-- [ ] REST and AUTO rows remain `unverified` with the rewritten blocker; the paths are implemented and unit proven under the owner's mock-only amendment.
-- [ ] The cookie test asserts both accept and reject cases.
-- [ ] No REST test needs hardware; the REST `BLOCKING:` is recorded, not silently closed.
+- [x] REST and AUTO rows remain `unverified` with the rewritten blocker; the paths are implemented and unit proven under the owner's mock-only amendment.
+- [x] The cookie test asserts both accept and reject cases.
+- [x] No REST test needs hardware; the REST `BLOCKING:` is recorded, not silently closed.
 
-Status line: `2026-12-06 — RT28–RT34 complete; RE2 PR pending (unit 276 / integration 29; results recorded in the PR).`
+Status line: `2026-12-06 — RE2 merged (PR #16, squash ed6da96); unit 284 / integration 29; 97.47% lines / 98.15% branches; REST rows unverified under the mock-only amendment.`
 
 ## 12 Open questions & risks
 
