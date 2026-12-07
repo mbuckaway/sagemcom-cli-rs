@@ -66,12 +66,14 @@ test-quality (5). Read-only review; fixes applied afterwards in the same branch.
 
 | Phase | critical | high | medium | low |
 |---|---:|---:|---:|---:|
-| 1–2 standards / ownership / type safety | 0 | 0 | 1 | 6 |
-| 3 error handling / security | 0 | 0 | 1 | 5 |
-| 4a performance | 0 | 0 | 1 | 4 |
-| 4c simplification | 0 | 0 | 0 | 6 |
-| 5 test quality / coverage | 0 | 0 | 2 | 6 |
-| **Total** | **0** | **0** | **5** | **27** |
+| 1–2 standards / ownership / type safety | 0 | 0 | 1 | 4 |
+| 3 error handling / security | 0 | 0 | 3 | 1 |
+| 4a performance | 0 | 0 | 1 | 1 |
+| 4c simplification | 0 | 0 | 0 | 4 |
+| 5 test quality / coverage | 0 | 0 | 2 | 4 |
+| **Total** | **0** | **0** | **7** | **14** |
+
+One further NOTE (the doctest vs RS-21 rule) is recorded in the table, not counted as a defect.
 
 ## Findings and resolution
 
