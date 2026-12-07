@@ -204,10 +204,10 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | | Count |
 |---|---:|
 | Oracle rows | 156 |
-| `match` | 29 |
-| `fixed` | 0 |
+| `match` | 36 |
+| `fixed` | 1 |
 | `mismatch` | 0 |
-| `unverified` | **127** |
+| `unverified` | **119** |
 | CLI leaf commands | 70 |
 | CLI groups | 10 |
 | API public methods | 15 |
@@ -217,7 +217,10 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 
 The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above.
 
-RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; each row's named tests run in the `-P unit` gate and are green in its epic PR.
+RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
+(RT35–RT45) promoted a further seven (six to `match`, `SpeedTestResult` to `fixed`), taking the
+totals to 36 `match` and 1 `fixed`. Each row's named tests run in the `-P unit` gate and are green
+in its epic PR.
 
 ---
 
@@ -234,19 +237,19 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | api | client | `login(host,user,pass,method)` → session `{id,nonce}`; legacy one `logIn` action with `priority: true`; REST `POST /api/v1/login`; `AUTO` legacy-first then REST fallback | `client.py:555 login`; pin: `PT test_client_basic.py:229 test_login_success`; `:258 test_login_authentication_error`; `:347 test_login_with_preconfigured_fixture` | `client.rs::Client::login` | `-P unit: api_login_sha512`; `-P integration: api_login_fake_modem` | byte | unverified | `[F]` `login_success`, `login_auth_error`; `[C]` REST login needs hardware; `AUTO` fallback mocked (`client.py:544-573`). |
 | api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P integration: rest_logout_posts_underscore_and_clears` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. The legacy method is owned by RT13; the REST path by RT32 (`RFR-1`). |
 | api | auth | `get_encryption_method()` → `EncryptionMethod` or `None`; probes `MD5 → MD5_NONCE → SHA512`, skips `NONE`, stops on lockout; REST returns `NONE`; resets session after success | `client.py:594`; pin: `PT test_encryption_method.py:11 test_detection_stops_when_router_locks_login`, `:23 test_detection_moves_on_after_authentication_error`; `PT test_client_basic.py:485`, `:504`, `:519`, `:540` | `client.rs::detect_encryption_method` | `-P unit: api_encryption_probe_order`; `-P unit: api_encryption_lockout_stops`; `-P unit: api_encryption_probe_no_match_returns_none`; `-P unit: api_encryption_probe_auto_detects_rest` | semantic | match | Probe order and stop condition are behaviour; digest bytes are covered by the auth rows. `LoginRetryErrorException` is not caught in the loop, so it propagates and stops probing (`client.py:623-630`). RE2 RT31 promotes this row: the probe order, the lockout stop, the no-match `None` and the AUTO→REST detection are asserted; `api_encryption_probe_resets_session` also pins the post-success reset and `api_encryption_probe_rest_returns_none` the REST `NONE`. |
-| api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: api_get_value_roundtrip`; `-P unit: test_xpath_percent_encoding_uses_oracle_safe_set`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. RE0 RT13 promotes this row: the xpath safe-set expectation is authored from the oracle at `client.py:678` (the oracle's own test defers it); `humps.decamelize` is a no-op for the committed `"UP"`, and typed decamelize is RE3. |
-| api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: api_get_values_by_xpaths`; `-P unit: api_unknown_path_suppression` | byte | unverified | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). |
-| api | client | `set_value_by_xpath(xpath, value)` → reply; one `setValue` action; `parameters.value = str(value)` | `client.py:690`; pin: `PT test_client_basic.py:1236 test_set_value_by_xpath_still_raises_action_errors` | `client.rs::set_value_by_xpath` | `-P unit: api_set_value_action`; `-P unit: api_set_value_float_repr` | byte | unverified | `[D]` action shape; no oracle fixture. Float condition (a) applies when the value is a float; the test must include one. |
-| api | client | `set_values_by_xpaths({xpath: value})` → reply; one `setValue` action per entry, ids in input order; `str(value)` | `client.py:710`; pin: none direct; covered by `PT test_client_basic.py:1236` | `client.rs::set_values_by_xpaths` | `-P unit: api_set_values_actions` | byte | unverified | `[D]` action order and `str()` coercion; no direct oracle test. |
-| api | client | `get_device_info()` → `DeviceInfo`; legacy aggregate `Device/DeviceInfo` with per-leaf fallback and `mac_address` required; REST `GET /api/v1/device` | `client.py:743`; pin: `PT test_client_basic.py:1108 test_get_device_info_falls_back_when_aggregate_path_unknown`, `:1255 test_get_device_info_fallback_requires_mac_address`; REST `:636`, `:659` | `client.rs::get_device_info` | `-P unit: api_device_info_fixture`; `-P unit: api_device_info_fallback`; `-P integration: api_device_info_rest` | semantic | unverified | `[F]` `device_info_fallback_partial`; `[F]` `device_info` is committed but **no source test asserts it** (`PTC:56` defines it, unused); `[C]` REST. |
-| api | client | `get_hosts(only_active=false)` → `[Device]`; legacy `Device/Hosts/Hosts` with `capability-flags.interface`; REST `/api/v1/home` then `/api/v1/hosts` | `client.py:805`; pin: REST tests `PT test_client_basic.py:693`, `:764`, `:819`, `:873`, `:890`, `:915`, `:934`; legacy `get_hosts` unasserted | `client.rs::get_hosts` | `-P unit: api_hosts_fixture`; `-P integration: api_hosts_rest_fallback` | semantic | unverified | `[F]` `hosts` is committed but **no source test asserts it** (`PTC:62`, unused); `[C]` legacy hosts capture. |
-| api | client | `get_port_mappings()` → `[PortMapping]`; legacy `Device/NAT/PortMappings` | `client.py:847`; pin: **none** (no fixture, no test; `source-inventory.md:53`) | `client.rs::get_port_mappings` | `-P unit: api_port_mappings_synthetic` | semantic | unverified | `[S]` synthesized only; the model has 19 fields and **no `remote_host`** (`models.py:135-153`), so the typed API drops `RemoteHost`; operator capture required for oracle evidence. |
+| api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: get_value_by_xpath_reserved_byte_encoding`; `-P unit: get_value_by_xpath_replays_xpath_value`; `-P unit: test_xpath_percent_encoding_uses_oracle_safe_set`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. RE0 RT13 promotes this row on the safe-set expectation authored from the oracle at `client.py:678`; RE3 RT35 adds the committed `xpath_value` replay and the reserved-byte encoding test, both in the `-P unit` gate. |
+| api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: get_values_by_xpaths_mixed_errors` | byte | match | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). RE3 RT36 promotes this row: the mixed-error reply returns the good values and suppresses the unknown path, and the action ids follow input order. |
+| api | client | `set_value_by_xpath(xpath, value)` → reply; one `setValue` action; `parameters.value = str(value)` | `client.py:690`; pin: `PT test_client_basic.py:1236 test_set_value_by_xpath_still_raises_action_errors` | `client.rs::set_value_by_xpath` | `-P unit: set_value_coercion_table` | semantic | match | `[D]` action shape; no oracle fixture. Float condition (a) applies when the value is a float; the test includes one. RE3 RT37 promotes this row; the tier drops from `byte` to `semantic` because the float spelling is unproven (`PARITY.md` §7.3 `BLOCKING: byte float formatting is unproven`), so the coercion table asserts the spelling without a byte claim. |
+| api | client | `set_values_by_xpaths({xpath: value})` → reply; one `setValue` action per entry, ids in input order; `str(value)` | `client.py:710`; pin: none direct; covered by `PT test_client_basic.py:1236` | `client.rs::set_values_by_xpaths` | `-P unit: set_values_action_order` | semantic | match | `[D]` action order and `str()` coercion; no direct oracle test. RE3 RT37 promotes this row; the tier drops from `byte` to `semantic` for the same unproven float spelling (`PARITY.md` §7.3 `BLOCKING: byte float formatting is unproven`), and the test asserts the action order with the coercion table. |
+| api | client | `get_device_info()` → `DeviceInfo`; legacy aggregate `Device/DeviceInfo` with per-leaf fallback and `mac_address` required; REST `GET /api/v1/device` | `client.py:743`; pin: `PT test_client_basic.py:1108 test_get_device_info_falls_back_when_aggregate_path_unknown`, `:1255 test_get_device_info_fallback_requires_mac_address`; REST `:636`, `:659` | `client.rs::get_device_info` | `-P unit: device_info_aggregate_fixture`; `-P unit: device_info_fallback_partial` | semantic | match | `[F]` `device_info_fallback_partial`; `[F]` `device_info` is committed but **no source test asserts it** (`PTC:56` defines it, unused). RE3 RT42 promotes this row: the committed aggregate reply parses into `DeviceInfo`, the partial fallback fills the readable leaves, and a missing MAC fails; the REST `GET /api/v1/device` path is asserted mock-only and stays under the §7.3 REST blocker. |
+| api | client | `get_hosts(only_active=false)` → `[Device]`; legacy `Device/Hosts/Hosts` with `capability-flags.interface`; REST `/api/v1/home` then `/api/v1/hosts` | `client.py:805`; pin: REST tests `PT test_client_basic.py:693`, `:764`, `:819`, `:873`, `:890`, `:915`, `:934`; legacy `get_hosts` unasserted | `client.rs::get_hosts` | `-P unit: hosts_fixture` | semantic | match | `[F]` `hosts` is committed but **no source test asserts it** (`PTC:62`, unused). RE3 RT43 promotes this row: the committed host list parses into `Device`, the active filter keeps only active hosts, and the REST `/api/v1/home` shape falls back to `/api/v1/hosts`; the REST half stays under the §7.3 mock-only blocker. |
+| api | client | `get_port_mappings()` → `[PortMapping]`; legacy `Device/NAT/PortMappings` | `client.py:847`; pin: **none** (no fixture, no test; `source-inventory.md:53`) | `client.rs::get_port_mappings` | `-P unit: port_mappings_synthetic` | semantic | unverified | `[S]` synthesized only; the model has 19 fields and **no `remote_host`** (`models.py:135-153`), so the typed API drops `RemoteHost`; operator capture required for oracle evidence. RE3 RT43 leaves the row `unverified`: the synthesized reply parses, but no oracle output exists. |
 | api | client | `get_logs()` → log text; one `getVendorLogDownloadURI` action, then a second `GET` of the returned URI outside the envelope | `client.py:866`; pin: **none** | `client.rs::get_logs` | `-P unit: api_logs_uri_shape`; `-P integration: api_logs_second_get` | semantic | unverified | `[C]` read-only live capture; log text is timestamped and non-deterministic; the second `GET` has no status check (`client.py:878-880`). |
 | api | client | `reboot()` → accepted reply; legacy `reboot` on `Device` with `{"source":"GUI"}`, `idempotent=false`; REST `POST /api/v1/device/reboot` | `client.py:882`; pin: `PT test_request_retries.py:74 test_non_idempotent_action_is_not_resent_after_disconnect`; `PT test_client_basic.py:959 test_reboot_rest_mode`, `:1274` | `client.rs::reboot` | `-P unit: api_reboot_action`; `-P unit: api_reboot_connector_only`; `-P integration: api_reboot_rest` | byte | unverified | `[D]` action shape; `[O]` live reboot is operator-only; `ServerDisconnectedError` after send is not retried (`client.py:241-251`). |
 | api | client | `run_speed_test(block_traffic=false)` → reply; `speedTestClient` on `Device/IP/Diagnostics/SpeedTest` with `{"BlockTraffic": bool}`, `idempotent=false` | `client.py:899`; pin: `PT test_request_retries.py:74`; `PT test_client_basic.py:1274` | `client.rs::run_speed_test` | `-P unit: api_speedtest_action`; `-P unit: api_speedtest_connector_only` | byte | unverified | `[D]` action shape; a live speed test blocks traffic, so it is operator-only. |
 | api | client | `get_speed_test_results()` → `[SpeedTestResult]`; parse `speed_test.history` comma-separated lists; empty history → `[]` | `client.py:911`; pin: **none** | `client.rs::get_speed_test_results` | `-P unit: api_speedtest_results_synthetic`; `-P unit: api_speedtest_block_traffic_false` | semantic | unverified | `[S]` synthesized; source defect `RD-1` (`bool("false")` is true at `models.py:186`); the oracle timestamp is host-TZ dependent (`models.py:185`), so the target uses an explicit offset (`RD-3`). |
 | api | client | `get_wan_status()` → `WanStatus` from `Device/IP/Interfaces/Interface[Alias="IP_DATA"]` | **NOT FOUND** in python-sagemcom-api; secondary oracle `cli.py:880-917` (`wan`); pin: none | `client.rs::get_wan_status`; `models.rs::WanStatus` | `-P unit: api_wan_status_fixture`; `-P integration: daemon_wan_step` | semantic | unverified | `[C]` live `IP_DATA` capture; the xpath set is an open item (`DESIGN.md:445`, §17.2); no typed oracle method exists. |
-| **Total** | **15 methods** | — | — | — | — | — | **2 match / 13 unverified** | The API is not cut over until every method row is green and the REST/`WanStatus` blockers in §7.3 are resolved or excluded. |
+| **Total** | **15 methods** | — | — | — | — | — | **7 match / 8 unverified** | The API is not cut over until every method row is green and the REST/`WanStatus` blockers in §7.3 are resolved or excluded. RE3 RT36–RT43 promoted five rows (`get_values_by_xpaths` and the two setters, plus the two typed reads); `get_port_mappings`, `get_logs`, `reboot`, `run_speed_test`, `get_speed_test_results` and `get_wan_status` remain `unverified`. |
 
 ### 3.2 Auth, envelope, session, retry
 
@@ -300,12 +303,12 @@ invalid-session and auth triggers observable end-to-end.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| api | models | `Device` (37 optional fields); unknown keys dropped; `id = phys_address.upper()`, `name = user_host_name or host_name` | `models.py:11-69`; pin: **none**; `hosts` fixture defined at `PTC:62` but not asserted | `models.rs::Device` | `-P unit: model_device_parse` | semantic | unverified | `[F]` `hosts.json`; do not add `deny_unknown_fields` (`models.py:54-59`). |
-| api | models | `DeviceInfo` (37 fields; `mac_address` optional at the model, required on the legacy fallback path); unknown keys dropped | `models.py:74-127`; pin: `PT test_client_basic.py:1108`, `:1255`; `device_info` fixture defined at `PTC:56` but not asserted | `models.rs::DeviceInfo` | `-P unit: model_device_info_parse` | semantic | unverified | `[F]` `device_info`, `device_info_fallback_partial`; the aggregate fixture is committed but unused by a source test. |
-| api | models | `PortMapping` (19 fields, `uid` and `enable` required); `RemoteHost` is not a model field | `models.py:132-167`; pin: **none** | `models.rs::PortMapping` | `-P unit: model_port_mapping_synthetic` | semantic | unverified | `[S]` synthesized; the CLI's `pm_row` reads `RemoteHost` from the raw dict (`cli.py:1137`), so the API and CLI surfaces differ here by design. |
-| api | models | `SpeedTestResult` (6 required fields); timestamp int → explicit-offset string (`format_timestamp(epoch, offset)`); `block_traffic` parsed as an explicit boolean | `models.py:171-190`; pin: **none** | `models.rs::SpeedTestResult` | `-P unit: model_speedtest_synthetic`; `-P unit: model_speedtest_block_traffic_false` | semantic | unverified | `[S]` synthesized; `RD-1` fixes the `bool("false")` defect and `RD-3` the host-TZ-dependent timestamp. At RE3 exit the row is `fixed` (deliberate divergence), not `match`; until its tests are in the gate it stays `unverified`. |
+| api | models | `Device` (37 optional fields); unknown keys dropped; `id = phys_address.upper()`, `name = user_host_name or host_name` | `models.py:11-69`; pin: **none**; `hosts` fixture defined at `PTC:62` but not asserted | `models.rs::Device` | `-P unit: device_parses_hosts_fixture`; `-P unit: model_assertions_match_hosts` | semantic | match | `[F]` `hosts.json`; do not add `deny_unknown_fields` (`models.py:54-59`). RE3 RT40 promotes the model and RT45 the assertion: the committed host list parses, `id`/`name` are derived, and every asserted field matches the values the oracle `Device(**decamelize(...))` constructor produces (`fixtures/model-assertions.json`). |
+| api | models | `DeviceInfo` (37 fields; `mac_address` optional at the model, required on the legacy fallback path); unknown keys dropped | `models.py:74-127`; pin: `PT test_client_basic.py:1108`, `:1255`; `device_info` fixture defined at `PTC:56` but not asserted | `models.rs::DeviceInfo` | `-P unit: device_info_parses_fixture`; `-P unit: model_assertions_match_device_info` | semantic | match | `[F]` `device_info`, `device_info_fallback_partial`; the aggregate fixture is committed but unused by a source test. RE3 RT40 promotes the model and RT45 the assertion: the aggregate reply parses, the wire-typed `guiapi_version` and `locations` survive verbatim, and every asserted field matches the oracle `DeviceInfo(**decamelize(...))` values (`fixtures/model-assertions.json`). |
+| api | models | `PortMapping` (19 fields, `uid` and `enable` required); `RemoteHost` is not a model field | `models.py:132-167`; pin: **none** | `models.rs::PortMapping` | `-P unit: port_mappings_synthetic_parses` | semantic | unverified | `[S]` synthesized; the CLI's `pm_row` reads `RemoteHost` from the raw dict (`cli.py:1137`), so the API and CLI surfaces differ here by design. RE3 RT41 parses the synthesized rows and RT45 anchors them in the suite, but a synthesized fixture is `oracle: false` and cannot flip `match`. |
+| api | models | `SpeedTestResult` (6 required fields); timestamp int → explicit-offset string (`format_timestamp(epoch, offset)`); `block_traffic` parsed as an explicit boolean | `models.py:171-190`; pin: **none** | `models.rs::SpeedTestResult` | `-P unit: model_speedtest_block_traffic_false`; `-P unit: model_speedtest_synthetic` | semantic | fixed | `[S]` synthesized; `RD-1` fixes the `bool("false")` defect and `RD-3` the host-TZ-dependent timestamp. RE3 RT41/RT45: the two regression tests are in the `-P unit` gate, so the row is a complete deliberate divergence — `fixed`, not `match`, because the fixture is synthesized. |
 | api | models | `WanStatus` (new): `status`, `ifname`, `last_change_secs`, `ipv4[]`, `ipv6[]`, `ipv6_prefixes[]`, `stats` | **NOT FOUND** in python-sagemcom-api; shape from `cli.py:892-916`; design `DESIGN.md:344-346`; pin: none | `models.rs::WanStatus` | `-P unit: model_wan_status_fixture` | semantic | unverified | `[C]` live `IP_DATA` capture; no oracle model; the daemon step 3 depends on it. |
-| **Total** | **5 rows** | — | — | — | — | — | **0 match / 5 unverified** | Two models (`PortMapping`, `SpeedTestResult`) have no oracle fixture or test; `WanStatus` has no oracle at all. |
+| **Total** | **5 rows** | — | — | — | — | — | **2 match / 1 fixed / 2 unverified** | `Device` and `DeviceInfo` are promoted against the committed oracle replies and the oracle-model assertion file. `PortMapping` has no oracle fixture or test; `WanStatus` has no oracle at all. `SpeedTestResult` is `fixed` with RD-1 and RD-3. |
 
 ---
 
@@ -931,10 +934,16 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
   no REST fixture is committed. Owner decision 2026-12-06: implement the REST and AUTO paths
   mock-only; no REST hardware exists. The rows stay `unverified`; this blocker no longer gates
   RE2.P2 but still prevents a `match` claim. Until then every REST row is `unverified`.
-- **`BLOCKING: PortMapping and SpeedTestResult have no oracle fixture or test.`**
-  `models.py:132-190`; `source-inventory.md:53-54`, `162-163`. A synthesized fixture is
-  `oracle: false` and cannot flip `match`. Decision: operator captures a read-only live reply, or
-  the rows become named `semantic` exclusions with that reason.
+- **`BLOCKING: PortMapping has no oracle fixture or test.`** `models.py:132-167`;
+  `source-inventory.md:53`. A synthesized fixture is `oracle: false` and cannot flip `match`.
+  Decision: operator captures a read-only live reply, or the row becomes a named `semantic`
+  exclusion with that reason. RE3 RT41/RT45 parse the synthesized rows but leave the row
+  `unverified`.
+- **`BLOCKING: SpeedTestResult has no oracle fixture or test.`** `models.py:171-190`;
+  `source-inventory.md:54`. The synthesized fixture cannot flip `match` either. RE3 records the row
+  as `fixed` with `RD-1` (the `bool("false")` defect) and `RD-3` (the host-TZ timestamp), with both
+  regression tests in the `-P unit` gate; an operator capture would be required only to claim
+  `match`.
 - **`BLOCKING: the WanStatus xpath set is not fully specified.`** No typed oracle method exists; the
   shape is `cli.py:885-916`; open item `DESIGN.md:445` (§17.2). Decision: validate the `IP_DATA`
   reply on the live box; unknown leaves stay optional; the daemon step 3 treats unknown as a skip
@@ -1001,23 +1010,24 @@ The gate is open only when **all** of the following are true. Anything else is `
 
 | Matrix | Rows | `match` | `fixed` | `mismatch` | `unverified` |
 |---|---:|---:|---:|---:|---:|
-| API public methods | 15 | 2 | 0 | 0 | 13 |
+| API public methods | 15 | 7 | 0 | 0 | 8 |
 | API auth/envelope/session/retry | 14 | 11 | 0 | 0 | 3 |
 | API error map | 13 | 13 | 0 | 0 | 0 |
-| API models | 5 | 0 | 0 | 0 | 5 |
-| **API subtotal** | **47** | **26** | **0** | **0** | **21** |
+| API models | 5 | 2 | 1 | 0 | 2 |
+| **API subtotal** | **47** | **33** | **1** | **0** | **13** |
 | CLI groups | 10 | 0 | 0 | 0 | 10 |
 | CLI top-level leaves | 23 | 0 | 0 | 0 | 23 |
 | CLI group leaves | 47 | 0 | 0 | 0 | 47 |
 | CLI output/exit/config/cache | 17 | 3 | 0 | 0 | 14 |
 | CLI raw-action primitives | 12 | 0 | 0 | 0 | 12 |
 | **CLI subtotal** | **109** | **3** | **0** | **0** | **106** |
-| **Oracle total** | **156** | **29** | **0** | **0** | **127** |
+| **Oracle total** | **156** | **36** | **1** | **0** | **119** |
 | Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
 
-The oracle gate is **closed**: 29 of 156 rows are `match`. The daemon self-spec gate is **closed**:
-0 of 40 rows are `match`. This is the Phase 2 state. The matrix is the contract the `/plan-run`
-epics must satisfy; it is not a claim that the port is done.
+The oracle gate is **closed**: 36 of 156 rows are `match` and 1 is `fixed` (the sanctioned
+`SpeedTestResult` divergence). The daemon self-spec gate is **closed**: 0 of 40 rows are `match`.
+This is the Phase 2 state. The matrix is the contract the `/plan-run` epics must satisfy; it is not a
+claim that the port is done.
 
 ---
 

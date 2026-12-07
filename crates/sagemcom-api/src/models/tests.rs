@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-//! Unit tests for the pinned pyhumps decamelize walker.
+//! Unit tests for the model layer: the pinned pyhumps decamelize walker, the
+//! four `PARITY.md` §3.4 models, and the oracle model assertions.
+//!
+//! The §3.4 suite anchor is `model_suite_fixtures_cover_every_section_row`: it
+//! proves every model row has a committed fixture that parses, and that the
+//! two synthesized fixtures are labelled `kind: "synthesized"` in the
+//! manifest. The named row tests it anchors are `device_parses_hosts_fixture`
+//! and `model_assertions_match_hosts` for `Device`,
+//! `device_info_parses_fixture` and `model_assertions_match_device_info` for
+//! `DeviceInfo`, `port_mappings_synthetic_parses` for `PortMapping`, and
+//! `model_speedtest_block_traffic_false` plus `model_speedtest_synthetic` for
+//! `SpeedTestResult` (RD-1 and RD-3).
 
 use std::path::Path;
 
@@ -19,6 +30,13 @@ fn fixture(name: &str) -> Value {
         .join(name);
     let bytes = std::fs::read(&path).expect("fixture is readable");
     serde_json::from_slice(&bytes).expect("fixture is JSON")
+}
+
+/// Load the oracle model assertions written by `scripts/model-fixtures.py`.
+fn model_assertions() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/model-assertions.json");
+    let bytes = std::fs::read(&path).expect("model assertions are readable");
+    serde_json::from_slice(&bytes).expect("model assertions are JSON")
 }
 
 fn assert_no_camel_keys(value: &Value) {
@@ -313,6 +331,137 @@ fn device_info_parses_fixture() {
     assert_eq!(info.snmp, Some(false));
     assert_eq!(info.clid.as_deref(), Some(""));
     assert_eq!(info.id(), Some(DEVICE_INFO_MAC));
+}
+
+#[test]
+fn model_suite_fixtures_cover_every_section_row() {
+    // Arrange — one committed fixture per `PARITY.md` §3.4 model row.
+    let hosts = fixture("hosts.json");
+    let device_value = decamelized_pointer(&hosts, "/reply/actions/0/callbacks/0/parameters/value");
+    let info_reply = fixture("device_info.json");
+    let info_value = decamelized_pointer(
+        &info_reply,
+        "/reply/actions/0/callbacks/0/parameters/value/DeviceInfo",
+    );
+    let mapping_value = fixture("port_mappings_synthetic.json");
+    let history = fixture("speed_test_results_synthetic.json");
+
+    // Act — parse each fixture through its model's entry point.
+    let devices: Vec<Device> = serde_json::from_value(device_value).expect("hosts parse");
+    let info: DeviceInfo = serde_json::from_value(info_value).expect("DeviceInfo parses");
+    let mappings: Vec<PortMapping> =
+        serde_json::from_value(mapping_value).expect("port mappings parse");
+    let results = parse_speed_test_history(&history).expect("speed test history parses");
+
+    // Assert — every §3.4 model parses its committed fixture.
+    assert_eq!(devices.len(), 2);
+    assert_eq!(info.id(), Some(DEVICE_INFO_MAC));
+    assert_eq!(mappings.len(), 2);
+    assert_eq!(results.len(), 2);
+
+    // Assert — the two synthesized fixtures are labelled as synthesized, so
+    // the manifest never claims oracle evidence for them (`PARITY.md` §5.6).
+    let manifest = fixture("manifest.json");
+    for name in [
+        "port_mappings_synthetic.json",
+        "speed_test_results_synthetic.json",
+    ] {
+        let pointer = format!("/fixtures/{name}/kind");
+        assert_eq!(
+            manifest.pointer(&pointer),
+            Some(&json!("synthesized")),
+            "manifest kind for {name}"
+        );
+    }
+}
+
+#[test]
+fn model_assertions_match_device_info() {
+    // Arrange — the aggregate `DeviceInfo` walked with the pinned pyhumps
+    // output, and the oracle values `scripts/model-fixtures.py` read from the
+    // same reply (`fixtures/model-assertions.json`).
+    let reply = fixture("device_info.json");
+    let value = decamelized_pointer(
+        &reply,
+        "/reply/actions/0/callbacks/0/parameters/value/DeviceInfo",
+    );
+    let info: DeviceInfo = serde_json::from_value(value).expect("DeviceInfo parses");
+    let assertions = model_assertions();
+    let expected = assertions
+        .get("device_info")
+        .and_then(Value::as_object)
+        .expect("device_info assertions are an object");
+
+    // Act — the model's asserted fields, keyed as the oracle script keys them.
+    let actual = json!({
+        "mac_address": &info.mac_address,
+        "serial_number": &info.serial_number,
+        "model_name": &info.model_name,
+        "model_number": &info.model_number,
+        "product_class": &info.product_class,
+        "software_version": &info.software_version,
+        "hardware_version": &info.hardware_version,
+        "gui_firmware_version": &info.gui_firmware_version,
+        "guiapi_version": &info.guiapi_version,
+        "snmp": info.snmp,
+        "clid": &info.clid,
+        "up_time": info.up_time,
+        "reboot_count": info.reboot_count,
+        "id": info.id(),
+    });
+
+    // Assert — the oracle's fourteen values, field by field.
+    assert_eq!(expected.len(), 14);
+    for (key, value) in expected {
+        assert_eq!(
+            actual.get(key.as_str()),
+            Some(value),
+            "DeviceInfo field {key}"
+        );
+    }
+}
+
+#[test]
+fn model_assertions_match_hosts() {
+    // Arrange — the whole host list, decamelized in one walk, and the oracle
+    // values `scripts/model-fixtures.py` read from the same reply.
+    let reply = fixture("hosts.json");
+    let value = decamelized_pointer(&reply, "/reply/actions/0/callbacks/0/parameters/value");
+    let devices: Vec<Device> = serde_json::from_value(value).expect("hosts parse as devices");
+    let assertions = model_assertions();
+    let expected = assertions
+        .get("hosts")
+        .and_then(Value::as_array)
+        .expect("hosts assertions are a list");
+
+    // Assert — one oracle row per parsed host, in fixture order.
+    assert_eq!(expected.len(), devices.len());
+    for (index, (device, expected_host)) in devices.iter().zip(expected).enumerate() {
+        let actual = json!({
+            "uid": device.uid,
+            "alias": &device.alias,
+            "phys_address": &device.phys_address,
+            "ip_address": &device.ip_address,
+            "host_name": &device.host_name,
+            "user_host_name": &device.user_host_name,
+            "active": device.active,
+            "interface_type": &device.interface_type,
+            "detected_device_type": &device.detected_device_type,
+            "id": device.id(),
+            "name": device.name(),
+        });
+        let expected_fields = expected_host
+            .as_object()
+            .expect("a host assertion is an object");
+        assert_eq!(expected_fields.len(), 11);
+        for (key, value) in expected_fields {
+            assert_eq!(
+                actual.get(key.as_str()),
+                Some(value),
+                "host {index} field {key}"
+            );
+        }
+    }
 }
 
 #[test]

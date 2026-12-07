@@ -1,0 +1,48 @@
+{
+  "oracle": "python-sagemcom-api v1.6.0 = 3759c4c7c9d17a7d104587655f59173128aa16d1",
+  "command": "vendor/python-sagemcom-api/.venv/bin/python scripts/model-fixtures.py",
+  "device_info": {
+    "mac_address": "01:23:45:67:89:AB",
+    "serial_number": "DM2229121000037",
+    "model_name": "FAST3896_CUSTOM",
+    "model_number": "FAST3896",
+    "product_class": "FAST3896",
+    "software_version": "FAST3896_CUSTOM_sw12.34.56.78i-9",
+    "hardware_version": "4.0",
+    "gui_firmware_version": "",
+    "guiapi_version": "1.23",
+    "snmp": false,
+    "clid": "",
+    "up_time": 189629,
+    "reboot_count": 59,
+    "id": "01:23:45:67:89:AB"
+  },
+  "hosts": [
+    {
+      "uid": 1,
+      "alias": "cpe-1",
+      "phys_address": "11:22:33:AA:BB:CC",
+      "ip_address": "",
+      "host_name": "",
+      "user_host_name": "MyPhone",
+      "active": false,
+      "interface_type": "Ethernet",
+      "detected_device_type": "Smartphone",
+      "id": "11:22:33:AA:BB:CC",
+      "name": "MyPhone"
+    },
+    {
+      "uid": 2,
+      "alias": "cpe-2",
+      "phys_address": "12:34:56:78:90:AB",
+      "ip_address": "",
+      "host_name": "",
+      "user_host_name": "MyPhone",
+      "active": false,
+      "interface_type": "Ethernet",
+      "detected_device_type": "Smartphone",
+      "id": "12:34:56:78:90:AB",
+      "name": "MyPhone"
+    }
+  ]
+}

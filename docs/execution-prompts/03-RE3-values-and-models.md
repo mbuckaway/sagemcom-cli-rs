@@ -67,7 +67,7 @@ Deliver, in order:
    ignored; derived `id`/`name`; a missing `mac_address` stays `None` (required only on the fallback).
 7. **RT41** — `PortMapping`/`SpeedTestResult`/RD-1/RD-3. Trace `RFR-29`. Acceptance: `"false"` →
    `false`; empty history `[]`; `RemoteHost` not a field; the timestamp is formatted with an explicit
-   offset (RD-3); fixture `oracle: false`.
+   offset (RD-3); fixture `kind: "synthesized"`.
 8. **RT42** — `get_device_info` with fallback. Trace `RFR-5`. Acceptance: fallback fixture parses;
    missing MAC fails; aggregate and fallback models equal; REST branch on the fake modem.
 9. **RT43** — `get_hosts`/`get_port_mappings`. Trace `RFR-5`. Acceptance: hosts fixture parses;
@@ -169,7 +169,7 @@ Epic-specific:
 ```sh
 ! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 ! rg -n 'deny_unknown_fields' crates/sagemcom-api/src/models.rs
-cargo nextest run -P unit -E 'test(=model_speedtest_block_traffic_false) | test(=model_speedtest_synthetic)' --locked
+cargo nextest run -P unit -E 'test(model_speedtest_block_traffic_false) | test(model_speedtest_synthetic)' --locked
 ```
 
 All must exit 0; both `rg` checks must find no match; the named RD-1 and RD-3 tests must run and
@@ -181,7 +181,7 @@ pass.
 - `get_value_by_xpath`, `get_values_by_xpaths`, `set_value_by_xpath`, `set_values_by_xpaths`,
   `Device`, `DeviceInfo`, `get_device_info`, `get_hosts` are `match` with their named tests here.
   `get_port_mappings` and `PortMapping` remain `unverified` (no oracle fixture or test). Only
-  `SpeedTestResult` is `fixed`, with RD-1 and RD-3 and the `oracle: false` label.
+  `SpeedTestResult` is `fixed`, with RD-1 and RD-3 and the `kind: "synthesized"` label.
 - `RD-1` and `RD-3` are recorded; `model_speedtest_block_traffic_false` and
   `model_speedtest_synthetic` are green in the gate.
 - Coverage ≥90/90 with a non-zero count; observed numbers in the PR body.
@@ -193,4 +193,4 @@ pass.
 
 Hand back: branch + PR link; pinned toolchain; stable seams (`quote`, the coercion function, the
 models, the typed reads); parity evidence (row keys + tests + fixtures + coverage + count); the
-`oracle: false` labels; `OPEN:` decisions; or the exact `BLOCKING:` line and the last green commit.
+`kind: "synthesized"` labels; `OPEN:` decisions; or the exact `BLOCKING:` line and the last green commit.

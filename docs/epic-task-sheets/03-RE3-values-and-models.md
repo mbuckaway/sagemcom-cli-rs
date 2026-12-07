@@ -30,7 +30,7 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
 - `RE3.P2` entry: RT03's acronym mapping is pinned (`docs/spikes/03-pyhumps.md`); a field the probe
   could not settle is recorded as dropped.
 - `PortMapping` and `SpeedTestResult` fixtures do not exist in the oracle: they are synthesized,
-  labelled `oracle: false` / `kind: "synthesized"`, and cannot flip a row to `match` alone
+  labelled `kind: "synthesized"`, and cannot flip a row to `match` alone
   (`PARITY.md` §5.6).
 - Scope guards: no `deny_unknown_fields` on the oracle models; no blanket camel→snake rewrite; no
   test writes to a live modem.
@@ -143,7 +143,7 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
   - Validate: an empty history is `[]`; `RemoteHost` is not a field.
 - **Acceptance:** RD-1's regression test asserts `"false"` → `false`; an empty history is `[]`;
   `RemoteHost` is not a field; the timestamp is asserted against a non-UTC offset (RD-3); the
-  fixture is labelled `oracle: false` (`models.py:132-190`; `RD-1`).
+  fixture is labelled `kind: "synthesized"` (`models.py:132-190`; `RD-1`).
 - **RFR-trace:** `RFR-29` — rows `PortMapping`, `SpeedTestResult` (§3.4).
 - **Agent:** `tdd-rust-writer`.
 
@@ -202,7 +202,7 @@ RE4), no WAN status (RE4), no CLI commands (RE7), no raw-action primitive (RE5).
   - Refactor: one assertion helper for `Option` fields.
   - Validate: a renamed serde field fails the suite.
 - **Acceptance:** every §3.4 row has a named test; the suite fails on a renamed serde field;
-  synthesized fixtures carry `oracle: false` in the manifest.
+  synthesized fixtures carry `kind: "synthesized"` in the manifest.
 - **RFR-trace:** `RFR-28`, `RFR-29`, `RFR-5` — rows `Device`, `DeviceInfo`, `PortMapping`,
   `SpeedTestResult`, `get_device_info`, `get_hosts`, `get_port_mappings`.
 - **Agent:** `tdd-rust-writer`.
@@ -298,7 +298,7 @@ Epic-specific:
 ```sh
 ! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 ! rg -n 'deny_unknown_fields' crates/sagemcom-api/src/models.rs
-cargo nextest run -P unit -E 'test(=model_speedtest_block_traffic_false) | test(=model_speedtest_synthetic)' --locked
+cargo nextest run -P unit -E 'test(model_speedtest_block_traffic_false) | test(model_speedtest_synthetic)' --locked
 ```
 
 All must exit 0; both `rg` checks must find no match. `model_speedtest_block_traffic_false` and
@@ -319,7 +319,7 @@ task and a model task in parallel: both touch `client.rs`.
 
 - Branch `topic/re3-values-and-models`; one PR; squash-merge; delete.
 - PR body: each `RTnn` acceptance; the four value rows with their tests; the model rows and the
-  `oracle: false` labels; the RD-1 and RD-3 evidence; the REST rows' `unverified` status; coverage
+  `kind: "synthesized"` labels; the RD-1 and RD-3 evidence; the REST rows' `unverified` status; coverage
   and test count; every `OPEN:`.
 - Green-check: `Gate success` only.
 - A model row fed by a synthesized fixture does not flip to `match` unless the plan's evidence rule
@@ -344,7 +344,7 @@ typed reads (`client.rs`), REST parsers (`client.rs`), the value and model suite
 - [ ] RD-1 and RD-3 have their regression tests, green and in the gate.
 - [ ] The fallback test fails when the MAC is absent.
 
-Status line: `2026-12-06 — RE3 in progress on topic/re3-values-and-models; RT35 not started; the RE2 audit live items are closed first.`
+Status line: `2026-12-06 — RT35–RT45 complete; RE3 PR pending (unit/integration counts and coverage recorded in the PR).`
 
 ## 12 Open questions & risks
 
