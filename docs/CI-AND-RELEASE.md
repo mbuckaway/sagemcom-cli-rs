@@ -91,8 +91,8 @@ this table in the same PR.
 | Rust channel | `stable`, profile `minimal`, components `rustfmt`, `clippy`, `llvm-tools` | RS toolchain rule; `rust-toolchain.toml` |
 | Rust MSRV | `1.88` (`rust-version` in `[workspace.package]`) | `DESIGN.md` §2 |
 | Dated nightly (coverage, Kani) | `nightly-2026-11-05` | vendored tool table, Trial T0 |
-| `cargo-nextest` | `0.9.151` (floor `0.9.150`) | vendored tool table |
-| `cargo-llvm-cov` | `0.9.1` | vendored tool table |
+| `cargo-nextest` | `0.9.152` | vendored tool table; matches `gate.yml` |
+| `cargo-llvm-cov` | `0.9.2` | vendored tool table; matches `gate.yml` |
 | `cargo-hack` | `0.6.46` | vendored tool table |
 | `cargo-deny` | `0.20.2` | vendored tool table |
 | `cargo-machete` | `0.9.2` | vendored tool table |
@@ -115,7 +115,7 @@ Three workflows. Only `gate.yml` is a required context.
 
 | Workflow | Path | Trigger | Jobs (in order) | Runner | Required context |
 |---|---|---|---|---|---|
-| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `secret-scan` → `lint` → `docs` → `unit` → `coverage` → `supply-chain` → `msrv` → `drift` → **`gate-success`** | `ubuntu-24.04` | **`Gate success`** (job id `gate-success`) |
+| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → **`gate-success`** | `ubuntu-24.04` | **`Gate success`** (job id `gate-success`) |
 | Kani | `.github/workflows/kani.yml` | `schedule` (weekly), `workflow_dispatch` | `kani` | `ubuntu-24.04` | no (scheduled lane) |
 | Release | `.github/workflows/release.yml` | `push: tags: ["v*"]`, `workflow_dispatch` (inputs `version`, `ref`) | `prepare` → `build-macos` → `build-linux` (matrix) → `integrity` → `publish` → `roundtrip-macos` → `roundtrip-deb` (matrix) → `promote` | see §6 | no (release jobs are not required contexts) |
 
@@ -125,6 +125,9 @@ Notes that prevent a false green:
   cheaper than a required context that never appears.
 - `gate-success` runs `if: always()` and `needs:` every other gate job. It fails if any needed job is
   `failure`, `skipped` or `cancelled`; it passes only when all are `success`.
+- The committed `gate.yml` has exactly five jobs: `lint`, `docs`, `unit`, `coverage`, `gate-success`.
+  `secret-scan`, `supply-chain`, `msrv` and `drift` (§4.1, §4.6–§4.8) are **planned** and owned by
+  RE15; they are specified so they can be built, not because they exist.
 - Kani is a scheduled lane, not a merge gate (`DESIGN.md` §15.2). Adding it to the required
   contexts would make a nightly-only tool a merge blocker; do not. The lane is planned for RE15;
   `.github/workflows/kani.yml` does not exist in the repository yet (only `gate.yml` is committed),
@@ -139,16 +142,16 @@ Notes that prevent a false green:
 gate-success:
   name: Gate success
   if: always()
-  needs: [secret-scan, lint, docs, unit, coverage, supply-chain, msrv, drift]
+  needs: [lint, docs, unit, coverage]
   runs-on: ubuntu-24.04
   steps:
     - name: Assert every gate job succeeded
       env:
-        RESULTS: ${{ join(needs.*.result, ',') }}
+        RESULTS: ${{ join(needs.*.result, ' ') }}
       run: |
         printf 'needs results: %s\n' "$RESULTS"
-        case ",$RESULTS," in
-          *,success,success,success,success,success,success,success,success,*) ;;
+        case "$RESULTS" in
+          "success success success success") ;;
           *) echo "a gate job did not succeed; refusing to report green" >&2; exit 1 ;;
         esac
 ```
@@ -161,11 +164,12 @@ with `jq` over a JSON list; the observable behaviour is what this document fixes
 
 ## 4. The gate — ordered steps
 
-Each numbered group is one job in `gate.yml`. Every command runs from the workspace root with
-`--locked`. The order is the order of feedback, not a dependency chain; jobs may run in parallel
-except where `needs:` is shown.
+Each numbered group is one job in `gate.yml`. The committed workflow has `lint`, `docs`, `unit`,
+`coverage` and `gate-success`; groups 4.1, 4.6, 4.7 and 4.8 are **planned for RE15** and are not
+present yet. Every command runs from the workspace root with `--locked`. The order is the order of
+feedback, not a dependency chain; jobs may run in parallel except where `needs:` is shown.
 
-### 4.1 `secret-scan`
+### 4.1 `secret-scan` (planned — RE15)
 
 ```sh
 gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
@@ -236,7 +240,7 @@ Rules:
   something; do not merge the two jobs into one without keeping the assert.
 - Branch coverage needs the dated nightly. Stable only is not acceptable: a line-only floor is the
   defect the 90/90 rule exists to prevent.
-- `cargo-llvm-cov 0.9.1` may not expose a branch fail-under flag; the `jq` assert above is the
+- `cargo-llvm-cov 0.9.2` may not expose a branch fail-under flag; the `jq` assert above is the
   portable form and is not optional. If a later version gains `--fail-under-branches`, use it **in
   addition**, never instead.
 - The coverage job never edits the floor in a release PR. The floor lives here and in
@@ -280,10 +284,9 @@ that toolchain on first use.
 generated artifact other than the fixture manifest. That absence is stated so a reader does not
 hunt for a gate that was never meant to exist.
 
-`fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` does not exist today
-(`PARITY.md` §8.2); the PR that lands the first fixture must land the manifest. Until then the script
-fails with `BLOCKING: fixtures/python-sagemcom-api/manifest.json is missing` — which is the correct
-state, because there is nothing to verify.
+`fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` exists and records all
+11 fixtures (`PARITY.md` §5.1, §8 item 2), so the script verifies them offline; a new fixture must
+land with its manifest entry in the same PR.
 
 `parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads
 the row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from

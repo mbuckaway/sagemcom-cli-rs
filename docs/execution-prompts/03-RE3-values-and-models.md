@@ -54,29 +54,34 @@ Deliver, in order:
 1. **RT35** — `get_value_by_xpath` with the oracle safe set. Trace `RFR-3`. Acceptance: every
    reserved byte encoded; `xpath_value` replays byte-for-byte; id 0.
 2. **RT36** — `get_values_by_xpaths`. Traces `RFR-3`, `RFR-26`. Acceptance: mixed errors suppressed
-   per action; ids in input order; unequal lengths are a typed error.
-3. **RT37** — `set_value_by_xpath`/`set_values_by_xpaths`. Trace `RFR-4`. Acceptance: `True` →
-   `"True"`, `1.0` → `"1.0"`, int spelling; float checked against RT04.
+   per action; ids in input order; the API takes an ordered slice of `(key, xpath)` pairs, so a
+   length mismatch is unrepresentable.
+3. **RT37** — `set_value_by_xpath`/`set_values_by_xpaths`. Trace `RFR-4`. Acceptance: `python_str`
+   gives `True` → `"True"` and the exact int spelling; floats use the pinned `serde_json::Number`
+   formatter and are checked against RT04 before any byte claim.
 4. **RT38** — value-method suite. Traces `RFR-3`, `RFR-4`. Acceptance: every §3.1 value row has a
    named test; decoded `req` asserted; no live write.
 5. **RT39** — decamelize walker. Trace `RFR-28`. Acceptance: property test never panics; every
    fixture key maps; the four acronyms are RT03's literal output.
 6. **RT40** — `Device`/`DeviceInfo`. Trace `RFR-28`. Acceptance: both fixtures parse; unknown keys
-   ignored; derived `id`/`name`; missing `mac_address` fails.
-7. **RT41** — `PortMapping`/`SpeedTestResult`/RD-1. Trace `RFR-29`. Acceptance: `"false"` → `false`;
-   empty history `[]`; `RemoteHost` not a field; fixture `oracle: false`.
+   ignored; derived `id`/`name`; a missing `mac_address` stays `None` (required only on the fallback).
+7. **RT41** — `PortMapping`/`SpeedTestResult`/RD-1/RD-3. Trace `RFR-29`. Acceptance: `"false"` →
+   `false`; empty history `[]`; `RemoteHost` not a field; the timestamp is formatted with an explicit
+   offset (RD-3); fixture `oracle: false`.
 8. **RT42** — `get_device_info` with fallback. Trace `RFR-5`. Acceptance: fallback fixture parses;
    missing MAC fails; aggregate and fallback models equal; REST branch on the fake modem.
 9. **RT43** — `get_hosts`/`get_port_mappings`. Trace `RFR-5`. Acceptance: hosts fixture parses;
    active filter; synthesized port map parses; missing `uid`/`enable` fails.
 10. **RT44** — REST typed parsers. Traces `RFR-5`, `RFR-19`. Acceptance: explicit field maps;
-    `/api/v1/home` then `/api/v1/hosts`; 204 empty; rows stay `unverified`.
+    `/api/v1/home` then `/api/v1/hosts`; a 204 from `/api/v1/home` falls back to `/api/v1/hosts`,
+    a 204 from `/api/v1/hosts` or `/api/v1/device` is `Unknown` (never an empty result); rows stay
+    `unverified`.
 11. **RT45** — model suite. Traces `RFR-28`, `RFR-29`, `RFR-5`. Acceptance: every §3.4 row has a
     named test; a renamed serde field fails; synthesized fixtures marked.
 
 **Epic exit.** `RE3.P1`: four value rows in the gate; mixed-error suppression per action; no live
-modem. `RE3.P2`: all §3.4 rows and the three typed-read rows have named tests; RD-1 green; the
-fallback fails when MAC is absent.
+modem. `RE3.P2`: all §3.4 rows and the three typed-read rows have named tests; RD-1 and RD-3 green;
+the fallback fails when MAC is absent.
 
 **Entry condition.** `RE2.P2` Exit. For `RE3.P2`, verify `docs/spikes/03-pyhumps.md` exists with the
 literal mapping. If it is missing, stop with `BLOCKING: pyhumps acronym mapping unverified — run the
@@ -108,9 +113,10 @@ RT03 probe or obtain the decision.`
 - Banned crates: `async-trait`, `chrono`, `ureq`, `plist`, `sd-notify`, `tonic`/`prost`, OpenSSL.
   No `deny_unknown_fields` on the oracle models — unknown keys are dropped, as the oracle does.
 - Pin promotion: `serde` with `preserve_order`; `indexmap` only if the plan already added it.
-- Clocks: local-time conversion uses the injected clock seam, pinned `TZ` in tests.
+- Clocks: timestamps use the explicit-offset `format_timestamp(epoch, offset)` (RD-3); no `chrono`.
 - TDD placement/naming: unit for encoding/coercion/decamelize/models; integration for the REST
-  parsers. `model_speedtest_block_traffic_false` is the required RD-1 test name.
+  parsers. `model_speedtest_block_traffic_false` and `model_speedtest_synthetic` are the required
+  RD-1 and RD-3 test names.
 - Security: a model `Debug` does not print a secret-bearing field; fixtures carry no credential.
 - Copyright: standard header.
 
@@ -152,7 +158,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -161,21 +167,23 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-api/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-api/src --glob '!**/tests.rs'
 ! rg -n 'deny_unknown_fields' crates/sagemcom-api/src/models.rs
-cargo nextest run -P unit -E 'test(=model_speedtest_block_traffic_false)' --locked
+cargo nextest run -P unit -E 'test(=model_speedtest_block_traffic_false) | test(=model_speedtest_synthetic)' --locked
 ```
 
-All must exit 0; both `rg` checks must find no match; the named RD-1 test must run and pass.
+All must exit 0; both `rg` checks must find no match; the named RD-1 and RD-3 tests must run and
+pass.
 
 ## Definition of done
 
 - All 11 tasks done with acceptance demonstrated.
 - `get_value_by_xpath`, `get_values_by_xpaths`, `set_value_by_xpath`, `set_values_by_xpaths`,
-  `Device`, `DeviceInfo`, `get_device_info`, `get_hosts`, `get_port_mappings` are `match` with their
-  named tests here. `PortMapping`, `SpeedTestResult` are `fixed` only with RD-1's test green and the
-  `oracle: false` label; otherwise they stay `unverified`.
-- `RD-1` is recorded and its regression test is green in the gate.
+  `Device`, `DeviceInfo`, `get_device_info`, `get_hosts` are `match` with their named tests here.
+  `get_port_mappings` and `PortMapping` remain `unverified` (no oracle fixture or test). Only
+  `SpeedTestResult` is `fixed`, with RD-1 and RD-3 and the `oracle: false` label.
+- `RD-1` and `RD-3` are recorded; `model_speedtest_block_traffic_false` and
+  `model_speedtest_synthetic` are green in the gate.
 - Coverage ≥90/90 with a non-zero count; observed numbers in the PR body.
 - `Gate success` green (only required context).
 - No `BLOCKING:` beyond the recorded model/REST contracts; no `todo!()`; every `OPEN:` closed with

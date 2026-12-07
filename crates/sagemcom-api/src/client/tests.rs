@@ -1496,6 +1496,159 @@ async fn api_encryption_probe_order() {
 }
 
 #[tokio::test]
+async fn api_encryption_probe_third_call_is_sha512() {
+    // Arrange — MD5 and MD5_NONCE are rejected, so SHA512 is the third attempt.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_success.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — the third request is signed with the SHA512 digest.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Sha512)));
+    let requests = sent_requests(&recorder);
+    assert_eq!(requests.len(), 3);
+    let body = request_body(requests.get(2).expect("the third probe request"));
+    let request_id = body
+        .get("id")
+        .and_then(Value::as_i64)
+        .expect("request id is an integer");
+    let cnonce = body
+        .get("cnonce")
+        .and_then(Value::as_u64)
+        .expect("cnonce is an integer");
+    assert_eq!(cnonce, 333);
+    // Neither rejected attempt stored a server nonce, so SHA512 signs the
+    // pre-login empty nonce.
+    let expected = auth_key(
+        EncryptionMethod::Sha512,
+        USER,
+        CREDENTIAL,
+        "",
+        request_id,
+        cnonce,
+    );
+    assert_eq!(
+        body.get("auth-key").and_then(Value::as_str),
+        Some(expected.as_str())
+    );
+}
+
+#[tokio::test]
+async fn api_encryption_probe_auto_after_rest_fallback_still_probes() {
+    // Arrange — the AUTO client already fell back to REST, but the probe still
+    // tries the legacy API first (`client.py:610-613`).
+    let transport = RecordingTransport::new(vec![ok_response(fixture("login_success.json"))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        auto_config(),
+        SequenceNonceSource::new(vec![NONCE]),
+    );
+    client.session.set_mode(ApiMode::Rest);
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — configured REST no longer short-circuits the probe to NONE.
+    assert_eq!(result, Ok(Some(EncryptionMethod::Md5)));
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 1);
+    let request = requests.first().expect("one legacy probe request");
+    assert_eq!(request.url, "http://192.168.1.1/cgi/json-req");
+    assert_eq!(
+        decoded_request(request)
+            .pointer("/request/actions/0/method")
+            .and_then(Value::as_str),
+        Some("logIn")
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+}
+
+#[tokio::test]
+async fn api_encryption_failed_probe_leaves_session_untouched() {
+    // Arrange — a seeded session and three rejected methods.
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+        ok_response(fixture("login_auth_error.json")),
+    ]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(
+        transport,
+        config(),
+        SequenceNonceSource::new(vec![111, 222, 333]),
+    );
+    client.session.store_login(12_345, SERVER_NONCE);
+    let seeded_request_id = client.session.next_request_id(false);
+
+    // Act
+    let result = client.detect_encryption_method().await;
+
+    // Assert — no method matched and the probe restored the caller's session.
+    assert_eq!(result, Ok(None));
+    assert_eq!(client.session.id(), 12_345);
+    assert_eq!(client.session.nonce(), SERVER_NONCE);
+    assert_eq!(client.session.request_id(), seeded_request_id);
+    assert_eq!(recorder.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn rest_200_non_json_content_type_is_text() {
+    // Arrange — the body is valid JSON but the content type is not JSON.
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("content-type", "text/plain")],
+        br#"{"ok":true}"#,
+    )]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert — the oracle's `response.json()` rejects this content type.
+    assert_eq!(result, Ok(RestBody::Text(r#"{"ok":true}"#.to_owned())));
+}
+
+#[tokio::test]
+async fn rest_200_empty_json_content_type_is_text() {
+    // Arrange — a JSON content type over an empty body cannot decode.
+    let transport = RecordingTransport::new(vec![response(
+        200,
+        &[("content-type", "application/json")],
+        b"",
+    )]);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+
+    // Act
+    let result = client
+        .rest_request(reqwest::Method::GET, "/api/v1/device", Vec::new())
+        .await;
+
+    // Assert — the oracle's JSONDecodeError falls back to `response.text()`.
+    assert_eq!(result, Ok(RestBody::Text(String::new())));
+}
+
+#[tokio::test]
 async fn api_encryption_lockout_stops() {
     // Arrange — a login lockout must stop the probe immediately.
     let transport = RecordingTransport::new(vec![ok_response(fixture("login_retry_error.json"))]);
@@ -1538,11 +1691,14 @@ async fn api_encryption_probe_resets_session() {
 
 #[tokio::test]
 async fn api_encryption_probe_rest_returns_none() {
-    // Arrange — REST firmware always uses the NONE passthrough.
+    // Arrange — a client configured for REST always uses the NONE passthrough.
     let transport = RecordingTransport::new(Vec::new());
     let recorder = transport.recorder();
-    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
-    client.session.set_mode(ApiMode::Rest);
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
 
     // Act
     let result = client.detect_encryption_method().await;
@@ -1610,7 +1766,11 @@ async fn rest_login_posts_form_and_absorbs_cookie() {
     // next REST request must replay it.
     let transport = RecordingTransport::new(vec![
         response(200, &[("set-cookie", "sess=abc; Path=/; HttpOnly")], b"{}"),
-        response(200, &[], br#"{"ok":true}"#),
+        response(
+            200,
+            &[("content-type", "application/json")],
+            br#"{"ok":true}"#,
+        ),
     ]);
     let recorder = transport.recorder();
     let mut client = Client::new(

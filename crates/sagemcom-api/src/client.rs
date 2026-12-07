@@ -219,20 +219,28 @@ impl<T: Transport> Client<T> {
     ///
     /// The oracle walks `MD5`, `MD5_NONCE` and `SHA512` in order, never
     /// `NONE`, and stops at the first successful `logIn` (`client.py:594-640`).
-    /// REST firmware always answers `NONE` without a request. A lockout reply
-    /// stops the probe because extending it is harmful; any other failure
-    /// propagates unchanged, except that `AUTO` falls back to REST when the
-    /// failure indicates a REST-only firmware. The successful probe's session
-    /// is then cleared so the caller logs in again with the detected method.
+    /// Only a client configured for REST answers `NONE` without a request;
+    /// `AUTO` switches back to legacy before probing, even when it previously
+    /// fell back to REST (`client.py:602,610-613`). A lockout reply stops the
+    /// probe because extending it is harmful; any other failure propagates
+    /// unchanged, except that `AUTO` falls back to REST when the failure
+    /// indicates a REST-only firmware. The successful probe's session is then
+    /// cleared so the caller logs in again with the detected method. When no
+    /// method matches, the caller's id, nonce, cookies and request counter are
+    /// restored, leaving only the `AUTO` mode switch to legacy in place.
     ///
     /// # Errors
     ///
     /// Return the first [`ApiError`] that is neither an authentication failure
     /// nor a login timeout, including a failed `AUTO` fallback.
     pub async fn detect_encryption_method(&mut self) -> Result<Option<EncryptionMethod>, ApiError> {
-        if self.session.mode() == ApiMode::Rest {
+        if self.config.api_mode == ApiMode::Rest {
             return Ok(Some(EncryptionMethod::None));
         }
+        if self.config.api_mode == ApiMode::Auto {
+            self.session.set_mode(ApiMode::Legacy);
+        }
+        let probe_session = self.session.clone();
         for method in [
             EncryptionMethod::Md5,
             EncryptionMethod::Md5Nonce,
@@ -248,6 +256,9 @@ impl<T: Transport> Client<T> {
                 Err(error) => return self.probe_fallback(error).await,
             }
         }
+        // No method matched: a failed probe must not consume the caller's id,
+        // nonce or request counter.
+        self.session = probe_session;
         Ok(None)
     }
 
@@ -470,7 +481,10 @@ impl<T: Transport> Client<T> {
     /// The cookie header is the stored REST cookie map, so a cookie set by an
     /// IP literal is replayed. Every `Set-Cookie` header of the reply is
     /// absorbed when REST is active. The request uses the `Full` retry policy,
-    /// exactly like the oracle's decorated `__rest_request`.
+    /// exactly like the oracle's decorated `__rest_request`. A 200 reply
+    /// decodes as JSON only when its content type names JSON; otherwise, or
+    /// when the JSON does not parse, the body returns as text
+    /// (`client.py:384-391`).
     ///
     /// # Errors
     ///
@@ -516,10 +530,7 @@ impl<T: Transport> Client<T> {
         let body = String::from_utf8_lossy(&response.body).into_owned();
         match response.status {
             204 => Ok(RestBody::Empty),
-            200 => Ok(match serde_json::from_str(&body) {
-                Ok(value) => RestBody::Json(value),
-                Err(_) => RestBody::Text(body),
-            }),
+            200 => Ok(decode_rest_200(&response.headers, body)),
             status => Err(from_rest_status(status, &body)),
         }
     }
@@ -548,6 +559,27 @@ impl<T: Transport> Client<T> {
                 auth_key,
             ),
         }
+    }
+}
+
+/// Decode one REST 200 reply (`client.py:384-391`).
+///
+/// The oracle calls `response.json()`, which raises `ContentTypeError` when
+/// the content type is not JSON and `JSONDecodeError` when the body does not
+/// decode; both fall back to `response.text()`. An empty body is text too.
+fn decode_rest_200(headers: &[(String, String)], body: String) -> RestBody {
+    let is_json = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case(CONTENT_TYPE_HEADER)
+            && value
+                .to_ascii_lowercase()
+                .contains(JSON_CONTENT_TYPE_MARKER)
+    });
+    if !is_json {
+        return RestBody::Text(body);
+    }
+    match serde_json::from_str(&body) {
+        Ok(value) => RestBody::Json(value),
+        Err(_) => RestBody::Text(body),
     }
 }
 
@@ -625,6 +657,12 @@ const REST_LOGIN_PATH: &str = "/api/v1/login";
 
 /// Set the REST logout path (`client.py:578`).
 const REST_LOGOUT_PATH: &str = "/api/v1/logout";
+
+/// Set the HTTP content-type header name.
+const CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// Set the content-type marker that selects the JSON decoder.
+const JSON_CONTENT_TYPE_MARKER: &str = "application/json";
 
 /// Decode the reply body the way the oracle does.
 ///

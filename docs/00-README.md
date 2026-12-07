@@ -26,7 +26,7 @@ the oracle pins themselves.
 | 00 | [`epic-task-sheets/00-RE0-walking-skeleton.md`](epic-task-sheets/00-RE0-walking-skeleton.md) | [`execution-prompts/00-RE0-walking-skeleton.md`](execution-prompts/00-RE0-walking-skeleton.md) | `RE0` | P0, P1, P2 | M0, M1 | `merged` | `topic/re0-walking-skeleton` (deleted) |
 | 01 | [`epic-task-sheets/01-RE1-request-pipeline.md`](epic-task-sheets/01-RE1-request-pipeline.md) | [`execution-prompts/01-RE1-request-pipeline.md`](execution-prompts/01-RE1-request-pipeline.md) | `RE1` | P1, P2 | M2 | `merged` | `topic/re1-request-pipeline` (deleted) |
 | 02 | [`epic-task-sheets/02-RE2-auth-and-rest.md`](epic-task-sheets/02-RE2-auth-and-rest.md) | [`execution-prompts/02-RE2-auth-and-rest.md`](execution-prompts/02-RE2-auth-and-rest.md) | `RE2` | P1, P2 | M2 | `merged` | `topic/re2-auth-and-rest` (deleted) |
-| 03 | [`epic-task-sheets/03-RE3-values-and-models.md`](epic-task-sheets/03-RE3-values-and-models.md) | [`execution-prompts/03-RE3-values-and-models.md`](execution-prompts/03-RE3-values-and-models.md) | `RE3` | P1, P2 | M3 | `pending` | `topic/re3-values-and-models` |
+| 03 | [`epic-task-sheets/03-RE3-values-and-models.md`](epic-task-sheets/03-RE3-values-and-models.md) | [`execution-prompts/03-RE3-values-and-models.md`](execution-prompts/03-RE3-values-and-models.md) | `RE3` | P1, P2 | M3 | `in-progress` | `topic/re3-values-and-models` |
 | 04 | [`epic-task-sheets/04-RE4-actions-logs-wan.md`](epic-task-sheets/04-RE4-actions-logs-wan.md) | [`execution-prompts/04-RE4-actions-logs-wan.md`](execution-prompts/04-RE4-actions-logs-wan.md) | `RE4` | P1, P2 | M3 | `pending` | `topic/re4-actions-logs-wan` |
 | 05 | [`epic-task-sheets/05-RE5-action-primitive-public-api.md`](epic-task-sheets/05-RE5-action-primitive-public-api.md) | [`execution-prompts/05-RE5-action-primitive-public-api.md`](execution-prompts/05-RE5-action-primitive-public-api.md) | `RE5` | P1, P2 | M3 | `pending` | `topic/re5-action-primitive-public-api` |
 | 06 | [`epic-task-sheets/06-RE6-cli-framework.md`](epic-task-sheets/06-RE6-cli-framework.md) | [`execution-prompts/06-RE6-cli-framework.md`](execution-prompts/06-RE6-cli-framework.md) | `RE6` | P1, P2 | M4 | `pending` | `topic/re6-cli-framework` |
@@ -52,10 +52,10 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE0` | `merged` | [#10](https://github.com/mbuckaway/sagemcom-cli-rs/pull/10) (squash `a6443af`, branch deleted) | `yes` (no dependency) |
 | `RE1` | `merged` | [#13](https://github.com/mbuckaway/sagemcom-cli-rs/pull/13) (squash `69f6977`, branch deleted) | `yes` (`RE0`) |
 | `RE2` | `merged` | [#16](https://github.com/mbuckaway/sagemcom-cli-rs/pull/16) (squash `ed6da96`, branch deleted) | `yes` (`RE1`) |
-| `RE3` | `pending` | — | `no` (`RE1`, `RE2`) |
+| `RE3` | `in-progress` | `topic/re3-values-and-models` | `yes` (`RE1`, `RE2`) |
 | `RE4` | `pending` | — | `no` (`RE3`) |
 | `RE5` | `pending` | — | `no` (`RE1`, `RE3`) |
-| `RE6` | `pending` | — | `no` (`RE0`) |
+| `RE6` | `pending` | — | `yes` (`RE0`) |
 | `RE7` | `pending` | — | `no` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `pending` | — | `no` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
