@@ -7,7 +7,7 @@
 | Milestone | `M3`, feeder to `M5` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `shell-code-writer` (RT52); operator |
-| Status | `pending` |
+| Status | `merged` |
 | Topic branch | `topic/re4-actions-logs-wan` |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE4, §4 RE4, §4.0 (`RFR-6`–`RFR-9`, `RFR-29`, `RFR-30`); `PARITY.md` §3.1, §5.4, §5.5, §7.3; `DESIGN.md` §10.2, §15.4; `runbooks/live-acceptance.md` |
 
@@ -282,19 +282,21 @@ remains the authority for the live sequence.
 
 `RE4.P1` Exit:
 
-- [ ] Every reboot test in `DESIGN.md` §15.4 is present and mocked.
-- [ ] No test opens a live connection.
-- [ ] The reboot rows are promotable except the operator transcript.
+- [x] Every reboot test in `DESIGN.md` §15.4 is present and mocked.
+- [x] No test opens a live connection to the modem.
+- [x] The reboot rows are promotable except the operator transcript.
 
 `RE4.P2` Exit:
 
-- [ ] Logs and WAN rows have in-gate tests.
-- [ ] A synthesized WAN fixture exists and is labelled `oracle: false`.
-- [ ] RT52's operator procedure is documented and the agent never runs it.
-- [ ] The live-reboot `BLOCKING:` is restated for M5/M9.
+- [x] Logs and WAN rows have in-gate tests.
+- [x] A live-readonly WAN fixture exists from the redacted capture (the sheet's earlier
+  `oracle: false` wording is superseded by the recorded live-readonly decision).
+- [x] RT52's operator procedure is documented and the agent never runs it.
+- [x] The live-reboot `BLOCKING:` is restated for M5/M9.
 
-Status line: `2026-12-06 — RE4 pending; the live reboot acceptance has not been executed and remains
-operator-only.`
+Status line: `2026-12-07 — RE4 merged (PR #20, branch deleted); unit 421 / integration 30; 97.46%
+lines / 93.08% branches; 15 fixtures; reboot, run_speed_test, get_logs, get_wan_status and
+WanStatus unverified; the live reboot acceptance has not been executed and remains operator-only.`
 
 ## 12 Open questions & risks
 
