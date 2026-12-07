@@ -574,6 +574,84 @@ fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
     Ok(())
 }
 
+#[test]
+fn rpc_keeps_caller_parameters() -> Result<(), serde_json::Error> {
+    // Arrange — the caller passes a method the oracle special-cases, plus its
+    // own parameters.
+    let action = Action::rpc(
+        Some("Device".to_owned()),
+        "reboot",
+        Some(json!({"source": "native"})),
+    );
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the method and the parameters reach the wire unchanged. The
+    // generic primitive never rewrites `reboot` to the GUI override
+    // (`saltrouter_cli/client.py:328-331`).
+    assert_eq!(
+        serialized,
+        r#"{"method":"reboot","xpath":"Device","parameters":{"source":"native"}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn rpc_defaults_parameters_to_empty_object() -> Result<(), serde_json::Error> {
+    // Arrange — `None` parameters, which the oracle sends as `{}`.
+    let action = Action::rpc(Some("Device".to_owned()), "reboot", None);
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the `parameters` key is present and holds an empty object
+    // (`saltrouter_cli/client.py:328-331`).
+    assert_eq!(
+        serialized,
+        r#"{"method":"reboot","xpath":"Device","parameters":{}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn rpc_reboot_dry_run_shape() -> Result<(), serde_json::Error> {
+    // Arrange — the CLI layer (RE8) supplies the GUI override, not the library.
+    let action = Action::rpc(
+        Some("Device".to_owned()),
+        "reboot",
+        Some(json!({"source": "GUI"})),
+    );
+
+    // Act — serialization only: no client and no transport is built.
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — the pre-send object omits `id`, because the envelope assigns it
+    // at send (`saltrouter_cli/client.py:88-96,203`).
+    assert_eq!(
+        serialized,
+        r#"{"method":"reboot","xpath":"Device","parameters":{"source":"GUI"}}"#
+    );
+    let value: Value = serde_json::from_str(&serialized)?;
+    assert_eq!(value.get("id"), None);
+    Ok(())
+}
+
+#[test]
+fn rpc_without_xpath_omits_key() -> Result<(), serde_json::Error> {
+    // Arrange — an action that targets no xpath and takes no parameters.
+    let action = Action::rpc(None, "reinitialize", None);
+
+    // Act
+    let serialized = serde_json::to_string(&action)?;
+
+    // Assert — `xpath` is absent and `parameters` is still an empty object.
+    assert_eq!(serialized, r#"{"method":"reinitialize","parameters":{}}"#);
+    let value: Value = serde_json::from_str(&serialized)?;
+    assert_eq!(value.get("xpath"), None);
+    Ok(())
+}
+
 /// Hold the request-pipeline contract suite (`PARITY.md` §2.2-§2.3, §3.2).
 ///
 /// The suite pins the legacy envelope as the wire contract; the module tests
