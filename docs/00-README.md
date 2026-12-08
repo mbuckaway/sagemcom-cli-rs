@@ -56,7 +56,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE4` | `merged` | [#20](https://github.com/mbuckaway/sagemcom-cli-rs/pull/20) (squash `1ef5370`, branch deleted) | `yes` (`RE3`) |
 | `RE5` | `merged` | [#21](https://github.com/mbuckaway/sagemcom-cli-rs/pull/21) (squash `89c878a`, branch deleted) | `yes` (`RE1`, `RE3`) |
 | `RE6` | `merged` | [#22](https://github.com/mbuckaway/sagemcom-cli-rs/pull/22) (squash `47acebf`, branch deleted) | `yes` (`RE0`) |
-| `RE7` | `in-progress` | `topic/re7-cli-read-surface` | `yes` (`RE3`, `RE4`, `RE6`) |
+| `RE7` | `in-progress` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) | `yes` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `pending` | — | `no` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
 | `RE10` | `pending` | — | `yes` (`RE0`) |
