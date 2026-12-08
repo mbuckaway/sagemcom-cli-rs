@@ -364,6 +364,8 @@ read form of `leds` run against the fake modem and produce oracle-shaped JSON; a
 asserted field-by-field.
 **Exit:** the 11 leaves have named functional tests; `wan` reuses `get_wan_status`; no command sends
 a write action.
+**Status (2026-12-08):** RT67–RT70 green. 818 unit / 110 functional / 1 doc test; 98.01 % lines /
+93.49 % branches (unit+functional merged); 49 fixtures.
 
 ### RE7.P2 — Group reads
 
@@ -375,6 +377,8 @@ a write action.
 shape; host resolution prefers active and accepts uid/MAC/IP/name.
 **Exit:** every read leaf in §4.3 has a test; the host-resolution precedence test passes; a write
 leaf is not registered until its RE8 task lands and no stub/placeholder command exists.
+**Status (2026-12-08):** RT71–RT75 green. 818 unit / 110 functional / 1 doc test; 98.01 % lines /
+93.49 % branches (unit+functional merged); 49 fixtures.
 
 ### RE7.P3 — Raw reads and self-introspection
 
@@ -385,6 +389,9 @@ or map, `tree` summarizes shape, `describe` reports value/type/writable/enum, `c
 registered clap node, `paths` searches the catalog or returns the named "catalog unavailable" error.
 **Exit:** all five commands have tests; if the catalog is not bundled, the exclusion is recorded in
 `PARITY.md` §7.2 and the command still exits with a typed error, never a panic.
+**Status (2026-12-08):** RT76–RT79 green. 818 unit / 110 functional / 1 doc test; 98.01 % lines /
+93.49 % branches (unit+functional merged); 49 fixtures. RT05 leaves the catalog unbundled; `paths`
+returns the typed error and is a named exclusion in `PARITY.md` §7.2.
 
 ### RE8.P1 — Generic writes
 
@@ -1548,10 +1555,11 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 - **TDD cycle:** Red → Green → Refactor → validate. The code-complete milestone is all production
   code compiling and lint-clean; the test-complete milestone is the full suite written and passing
   at coverage. Fast targeted unit tests run during the cycle; the full suite runs at test complete.
-- **Coverage:** one 90% target over Rust line **and** branch: `cargo llvm-cov nextest -P unit
-  --branch --fail-under-lines 90` plus a `branches.percent >= 90` assert on the JSON report;
-  non-zero counts, no exclusion, no `#[ignore]`, no feature-gated-off test. A row with a skipped
-  test is `unverified` and blocks cutover.
+- **Coverage:** one 90% target over Rust line **and** branch, measured over the merged `unit` +
+  `functional` profiles (two `llvm-cov nextest --no-report --branch` runs, then the JSON report
+  assert) because the CLI handlers are proven by `kind(test)` tests; non-zero line and branch
+  counts, no exclusion, no `#[ignore]`, no feature-gated-off test. A row with a skipped test is
+  `unverified` and blocks cutover.
 - **Merge gate vs release gate:** the CI merge gate runs `-P unit` only (plus fmt, clippy, rustdoc,
   coverage, deny, machete, hack); `-P functional` and `-P integration` are **local release gates**
   run before a tag, never CI jobs (`CI-AND-RELEASE.md` §4.9). A `match` row may name a unit test or

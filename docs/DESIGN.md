@@ -1158,10 +1158,13 @@ Kani needs nightly and a separate CI job; it does not gate the normal test job.
 
 ### 15.3 Coverage and CI gates
 
-- The CI **merge gate** runs `cargo nextest run -P unit` only. `-P functional` and `-P integration`
-  are **local release gates** (run before a tag per `CI-AND-RELEASE.md` §4.9), not CI jobs.
-- Coverage is line **and** branch: `cargo llvm-cov nextest -P unit --branch --fail-under-lines 90`
-  plus a `branches.percent >= 90` assert on the JSON report (`CI-AND-RELEASE.md` §4.5).
+- The `unit` CI merge-gate job runs `cargo nextest run -P unit`; the coverage job also instruments
+  `-P functional`, because the CLI dispatch and handlers are `kind(test)` tests. `-P integration` is
+  still a local release gate (run before a tag per `CI-AND-RELEASE.md` §4.9), not a CI job.
+- Coverage is line **and** branch over the merged `unit` + `functional` profiles: two
+  `cargo llvm-cov nextest --no-report --branch` runs, then `cargo llvm-cov report`, plus
+  `lines.percent >= 90`, `branches.percent >= 90` and a non-zero branch count on the JSON report
+  (`CI-AND-RELEASE.md` §4.5).
 - `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo test --doc`,
   `cargo deny`, `cargo machete`, `cargo hack --rust-version`.
 - A live SHA512 smoke test is operator-run, not CI.

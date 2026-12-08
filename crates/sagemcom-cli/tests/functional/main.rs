@@ -578,11 +578,15 @@ fn run_get(
     )
 }
 
-/// Count the recorded requests that carry one method.
+/// Count the recorded actions that carry one method.
+///
+/// A multi-action read sends one request with several actions, so the count
+/// scans every action of every request, not just the first.
 fn count_method(recorded: &[support::RecordedRequest], method: &str) -> usize {
     recorded
         .iter()
-        .filter(|request| request.method == method)
+        .flat_map(|request| &request.methods)
+        .filter(|recorded| recorded.as_str() == method)
         .count()
 }
 
@@ -590,9 +594,10 @@ fn count_method(recorded: &[support::RecordedRequest], method: &str) -> usize {
 fn count_writes(recorded: &[support::RecordedRequest]) -> usize {
     recorded
         .iter()
-        .filter(|request| {
+        .flat_map(|request| &request.methods)
+        .filter(|method| {
             matches!(
-                request.method.as_str(),
+                method.as_str(),
                 "setValue" | "addChild" | "deleteChild" | "reinitialize"
             )
         })
@@ -994,6 +999,13 @@ fn test_cli_status() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliStatus);
+    modem.set_get_reply_for(WAN_XPATH, Fixture::CliStatus);
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliStatus,
+    );
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliStatus);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliStatus);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-status")?;
 
@@ -1005,7 +1017,7 @@ fn test_cli_status() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(output.stdout.as_slice(), STATUS_STDOUT.as_bytes());
     assert_eq!(output.stderr.as_slice(), b"");
     let recorded = runtime.block_on(modem.recording());
-    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_method(&recorded, "getValue"), 5);
     assert_eq!(count_method(&recorded, "setValue"), 0);
     assert_eq!(
         recorded.iter().map(|request| request.action_count).max(),
@@ -1439,7 +1451,7 @@ fn test_cli_leds_read_sends_no_write() -> Result<(), Box<dyn std::error::Error>>
         b"{\"power_saving\":false,\"mode\":\"Auto\"}\n"
     );
     let recorded = runtime.block_on(modem.recording());
-    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_method(&recorded, "getValue"), 2);
     assert_eq!(count_method(&recorded, "setValue"), 0);
     assert_eq!(count_method(&recorded, "addChild"), 0);
     assert_eq!(count_method(&recorded, "deleteChild"), 0);
@@ -1517,6 +1529,8 @@ fn test_cli_wifi_list() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliWifiList);
+    modem.set_get_reply_for("Device/WiFi/AccessPoints", Fixture::CliWifiList);
+    modem.set_get_reply_for("Device/WiFi/Radios", Fixture::CliWifiList);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-wifi-list")?;
 
@@ -1572,6 +1586,8 @@ fn test_cli_wifi_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliWifiShow);
+    modem.set_get_reply_for("Device/WiFi/AccessPoints", Fixture::CliWifiShow);
+    modem.set_get_reply_for("Device/WiFi/Radios", Fixture::CliWifiShow);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-wifi-show")?;
 
@@ -1658,6 +1674,8 @@ fn test_cli_wifi_clients() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/WiFi/AccessPoints", Fixture::CliWifiClients);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliWifiClients);
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliWifiClients);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-wifi-clients")?;
 
@@ -1690,6 +1708,8 @@ fn test_cli_wifi_clients_all_includes_inactive() -> Result<(), Box<dyn std::erro
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/WiFi/AccessPoints", Fixture::CliWifiClients);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliWifiClients);
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliWifiClients);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-wifi-clients-all")?;
 
@@ -1765,6 +1785,7 @@ fn test_cli_dhcp_leases() -> Result<(), Box<dyn std::error::Error>> {
         "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/Clients",
         Fixture::CliDhcpLeases,
     );
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliDhcpLeases);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-dhcp-leases")?;
 
@@ -1795,6 +1816,7 @@ fn test_cli_dhcp_leases_all_includes_inactive() -> Result<(), Box<dyn std::error
         "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/Clients",
         Fixture::CliDhcpLeases,
     );
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliDhcpLeases);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-dhcp-leases-all")?;
 
@@ -2024,6 +2046,7 @@ fn test_cli_upnp_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/UPnP/Device", Fixture::CliUpnpShow);
+    modem.set_get_reply_for("Device/NAT/PortMappings", Fixture::CliUpnpShow);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-upnp-show")?;
 
@@ -2207,6 +2230,45 @@ fn test_cli_system_logs_save() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn test_cli_system_logs_save_unwritable_path_exits_two() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the parent directory does not exist, so the write must fail
+    // with the typed usage error, not a panic and not a false success.
+    let (_runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-system-logs-unwritable")?;
+    let path = std::env::temp_dir().join(format!(
+        "sagemcom-cli-missing-{}-dir/logs.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let path_text = path.to_string_lossy().into_owned();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["system", "logs", "--save", path_text.as_str()],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("usage")
+    );
+    let message = envelope
+        .pointer("/error/message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(message.starts_with("cannot write "));
+    Ok(())
+}
+
+#[test]
 fn test_cli_system_accounts() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let (runtime, mut modem) = start_modem()?;
@@ -2283,7 +2345,7 @@ fn test_cli_get_multi_xpaths() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(output.stderr.as_slice(), b"");
     let recorded = runtime.block_on(modem.recording());
-    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_method(&recorded, "getValue"), 2);
     Ok(())
 }
 

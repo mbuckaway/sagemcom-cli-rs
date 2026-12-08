@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-//! Implement the flat read leaves: `status`, `info`, `hosts`, `wan`, `fiber`,
-//! `lan`, `dns`, `time`, `voice`, `usb` and the read form of `leds`.
+//! Implement the read surface: the summary leaves (`status`, `info`, `hosts`,
+//! `wan`), the group reads (`fiber`, `lan`, `wifi`, `dhcp`, `portfw`, `dmz`,
+//! `upnp`, `firewall`, `ddns`, `diag`, `system`), and the raw tools (`get`,
+//! `tree`, `describe`, `commands`, `paths`).
 //!
 //! Each handler opens one cached session, performs the oracle's read(s), then
-//! projects the reply into the oracle row shape (`cli.py:515-1493`). A
+//! projects the reply into the oracle row shape (`cli.py:272-1710`). A
 //! `get_value_by_xpath` value is decamelized by the client, so its inner keys
 //! are `snake_case`; a `get_many` value keeps the wire keys and is unwrapped
 //! by the client. Every projection mirrors the oracle's row field names; the
@@ -12,8 +14,10 @@
 //! (`REVIEW-FINDINGS.md`, `PARITY.md` §4.2).
 //!
 //! No command here sends a write action. `leds` registers the read form only;
-//! RE8 adds the `on|off` write form.
+//! the `system logs --save` path writes a local file, never the modem; RE8
+//! adds the write surface.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -84,6 +88,12 @@ const ARP_XPATH: &str = "Device/ARP/ArpTables";
 const SPEED_TEST_XPATH: &str = "Device/IP/Diagnostics/SpeedTest";
 /// Set the user-account container xpath (`cli.py:1694`).
 const ACCOUNTS_XPATH: &str = "Device/UserAccounts";
+/// Set the octet count of one MAC address (`cli.py:202`).
+const MAC_OCTETS: usize = 6;
+/// Set the digit count of one MAC octet (`cli.py:202`).
+const MAC_OCTET_DIGITS: usize = 2;
+/// Cap the ids that a list summary shows at the oracle's 50 (`output.py:158`).
+const MAX_IDS: usize = 50;
 /// Set the radio keys that the `wifi radios` row keeps (`cli.py:769-785`).
 const RADIO_KEYS: [&str; 14] = [
     "Alias",
@@ -213,19 +223,53 @@ impl Session {
             .unwrap_or(Value::Null))
     }
 
+    /// Read the host table through the typed accessor.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn hosts(&mut self, active_only: bool) -> Result<Vec<Device>, CliError> {
+        match self.client.get_hosts(active_only).await {
+            Ok(hosts) => Ok(hosts),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read the typed WAN status.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn wan_status(&mut self) -> Result<WanStatus, CliError> {
+        match self.client.get_wan_status().await {
+            Ok(wan) => Ok(wan),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read the vendor log text.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn logs(&mut self) -> Result<String, CliError> {
+        match self.client.get_logs().await {
+            Ok(text) => Ok(text),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
     /// Save the session and render raw text with one trailing newline
     /// (`cli.py:1689`).
-    fn render_text(self, text: String) -> RunOutput {
+    fn render_text(self, mut text: String) -> RunOutput {
         let mut warnings = self.warnings;
         warnings.extend(save_session(
             self.cache.as_ref(),
             self.client.session_state(),
         ));
-        let text = if text.ends_with('\n') {
-            text
-        } else {
-            format!("{text}\n")
-        };
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
         RunOutput { text, warnings }
     }
 
@@ -250,6 +294,17 @@ impl Session {
         ));
         finish(row, warnings, context.options)
     }
+}
+
+/// Serialize one value, mapping a failure to the typed protocol error.
+///
+/// A failed serialization must never render a successful `null`.
+fn to_json_value<T: serde::Serialize>(value: &T, what: &str) -> Result<Value, CliError> {
+    serde_json::to_value(value).map_err(|error| {
+        CliError::Api(ApiError::Protocol(format!(
+            "cannot serialize {what}: {error}"
+        )))
+    })
 }
 
 /// Build the `status` read pairs in the oracle's request order
@@ -305,12 +360,9 @@ pub(crate) async fn run_hosts(
     raw: bool,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let hosts = match session.client.get_hosts(!all).await {
-        Ok(hosts) => hosts,
-        Err(error) => return Err(session.fail(error)),
-    };
+    let hosts = session.hosts(!all).await?;
     let row = if raw {
-        serde_json::to_value(&hosts).unwrap_or(Value::Null)
+        to_json_value(&hosts, "hosts")?
     } else {
         Value::Array(hosts.iter().map(host_row).collect())
     };
@@ -328,10 +380,7 @@ pub(crate) async fn run_wan(context: &RunContext<'_>, raw: bool) -> Result<RunOu
     let row = if raw {
         unwrap_single(session.read_one(WAN_XPATH).await?)
     } else {
-        match session.client.get_wan_status().await {
-            Ok(wan) => wan_row(&wan),
-            Err(error) => return Err(session.fail(error)),
-        }
+        wan_row(&session.wan_status().await?)
     };
     session.render(context, &row)
 }
@@ -747,12 +796,12 @@ fn host_type(host: &Device) -> Value {
 /// Return whether one string is a MAC address (`cli.py:202`).
 fn mac_like(text: &str) -> bool {
     let mut octets = text.split([':', '-']);
-    (0..6).all(|_| octets.next().is_some_and(is_mac_octet)) && octets.next().is_none()
+    (0..MAC_OCTETS).all(|_| octets.next().is_some_and(is_mac_octet)) && octets.next().is_none()
 }
 
 /// Return whether one string is a two-digit hexadecimal octet.
 fn is_mac_octet(octet: &str) -> bool {
-    octet.len() == 2 && octet.bytes().all(|byte| byte.is_ascii_hexdigit())
+    octet.len() == MAC_OCTET_DIGITS && octet.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Return the bracketed tail of one reference, mirroring `ref`
@@ -1039,12 +1088,9 @@ pub(crate) async fn run_host_show(
     ident: &str,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let hosts = match session.client.get_hosts(false).await {
-        Ok(hosts) => hosts,
-        Err(error) => return Err(session.fail(error)),
-    };
-    let host = resolve_host(ident, &hosts)?.clone();
-    let row = serde_json::to_value(host).unwrap_or(Value::Null);
+    let hosts = session.hosts(false).await?;
+    let host = resolve_host(ident, &hosts)?;
+    let row = to_json_value(host, "host")?;
     session.render(context, &row)
 }
 
@@ -1803,29 +1849,32 @@ pub(crate) async fn run_system_logs(
     tail: Option<i64>,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let text = match session.client.get_logs().await {
-        Ok(text) => text,
-        Err(error) => return Err(session.fail(error)),
-    };
+    let text = session.logs().await?;
     let text = apply_tail(&text, tail);
     let Some(path) = save else {
-        return Ok(session.render_text(text));
+        return Ok(session.render_text(text.into_owned()));
     };
     let written = redact_log_text(&text);
-    write_private_file(path, &written)?;
+    let bytes = written.chars().count();
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_private_file(&target, &written))
+        .await
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))??;
     let row = json!({
         "ok": true,
         "path": path.to_string_lossy(),
-        "bytes": written.chars().count(),
+        "bytes": bytes,
     });
     session.render(context, &row)
 }
 
 /// Keep the last `tail` lines, mirroring `text.splitlines()[-tail:]`
 /// (`cli.py:1682-1683`).
-fn apply_tail(text: &str, tail: Option<i64>) -> String {
+///
+/// Without a tail the input is borrowed, so the common path copies nothing.
+fn apply_tail(text: &str, tail: Option<i64>) -> Cow<'_, str> {
     let Some(tail) = tail.filter(|tail| *tail != 0) else {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     };
     let lines = text.lines().collect::<Vec<&str>>();
     let start = if tail > 0 {
@@ -1837,7 +1886,7 @@ fn apply_tail(text: &str, tail: Option<i64>) -> String {
             .unwrap_or(usize::MAX)
             .min(lines.len())
     };
-    lines.get(start..).unwrap_or_default().join("\n")
+    Cow::Owned(lines.get(start..).unwrap_or_default().join("\n"))
 }
 
 /// Apply the pipeline's key-suffix redaction to raw log text
@@ -1856,34 +1905,81 @@ fn redact_log_text(text: &str) -> String {
     redacted
 }
 
-/// Redact one `key=value` log line through the pipeline's redaction pass.
+/// Redact every `key=value` token on one log line.
+///
+/// The scan walks the whole line, so a second secret after an ordinary
+/// `key=value` pair is still redacted, and spaces around the `=` are kept.
 fn redact_log_line(line: &str) -> String {
-    let Some((key, value)) = line.split_once('=') else {
-        return line.to_owned();
-    };
-    let mut object = Map::with_capacity(1);
-    object.insert(key.to_owned(), Value::String(value.to_owned()));
-    let redacted = output::redact(&Value::Object(object));
-    match redacted.get(key).and_then(Value::as_str) {
-        Some(value) => format!("{key}={value}"),
-        None => line.to_owned(),
+    let bytes = line.as_bytes();
+    let mut redacted = String::with_capacity(line.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let key_start = index;
+        let mut cursor = index;
+        while bytes.get(cursor).is_some_and(|byte| is_log_key_byte(*byte)) {
+            cursor += 1;
+        }
+        let key = line.get(key_start..cursor).unwrap_or_default();
+        let mut equals = cursor;
+        while bytes.get(equals) == Some(&b' ') {
+            equals += 1;
+        }
+        if !key.is_empty() && bytes.get(equals) == Some(&b'=') {
+            let mut value_start = equals + 1;
+            while bytes.get(value_start) == Some(&b' ') {
+                value_start += 1;
+            }
+            let mut value_end = value_start;
+            while bytes
+                .get(value_end)
+                .is_some_and(|byte| !byte.is_ascii_whitespace())
+            {
+                value_end += 1;
+            }
+            redacted.push_str(line.get(key_start..value_start).unwrap_or_default());
+            let value = line.get(value_start..value_end).unwrap_or_default();
+            if output::is_secret_key(key) && !output::is_write_only(value) {
+                redacted.push_str("***");
+            } else {
+                redacted.push_str(value);
+            }
+            index = value_end;
+            continue;
+        }
+        let character = line.get(index..).and_then(|rest| rest.chars().next());
+        let Some(character) = character else {
+            break;
+        };
+        redacted.push(character);
+        index += character.len_utf8();
     }
+    redacted
+}
+
+/// Return whether one byte may appear in a log line key.
+fn is_log_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
 }
 
 /// Write one file with mode 0600, created private and never widened
 /// (`DESIGN.md` §12.2).
+///
+/// A pre-existing file keeps its inode, so the mode is set again after the
+/// open; the create mode alone would leave a 0644 file readable.
 ///
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when the file cannot be created or written.
 fn write_private_file(path: &Path, text: &str) -> Result<(), CliError> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true).mode(0o600);
     let mut file = options
         .open(path)
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))?;
     file.write_all(text.as_bytes())
         .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))
@@ -2055,14 +2151,28 @@ fn error_description(outcome: &ActionOutcome) -> Value {
 
 /// Build the `{xpath: value}` map of the multi-xpath `get`
 /// (`cli.py:327-332`).
-pub(crate) fn multi_value(xpaths: &[String], outcomes: &[ActionOutcome]) -> Value {
+pub(crate) fn multi_value(
+    xpaths: &[String],
+    outcomes: impl IntoIterator<Item = ActionOutcome>,
+) -> Value {
     let mut map = Map::new();
-    for (xpath, outcome) in xpaths.iter().zip(outcomes) {
-        let key = outcome.xpath.clone().unwrap_or_else(|| xpath.clone());
-        let value = if outcome.ok {
-            outcome.value.clone().map_or(Value::Null, unwrap_single)
+    for (requested, outcome) in xpaths.iter().zip(outcomes) {
+        let ActionOutcome {
+            xpath,
+            ok,
+            value,
+            error,
+            ..
+        } = outcome;
+        let key = xpath.unwrap_or_else(|| requested.clone());
+        let value = if ok {
+            value.map_or(Value::Null, unwrap_single)
         } else {
-            json!({"error": error_description(outcome)})
+            json!({
+                "error": error
+                    .and_then(|error| error.description)
+                    .map_or(Value::Null, Value::String),
+            })
         };
         map.insert(key, value);
     }
@@ -2080,15 +2190,20 @@ pub(crate) async fn run_tree(
     depth: i64,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let outcomes = session.request_actions(&[xpath.to_owned()]).await?;
-    let value = match outcomes.as_slice() {
-        [outcome] if outcome.ok => outcome.value.clone().map_or(Value::Null, unwrap_single),
-        [outcome] => return Err(CliError::Api(action_error(outcome))),
-        _ => {
-            return Err(CliError::Api(ApiError::Protocol(
-                "expected one getValue outcome".to_owned(),
-            )));
-        }
+    let mut outcomes = session.request_actions(&[xpath.to_owned()]).await?;
+    let outcome = match outcomes.len() {
+        1 => outcomes.pop(),
+        _ => None,
+    };
+    let Some(outcome) = outcome else {
+        return Err(CliError::Api(ApiError::Protocol(
+            "expected one getValue outcome".to_owned(),
+        )));
+    };
+    let value = if outcome.ok {
+        outcome.value.map_or(Value::Null, unwrap_single)
+    } else {
+        return Err(CliError::Api(action_error(&outcome)));
     };
     let row = summarize(&value, depth);
     session.render(context, &row)
@@ -2116,17 +2231,15 @@ fn summarize(value: &Value, depth: i64) -> Value {
             if depth <= 0 || items.is_empty() {
                 return Value::String(format!("[{} items]", items.len()));
             }
-            match items.first() {
-                Some(first) => list_summary(items, first, depth),
-                None => Value::String("[0 items]".to_owned()),
-            }
+            list_summary(items, depth)
         }
         other => other.clone(),
     }
 }
 
 /// Build the summary of one non-empty list (`output.py:154-160`).
-fn list_summary(items: &[Value], first: &Value, depth: i64) -> Value {
+fn list_summary(items: &[Value], depth: i64) -> Value {
+    let first = items.first().unwrap_or(&Value::Null);
     let mut row = Map::new();
     row.insert("_len".to_owned(), Value::from(items.len()));
     let id_key = ["Alias", "Name", "uid"]
@@ -2137,7 +2250,7 @@ fn list_summary(items: &[Value], first: &Value, depth: i64) -> Value {
             .iter()
             .filter_map(Value::as_object)
             .map(|item| item.get(key).cloned().unwrap_or(Value::Null))
-            .take(50)
+            .take(MAX_IDS)
             .collect();
         row.insert("_ids".to_owned(), Value::Array(ids));
     }
@@ -2156,7 +2269,7 @@ pub(crate) async fn run_describe(
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
     let outcomes = session.request_actions(xpaths).await?;
-    let rows: Vec<Value> = outcomes.iter().map(describe_row).collect();
+    let rows: Vec<Value> = outcomes.into_iter().map(describe_row).collect();
     let row = match rows.as_slice() {
         [only] => only.clone(),
         _ => Value::Array(rows),
@@ -2166,10 +2279,11 @@ pub(crate) async fn run_describe(
 
 /// Project one `describe` row (`cli.py:353-373`).
 #[must_use]
-fn describe_row(outcome: &ActionOutcome) -> Value {
-    let xpath = outcome.xpath.clone().map_or(Value::Null, Value::String);
+fn describe_row(outcome: ActionOutcome) -> Value {
     if !outcome.ok {
-        return json!({"xpath": xpath, "error": error_description(outcome)});
+        let error = error_description(&outcome);
+        let xpath = outcome.xpath.map_or(Value::Null, Value::String);
+        return json!({"xpath": xpath, "error": error});
     }
     let capability = outcome.capability.as_ref().and_then(Value::as_object);
     let flags = capability
@@ -2178,12 +2292,13 @@ fn describe_row(outcome: &ActionOutcome) -> Value {
     let restrictions = capability
         .and_then(|capability| capability.get("restrictions"))
         .and_then(Value::as_object);
-    let value = outcome.value.clone().map_or(Value::Null, unwrap_single);
+    let value = outcome.value.map_or(Value::Null, unwrap_single);
     let value = if value.is_object() || value.is_array() {
         Value::String("<node>".to_owned())
     } else {
         value
     };
+    let xpath = outcome.xpath.map_or(Value::Null, Value::String);
     let mut row = Map::new();
     row.insert("xpath".to_owned(), xpath);
     row.insert("value".to_owned(), value);
@@ -2257,13 +2372,8 @@ fn describe_enum(restrictions: Option<&Map<String, Value>>) -> Option<Value> {
 ///
 /// Return the output pipeline error.
 pub(crate) fn run_commands(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
-    finish(&Value::Array(command_rows()), Vec::new(), context.options)
-}
-
-/// Return one row for every leaf of the clap command tree.
-#[must_use]
-fn command_rows() -> Vec<Value> {
-    command_rows_in(&Cli::command(), "")
+    let rows = command_rows_in(&Cli::command(), "");
+    finish(&Value::Array(rows), Vec::new(), context.options)
 }
 
 /// Walk one command node and return one row per leaf.
@@ -2357,16 +2467,11 @@ fn help_line(command: &clap::Command) -> String {
         .unwrap_or_default()
 }
 
-/// Return the typed "catalog unavailable" error of the `paths` exclusion.
+/// Run `paths TERMS...`, which reports the unbundled catalog.
 ///
 /// `gui_xpaths.json` is not bundled (`PARITY.md` §7.2 named exclusion), so the
 /// command exists but always returns the typed error instead of a panic or
 /// stub data (`DESIGN.md` §12.5).
-fn catalog_unavailable() -> CliError {
-    CliError::Api(ApiError::UnknownPath("catalog unavailable".to_owned()))
-}
-
-/// Run `paths TERMS...`, which reports the unbundled catalog.
 ///
 /// # Errors
 ///
@@ -2376,7 +2481,9 @@ pub(crate) fn run_paths(
     _context: &RunContext<'_>,
     _terms: &[String],
 ) -> Result<RunOutput, CliError> {
-    Err(catalog_unavailable())
+    Err(CliError::Api(ApiError::UnknownPath(
+        "catalog unavailable".to_owned(),
+    )))
 }
 
 #[cfg(test)]

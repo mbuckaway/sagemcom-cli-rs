@@ -52,9 +52,13 @@ jobs:
           tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.2
       - name: Run coverage
         run: |
-          cargo llvm-cov nextest -P unit --locked --branch \
-            --ignore-filename-regex 'src/main\.rs$' \
-            --fail-under-lines 90
+          # The CLI handlers are proven in the functional profile (`kind(test)`),
+          # so coverage merges both profiles into one report.
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --no-report -P unit --locked --branch \
+            --ignore-filename-regex 'src/main\.rs$'
+          cargo llvm-cov nextest --no-report -P functional --locked --branch \
+            --ignore-filename-regex 'src/main\.rs$'
           cargo llvm-cov report --branch --json \
             --ignore-filename-regex 'src/main\.rs$' \
             --output-path target/llvm-cov.json

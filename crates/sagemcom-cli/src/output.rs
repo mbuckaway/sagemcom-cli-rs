@@ -137,13 +137,13 @@ fn redact_secret(value: &Value) -> Value {
 }
 
 /// Return whether one key ends with a secret suffix, ignoring case.
-fn is_secret_key(key: &str) -> bool {
+pub(crate) fn is_secret_key(key: &str) -> bool {
     let lower = key.to_lowercase();
     SECRET_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
 }
 
 /// Return whether one string is a write-only sentinel that stays readable.
-fn is_write_only(value: &str) -> bool {
+pub(crate) fn is_write_only(value: &str) -> bool {
     WRITE_ONLY_VALUES.contains(&value)
 }
 

@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, serve};
 use sagemcom_api::auth::{auth_key_sha512, credential_sha512, sha512_hex};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -455,6 +455,10 @@ pub struct RecordedRequest {
     pub method: String,
     /// Hold the percent-decoded xpath of the first action, if any.
     pub xpath: Option<String>,
+    /// Hold every action method, in wire order.
+    pub methods: Vec<String>,
+    /// Hold every percent-decoded action xpath, in wire order.
+    pub xpaths: Vec<String>,
     /// Hold the number of actions in the envelope.
     pub action_count: usize,
     /// Hold the decoded `req` envelope.
@@ -682,7 +686,7 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
             .into_response();
     }
-    let Some(fixture) = fixture_for(&shared, &record) else {
+    let Some(body) = reply_body(&shared, &record) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -690,7 +694,7 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json")],
-        fixture.body(),
+        body,
     )
         .into_response()
 }
@@ -734,9 +738,21 @@ fn parse_request(body: &[u8]) -> Option<RecordedRequest> {
         .get("xpath")
         .and_then(Value::as_str)
         .map(percent_decode);
+    let methods = actions
+        .iter()
+        .filter_map(|action| action.get("method").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    let xpaths = actions
+        .iter()
+        .filter_map(|action| action.get("xpath").and_then(Value::as_str))
+        .map(percent_decode)
+        .collect();
     Some(RecordedRequest {
         method,
         xpath,
+        methods,
+        xpaths,
         action_count: actions.len(),
         request,
     })
@@ -757,22 +773,96 @@ fn take_invalid_session(shared: &Shared, method: &str) -> bool {
     take
 }
 
-/// Select the reply fixture for one recorded action.
-fn fixture_for(shared: &Shared, record: &RecordedRequest) -> Option<Fixture> {
+/// Select the reply body for one decoded request.
+///
+/// A single-`getValue` request answers with the mapped fixture body unchanged,
+/// so the byte-level harness tests keep their exact reply. A multi-action read
+/// is answered one sent action at a time, so each action keeps its own xpath
+/// and value.
+fn reply_body(shared: &Shared, record: &RecordedRequest) -> Option<String> {
     match record.method.as_str() {
-        "logIn" => Some(*lock(&shared.login_reply)),
-        "logOut" => Some(Fixture::LoggedOut),
-        "getValue" => Some(get_value_fixture(shared, record.xpath.as_deref())),
-        "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs),
+        "logIn" => Some((*lock(&shared.login_reply)).body().to_owned()),
+        "logOut" => Some(Fixture::LoggedOut.body().to_owned()),
+        "getValue" => get_value_body(shared, &record.request),
+        "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs.body().to_owned()),
         _ => None,
     }
 }
 
+/// Build the `getValue` reply for one request.
+///
+/// The invalid-session fixture and every single-action request answer with a
+/// fixture body unchanged. A multi-action request is rebuilt from one fixture
+/// per sent xpath, so the reply length always matches the batch.
+fn get_value_body(shared: &Shared, request: &Value) -> Option<String> {
+    if take_invalid_session(shared, "getValue") {
+        return Some(Fixture::LoginInvalidSession.body().to_owned());
+    }
+    let actions = request.pointer("/request/actions")?.as_array()?;
+    if actions.len() <= 1 {
+        let xpath = actions.first().and_then(action_xpath);
+        return Some(
+            get_value_fixture(shared, xpath.as_deref())
+                .body()
+                .to_owned(),
+        );
+    }
+    let reply_actions = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| reply_action(index, action, shared))
+        .collect::<Option<Vec<Value>>>()?;
+    Some(
+        json!({
+            "reply": {
+                "uid": 0,
+                "id": 1,
+                "error": {"code": 16_777_216, "description": "XMO_REQUEST_NO_ERR"},
+                "actions": reply_actions,
+                "events": [],
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Build one reply action from the fixture that answers its sent xpath.
+///
+/// A fixture whose callback xpath matches the sent xpath wins, so a multi-action
+/// fixture answers each xpath with its own value. Otherwise the action at the
+/// same position (or the first action) answers, which keeps a single action
+/// fixture and a failed default action intact.
+fn reply_action(index: usize, action: &Value, shared: &Shared) -> Option<Value> {
+    let xpath = action_xpath(action);
+    let fixture = get_value_fixture(shared, xpath.as_deref());
+    let body: Value = serde_json::from_str(fixture.body()).ok()?;
+    let candidates = body.pointer("/reply/actions").and_then(Value::as_array)?;
+    let template = xpath
+        .as_deref()
+        .and_then(|xpath| {
+            candidates
+                .iter()
+                .find(|candidate| action_xpath(candidate).as_deref() == Some(xpath))
+        })
+        .or_else(|| candidates.get(index))
+        .or_else(|| candidates.first())?;
+    let mut chosen = template.clone();
+    if let Value::Object(object) = &mut chosen {
+        object.insert("id".to_owned(), Value::from(index));
+    }
+    Some(chosen)
+}
+
+/// Return the percent-decoded xpath of one action, if it has one.
+fn action_xpath(action: &Value) -> Option<String> {
+    action
+        .get("xpath")
+        .and_then(Value::as_str)
+        .map(percent_decode)
+}
+
 /// Select the reply fixture for one `getValue` action.
 fn get_value_fixture(shared: &Shared, xpath: Option<&str>) -> Fixture {
-    if take_invalid_session(shared, "getValue") {
-        return Fixture::LoginInvalidSession;
-    }
     let mapped = xpath.and_then(|xpath| lock(&shared.get_replies).get(xpath).copied());
     mapped
         .or(*lock(&shared.default_get_reply))

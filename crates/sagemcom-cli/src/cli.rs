@@ -1033,7 +1033,7 @@ async fn read_values(
         .map(|xpath| Action::get_value(xpath))
         .collect();
     let outcomes = client.execute_actions(actions).await?;
-    Ok(crate::commands::multi_value(xpaths, &outcomes))
+    Ok(crate::commands::multi_value(xpaths, outcomes))
 }
 
 /// Read one xpath through the raw action primitive.
@@ -1052,17 +1052,21 @@ async fn read_raw_value(
     let outcomes = client
         .execute_actions(vec![Action::get_value(xpath)])
         .await?;
-    let [outcome] = outcomes.as_slice() else {
+    let mut outcomes = outcomes;
+    let outcome = match outcomes.len() {
+        1 => outcomes.pop(),
+        _ => None,
+    };
+    let Some(outcome) = outcome else {
         return Err(ApiError::Protocol(
             "expected one getValue outcome".to_owned(),
         ));
     };
     if !outcome.ok {
-        return Err(crate::commands::action_error(outcome));
+        return Err(crate::commands::action_error(&outcome));
     }
     let mut value = outcome
         .value
-        .clone()
         .map_or(Value::Null, crate::commands::unwrap_single);
     decamelize_action_value(&mut value);
     Ok(value)

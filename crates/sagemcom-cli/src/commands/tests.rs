@@ -13,12 +13,12 @@ use sagemcom_api::{
 use serde_json::{Value, json};
 
 use super::{
-    accounts_rows, action_error, apply_tail, arp_rows, catalog_unavailable, command_row,
-    command_rows, ddns_row, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row,
-    fiber_row, firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value,
-    pm_row, portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
-    scalars, status_row, summarize, unwrap_single, upnp_row, voice_row, wan_row, wifi_client_rows,
-    wifi_radio_rows, wifi_rows,
+    accounts_rows, action_error, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
+    describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row, fiber_row,
+    firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value, pm_row,
+    portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
+    run_paths, scalars, status_row, summarize, to_json_value, unwrap_single, upnp_row, voice_row,
+    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, write_private_file,
 };
 use crate::cli::CliError;
 
@@ -2191,6 +2191,101 @@ fn test_redact_log_text_keeps_a_line_without_a_secret_key() {
 }
 
 #[test]
+fn test_redact_log_text_redacts_a_second_secret_on_the_line() {
+    // Arrange — only the first `key=value` used to be inspected.
+    let text = "user=admin password=s3cret\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "user=admin password=***\n");
+}
+
+#[test]
+fn test_redact_log_text_redacts_with_spaces_around_the_equals() {
+    // Arrange — `password = x` must match the key just like `password=x`.
+    let text = "password = s3cret\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "password = ***\n");
+}
+
+#[test]
+fn test_redact_log_text_keeps_a_line_with_two_non_secret_keys() {
+    // Arrange
+    let text = "user=admin host=192.0.2.1\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "user=admin host=192.0.2.1\n");
+}
+
+#[test]
+fn test_to_json_value_serializes_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!({"uid": 1, "name": "laptop"});
+
+    // Act
+    let result = to_json_value(&value, "host")?;
+
+    // Assert
+    assert_eq!(result, json!({"uid": 1, "name": "laptop"}));
+    Ok(())
+}
+
+#[test]
+fn test_to_json_value_failure_is_a_protocol_error() {
+    // Arrange — this value fails serialization by contract.
+    struct FailingValue;
+
+    impl serde::Serialize for FailingValue {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(<S::Error as serde::ser::Error>::custom("boom"))
+        }
+    }
+
+    // Act
+    let error = to_json_value(&FailingValue, "host");
+
+    // Assert
+    assert!(matches!(
+        error,
+        Err(CliError::Api(ApiError::Protocol(message)))
+            if message.starts_with("cannot serialize host")
+    ));
+}
+
+#[test]
+fn test_write_private_file_narrows_an_existing_file_to_0600()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a pre-existing file keeps its inode, so the open mode is not enough.
+    use std::os::unix::fs::PermissionsExt;
+
+    let path =
+        std::env::temp_dir().join(format!("sagemcom-cli-private-{}.log", std::process::id()));
+    std::fs::write(&path, "old")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    write_private_file(&path, "new")?;
+
+    // Assert
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, "new");
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+#[test]
 fn test_redact_log_text_keeps_the_write_only_sentinel() {
     // Arrange — the redaction pass exempts the sentinel (`DESIGN.md` §12.2).
     let text = "password=_XMO_WRITE_ONLY_";
@@ -2453,7 +2548,7 @@ fn test_describe_row_projects_the_oracle_fields() {
     let outcome = ok_outcome_with_capability("Device/Firewall/Config", json!("LOW"), capability);
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(
@@ -2485,7 +2580,7 @@ fn test_describe_row_container_value_is_a_node() {
     );
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("value"), Some(&json!("<node>")));
@@ -2497,7 +2592,7 @@ fn test_describe_row_single_key_object_is_unwrapped() {
     let outcome = ok_outcome("Device/Firewall/Enable", json!({"Enable": true}));
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("value"), Some(&json!(true)));
@@ -2513,7 +2608,7 @@ fn test_describe_row_type_takes_the_first_xmo_entry() {
     );
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("type"), Some(&json!("boolean")));
@@ -2525,7 +2620,7 @@ fn test_describe_row_without_capability_has_nulls() {
     let outcome = ok_outcome("Device/X", json!("UP"));
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("type"), Some(&Value::Null));
@@ -2543,7 +2638,7 @@ fn test_describe_row_read_only_flag_beats_config() {
     );
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("writable"), Some(&json!(false)));
@@ -2559,7 +2654,7 @@ fn test_describe_row_kind_prefers_statistic() {
     );
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("kind"), Some(&json!("statistic")));
@@ -2571,7 +2666,7 @@ fn test_describe_row_kind_falls_back_to_key() {
     let outcome = ok_outcome_with_capability("Device/X", json!(1), json!({"flags": {"key": true}}));
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("kind"), Some(&json!("key")));
@@ -2584,7 +2679,7 @@ fn test_describe_row_without_restrictions_omits_the_optional_keys() {
         ok_outcome_with_capability("Device/X", json!("UP"), json!({"type": "xmo:string"}));
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("enum"), None);
@@ -2602,7 +2697,7 @@ fn test_describe_row_empty_enum_is_omitted() {
     );
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row.get("enum"), None);
@@ -2614,7 +2709,7 @@ fn test_describe_row_failure_is_the_xpath_and_the_description() {
     let outcome = failed_outcome("Device/X", Some("XMO_UNKNOWN_PATH_ERR"));
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(
@@ -2629,7 +2724,7 @@ fn test_describe_row_failure_without_a_description_is_null() {
     let outcome = failed_outcome("Device/X", None);
 
     // Act
-    let row = describe_row(&outcome);
+    let row = describe_row(outcome);
 
     // Assert
     assert_eq!(row, json!({"xpath": "Device/X", "error": Value::Null}));
@@ -2645,7 +2740,7 @@ fn test_multi_value_maps_each_xpath_to_its_value() {
     ];
 
     // Act
-    let value = multi_value(&xpaths, &outcomes);
+    let value = multi_value(&xpaths, outcomes);
 
     // Assert
     assert_eq!(value, json!({"Device/A": 100, "Device/B": "SER-1"}));
@@ -2661,7 +2756,7 @@ fn test_multi_value_failure_becomes_an_error_object() {
     ];
 
     // Act
-    let value = multi_value(&xpaths, &outcomes);
+    let value = multi_value(&xpaths, outcomes);
 
     // Assert
     assert_eq!(
@@ -2680,7 +2775,7 @@ fn test_multi_value_unwraps_a_single_key_object() {
     )];
 
     // Act
-    let value = multi_value(&xpaths, &outcomes);
+    let value = multi_value(&xpaths, outcomes);
 
     // Assert
     assert_eq!(value, json!({"Device/DeviceInfo": {"UpTime": 1}}));
@@ -2694,7 +2789,7 @@ fn test_multi_value_absent_value_is_null() {
     outcome.value = None;
 
     // Act
-    let value = multi_value(&xpaths, &[outcome]);
+    let value = multi_value(&xpaths, [outcome]);
 
     // Assert
     assert_eq!(value, json!({"Device/A": Value::Null}));
@@ -2707,7 +2802,7 @@ fn test_multi_value_failure_without_description_is_null() {
     let outcomes = [failed_outcome("Device/A", None)];
 
     // Act
-    let value = multi_value(&xpaths, &outcomes);
+    let value = multi_value(&xpaths, outcomes);
 
     // Assert
     assert_eq!(value, json!({"Device/A": {"error": Value::Null}}));
@@ -2840,9 +2935,16 @@ const FUNCTIONAL_SOURCE: &str = include_str!(concat!(
     "/tests/functional/main.rs"
 ));
 
+/// Return one row for every leaf of the clap command tree.
+fn all_leaf_rows() -> Vec<Value> {
+    use clap::CommandFactory;
+
+    command_rows_in(&crate::cli::Cli::command(), "")
+}
+
 /// Return the `cmd` of every leaf row, sorted.
 fn leaf_paths() -> Vec<String> {
-    let mut paths: Vec<String> = command_rows()
+    let mut paths: Vec<String> = all_leaf_rows()
         .iter()
         .filter_map(|row| row.get("cmd").and_then(Value::as_str).map(str::to_owned))
         .collect();
@@ -2852,7 +2954,7 @@ fn leaf_paths() -> Vec<String> {
 
 /// Return one leaf row by its command path.
 fn leaf_row(path: &str) -> Value {
-    command_rows()
+    all_leaf_rows()
         .into_iter()
         .find(|row| row.get("cmd").and_then(Value::as_str) == Some(path))
         .unwrap_or(Value::Null)
@@ -3021,15 +3123,39 @@ fn test_read_leaf_table_names_an_existing_functional_test() {
 }
 
 #[test]
-fn test_paths_catalog_unavailable_is_a_typed_router_error() {
-    // Arrange
-    let error = catalog_unavailable();
+fn test_paths_returns_the_typed_catalog_unavailable_error() {
+    // Arrange — the catalog asset is a named exclusion (`PARITY.md` §7.2).
+    let global = crate::cli::GlobalArgs::default();
+    let resolved = crate::config::ResolvedConfig {
+        config: crate::config::Config {
+            host: String::new(),
+            user: String::new(),
+        },
+        password: None,
+        output_format: None,
+        ca_cert: None,
+        insecure: false,
+    };
+    let options = crate::output::OutputOptions {
+        format: crate::cli::Format::Json,
+        fields: Vec::new(),
+        where_: Vec::new(),
+        limit: None,
+        show_secrets: false,
+    };
+    let context = crate::cli::RunContext {
+        global: &global,
+        resolved: &resolved,
+        options: &options,
+    };
 
     // Act
-    let code = error.exit_code();
+    let Err(error) = run_paths(&context, &["__no_such_term__".to_owned()]) else {
+        panic!("paths never returns a row");
+    };
 
     // Assert
-    assert_eq!(code, 4);
+    assert_eq!(error.exit_code(), 4);
     assert_eq!(
         error,
         CliError::Api(ApiError::UnknownPath("catalog unavailable".to_owned()))

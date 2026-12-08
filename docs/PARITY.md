@@ -53,14 +53,14 @@ The target paths are the module layout fixed by `DESIGN.md` §1 (`crates/sagemco
 | `[F]` | A committed fixture or an in-gate fake-modem test proves the exact output; the fixture or test is named. |
 | `[F-live]` | A committed live-readonly fixture exists and is named (`kind: live-readonly`); it proves the shape, not an oracle source output. |
 | `[T]` | The oracle's own test asserts the behaviour; the pinning test is named in `python_oracle`. |
-| `[C]` | A read-only live capture is required (login, getValue, WAN, logs, read-only host data). |
+| `[C]` | A read-only live capture — or, where no capture is possible, a captured/synthesized shape fixture marked `oracle: false` — is the evidence (login, getValue, WAN, logs, read-only host data). |
 | `[D]` | A `--dry-run` action-shape capture is required; the capture sends nothing (`cli.py:129-133`). |
 | `[S]` | A synthesised fixture is required; it is **not** an oracle output (used only for semantic parsing). |
 | `[O]` | Operator-only; no agent may execute it against a live modem. |
 | `[X]` | No fixture, no oracle test, and no capture route has been executed yet. |
 
 A `[T]` marker is necessary but not sufficient for `match`: the **target** test must also be in the
-gate and green. No row has a target test today, so every row is `unverified`.
+gate and green. A row without both is `unverified`.
 
 ### 0.3 Row schema
 
@@ -205,14 +205,14 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | | Count |
 |---|---:|
 | Oracle rows | 156 |
-| `match` | 59 |
+| `match` | 102 |
 | `fixed` | 4 |
 | `mismatch` | 0 |
-| `unverified` | **93** |
+| `unverified` | **50** |
 | CLI leaf commands | 70 |
 | CLI groups | 10 |
 | API public methods | 15 |
-| Committed fixtures | 15 |
+| Committed fixtures | 49 |
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
@@ -224,9 +224,11 @@ promoted `get_speed_test_results` to `fixed`, taking the totals to 36 `match` an
 (RT53–RT59) promoted eleven of the twelve §4.5 rows: ten `match` and `request(actions)` `fixed` under
 `RD-8`; the `rpc` row stays `unverified` until RE8's `cmd_rpc`. RE6 (RT60–RT66) promoted fourteen
 rows: the eleven §4.4 output/exit/flag rows to `match`, the session cache to `fixed` under
-`RD-2`, and the two §4.2 session commands (`login`, `logout`) to `match`. The totals are now 59
-`match` and 4 `fixed`, leaving 93 `unverified`. Each row's named tests run in the `-P unit` or
-declared `-P functional` gate and are green in its epic PR.
+`RD-2`, and the two §4.2 session commands (`login`, `logout`) to `match`. RE7 (RT67–RT79) promoted
+43 rows on 2026-12-07: the ten §4.1 groups, the 16 top-level read leaves and the 17 §4.3 read
+leaves. Every flipped row names an in-gate test; the CLI read fixtures are synthesized and each row
+records `oracle: false`. The totals are now 102 `match`, 4 `fixed` and 50 `unverified`. Each row's
+named tests run in the `-P unit` or declared `-P functional` gate and are green in its epic PR.
 
 ---
 
@@ -342,27 +344,27 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | host | `host` group: 4 leaves (`show`, `rename`, `set-type`, `forget`); resolves an ID as uid, MAC, IP, friendly name, or host name, preferring active | `cli.py:617 host_grp`, `:601-614 resolve_host`; pin: `ST:88` (subset only) | `commands.rs::host_group` | `-P functional: cli_host_group_registration` | semantic | unverified | `[T]` `ST:49` pins resolution for `host rename`; the group registration is not directly tested. |
-| cli | wifi | `wifi` group: 9 leaves (`list`, `show`, `set`, `radios`, `radio-set`, `clients`, `wps`, `scan`, `neighbors`) | `cli.py:709 wifi_grp`; pin: `ST:88` (subset only) | `commands.rs::wifi_group` | `-P functional: cli_wifi_group_registration` | semantic | unverified | `[T]` `ST:100` pins redaction on `wifi show`; the group has no direct test. |
-| cli | dhcp | `dhcp` group: 5 leaves (`leases`, `reservations`, `reserve`, `unreserve`, `set`) over pool alias `DEFAULT_POOL` | `cli.py:999 dhcp_grp`, `:959 POOL`; pin: `ST:88` (subset only) | `commands.rs::dhcp_group` | `-P functional: cli_dhcp_group_registration` | semantic | unverified | No group test; pool alias is an oracle constant. |
-| cli | portfw | `portfw` group: 5 leaves (`list`, `add`, `rm`, `enable`, `disable`) over `Device/NAT/PortMappings` | `cli.py:1143 portfw_grp`, `:1115 PM`; pin: `ST:88` (subset only) | `commands.rs::portfw_group` | `-P functional: cli_portfw_group_registration` | semantic | unverified | `ST:88` asserts `portfw add` exists; no behaviour test. |
-| cli | dmz | `dmz` group: 3 leaves (`show`, `set`, `off`) over `PortMapping[Service="DMZ"]` | `cli.py:1237 dmz_grp`, `:1234 DMZ`; pin: `ST:88` (subset only) | `commands.rs::dmz_group` | `-P functional: cli_dmz_group_registration` | semantic | unverified | No group test. |
-| cli | firewall | `firewall` group: 3 leaves (`show`, `level`, `ping`) | `cli.py:1278 firewall_grp`; pin: `ST:88` (subset only) | `commands.rs::firewall_group` | `-P functional: cli_firewall_group_registration` | semantic | unverified | No group test. |
-| cli | ddns | `ddns` group: 2 leaves (`show`, `set`) | `cli.py:1355 ddns_grp`; pin: `ST:88` (subset only) | `commands.rs::ddns_group` | `-P functional: cli_ddns_group_registration` | semantic | unverified | No group test. |
-| cli | upnp | `upnp` group: 3 leaves (`show`, `on`, `off`) | `cli.py:1405 upnp_grp`; pin: `ST:88` (subset only) | `commands.rs::upnp_group` | `-P functional: cli_upnp_group_registration` | semantic | unverified | No group test. |
-| cli | diag | `diag` group: 8 leaves (`ping`, `traceroute`, `nslookup`, `arping`, `dhcp-servers`, `arp`, `speedtest`, `speedtest-results`) | `cli.py:1504 diag_grp`; pin: `ST:88` (subset only) | `commands.rs::diag_group` | `-P functional: cli_diag_group_registration` | semantic | unverified | No group test; the RPC names are enumerated at `cli.py:427-429`. |
-| cli | system | `system` group: 5 leaves (`reboot`, `factory-reset`, `password`, `logs`, `accounts`) | `cli.py:1614 system_grp`; pin: `ST:88` (subset only); `ST:61` pins `system reboot` | `commands.rs::system_group` | `-P functional: cli_system_group_registration` | semantic | unverified | `[O]` `system reboot` live is operator-only; the group itself is untested. |
-| **Total** | **10 groups** | — | — | — | — | — | **0 match / 10 unverified** | Groups are completeness rows, not behaviour rows. |
+| cli | host | `host` group: 4 leaves (`show`, `rename`, `set-type`, `forget`); resolves an ID as uid, MAC, IP, friendly name, or host name, preferring active | `cli.py:617 host_grp`, `:601-614 resolve_host`; pin: `ST:88` (subset only) | `commands.rs::host_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:49` pins resolution for `host rename`; the group registration, the help listing and the `--help` exit are pinned by the three named tests. Only `host show` is read; the other three leaves stay RE8. |
+| cli | wifi | `wifi` group: 9 leaves (`list`, `show`, `set`, `radios`, `radio-set`, `clients`, `wps`, `scan`, `neighbors`) | `cli.py:709 wifi_grp`; pin: `ST:88` (subset only) | `commands.rs::wifi_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:100` pins redaction on `wifi show`; registration and `--help` are pinned by the three named tests. The five read leaves are `match`; the four write leaves stay RE8. |
+| cli | dhcp | `dhcp` group: 5 leaves (`leases`, `reservations`, `reserve`, `unreserve`, `set`) over pool alias `DEFAULT_POOL` | `cli.py:999 dhcp_grp`, `:959 POOL`; pin: `ST:88` (subset only) | `commands.rs::dhcp_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the pool alias is an oracle constant. `leases`/`reservations` are read, the three writes stay RE8. |
+| cli | portfw | `portfw` group: 5 leaves (`list`, `add`, `rm`, `enable`, `disable`) over `Device/NAT/PortMappings` | `cli.py:1143 portfw_grp`, `:1115 PM`; pin: `ST:88` (subset only) | `commands.rs::portfw_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `ST:88` asserts `portfw add` exists; registration and `--help` are pinned by the three named tests. Only `list` is read; the four writes stay RE8. |
+| cli | dmz | `dmz` group: 3 leaves (`show`, `set`, `off`) over `PortMapping[Service="DMZ"]` | `cli.py:1237 dmz_grp`, `:1234 DMZ`; pin: `ST:88` (subset only) | `commands.rs::dmz_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set`/`off` stay RE8. |
+| cli | firewall | `firewall` group: 3 leaves (`show`, `level`, `ping`) | `cli.py:1278 firewall_grp`; pin: `ST:88` (subset only) | `commands.rs::firewall_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `level`/`ping` stay RE8. |
+| cli | ddns | `ddns` group: 2 leaves (`show`, `set`) | `cli.py:1355 ddns_grp`; pin: `ST:88` (subset only) | `commands.rs::ddns_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set` stays RE8. |
+| cli | upnp | `upnp` group: 3 leaves (`show`, `on`, `off`) | `cli.py:1405 upnp_grp`; pin: `ST:88` (subset only) | `commands.rs::upnp_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `on`/`off` stay RE8. |
+| cli | diag | `diag` group: 8 leaves (`ping`, `traceroute`, `nslookup`, `arping`, `dhcp-servers`, `arp`, `speedtest`, `speedtest-results`) | `cli.py:1504 diag_grp`; pin: `ST:88` (subset only) | `commands.rs::diag_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the RPC names are enumerated at `cli.py:427-429`. `arp`/`speedtest-results` are read; the other six are writes (RE8). |
+| cli | system | `system` group: 5 leaves (`reboot`, `factory-reset`, `password`, `logs`, `accounts`) | `cli.py:1614 system_grp`; pin: `ST:88` (subset only); `ST:61` pins `system reboot` | `commands.rs::system_group` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T] [O]` registration and `--help` are pinned by the three named tests; `system reboot` live is operator-only. `logs`/`accounts` are read; the three destructive leaves stay RE8. |
+| **Total** | **10 groups** | — | — | — | — | — | **10 match / 0 unverified** | Every group is registered in the `clap` tree and its `--help` exits zero. Groups are completeness rows; the read-leaf behaviour contracts are in §4.2/§4.3. |
 
 ### 4.2 Top-level leaf commands (23)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | root | `commands` → `[{cmd,args,opts,help}]` for every Click node | `cli.py:267 commands_cmd`; pin: `ST:88 test_commands_lists_everything` (subset) | `commands.rs::cmd_commands` | `-P functional: cli_commands` | semantic | unverified | `[T]` subset; Click's tree is not cloned, so the shape is a semantic port (`DESIGN.md:896-897`). |
-| cli | root | `paths TERMS...` → `[{name,xpath}]` filtered case-insensitively; all terms must match | `cli.py:300 paths_cmd`, `:296 _catalog`; pin: `ST:94 test_paths_catalog_search` | `commands.rs::cmd_paths` | `-P functional: cli_paths_search` | byte | unverified | `[T]`; `gui_xpaths.json` is 368,674 bytes / 3,419 entries (`source-inventory.md:98-100`), provenance unresolved (`[X]`); not bundled until assessed. |
-| cli | raw | `get XPATH...` → one value, or `{xpath: value}` for several; multi-match predicate returns a list | `cli.py:319 get_cmd`; pin: `ST:32 test_get_scalar`, `ST:70 test_router_error_exit_code` | `commands.rs::cmd_get` | `-P functional: cli_get` | semantic | unverified | `[T]`; arbitrary router JSON can contain floats; the scalar `UpTime` case is byte-checkable. |
-| cli | raw | `tree XPATH -d N` → shape-only summary (`{N keys}`, `[N items]`, first item) | `cli.py:335 tree_cmd`, `output.py:145-161 summarize`; pin: none | `commands.rs::cmd_tree` | `-P functional: cli_tree` | semantic | unverified | `[X]`; the summary strings are Python-specific (`output.py:149-160`). |
-| cli | raw | `describe XPATH...` → value/type/writable/kind/enum/min/max/pattern/default | `cli.py:344 describe_cmd`; pin: `ST:82 test_describe` | `commands.rs::cmd_describe` | `-P functional: cli_describe` | semantic | unverified | `[T]`; capability values may include floats (`cli.py:367-371`), so condition (a) applies. |
+| cli | root | `commands` → `[{cmd,args,opts,help}]` for every Click node | `cli.py:267 commands_cmd`; pin: `ST:88 test_commands_lists_everything` (subset) | `commands.rs::cmd_commands` | `-P functional: test_cli_commands_lists_every_group` | semantic | match | `[T]` subset; Click's tree is not cloned, so the shape is a semantic port (`DESIGN.md:896-897`). The test asserts every group, the five raw reads, and non-empty args/opts/help for every row. |
+| cli | root | `paths TERMS...` → `[{name,xpath}]` filtered case-insensitively; all terms must match | `cli.py:300 paths_cmd`, `:296 _catalog`; pin: `ST:94 test_paths_catalog_search` | `commands.rs::cmd_paths` | `-P functional: test_cli_paths_catalog_unavailable_exit_four` | byte | match | `[T]`; RT05 decision 2026-12-07: `gui_xpaths.json` (368,674 bytes / 3,419 entries, `source-inventory.md:98-100`) is **not bundled**. The command exists and returns the typed `UnknownPath("catalog unavailable")` router error (exit 4), a named exclusion in §7.2; no catalog search is claimed. |
+| cli | raw | `get XPATH...` → one value, or `{xpath: value}` for several; multi-match predicate returns a list | `cli.py:319 get_cmd`; pin: `ST:32 test_get_scalar`, `ST:70 test_router_error_exit_code` | `commands.rs::cmd_get` | `-P functional: test_cli_get_single_xpath`; `-P functional: test_cli_get_multi_xpaths`; `-P functional: test_cli_get_predicate_returns_a_list`; `-P functional: test_cli_get_single_router_error_exits_four` | semantic | match | `[T] [C]`; arbitrary router JSON can contain floats; the scalar `UpTime` case is byte-checkable. The committed `cli_get_*.json` fixtures are synthesized (`oracle: false`). |
+| cli | raw | `tree XPATH -d N` → shape-only summary (`{N keys}`, `[N items]`, first item) | `cli.py:335 tree_cmd`, `output.py:145-161 summarize`; pin: none | `commands.rs::cmd_tree` | `-P functional: test_cli_tree_default_depth`; `-P functional: test_cli_tree_deeper_depth_expands_one_more_level`; `-P functional: test_cli_tree_never_dumps_values_below_the_cut`; `-P functional: test_cli_tree_router_error_exits_four` | semantic | match | `[C]`; the defaults are transcribed from the pin — `xpath=Device`, `depth=1` (`cli.py:335-342`); the summary strings are Python-specific (`output.py:149-160`). Fixture `cli_tree.json` is synthesized (`oracle: false`). |
+| cli | raw | `describe XPATH...` → value/type/writable/kind/enum/min/max/pattern/default | `cli.py:344 describe_cmd`; pin: `ST:82 test_describe` | `commands.rs::cmd_describe` | `-P functional: test_cli_describe_single`; `-P functional: test_cli_describe_container_is_node_and_multi_is_a_list` | semantic | match | `[T] [C]`; the field list is transcribed from the pin (`xpath`, `value`, `type`, `writable`, `kind`, `enum`, `min-value`/`max-value`, `min-length`/`max-length`, `pattern`, `default`; `cli.py:344-374`); capability values may include floats. `cli_describe*.json` are synthesized (`oracle: false`). |
 | cli | raw | `set XPATH VALUE -t auto/str/int/bool/json [--dry-run]` → action or ack; `parse_value` semantics | `cli.py:376 set_cmd`, `:170-188 parse_value`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::cmd_set` | `-P functional: cli_set_dry_run`; `-P functional: cli_set_action` | semantic | unverified | `[T]` dry-run sends nothing; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | raw | `add XPATH VALUE_JSON [--uid] [--dry-run]` → `addChild` action or ack | `cli.py:395 add_cmd`; pin: none | `commands.rs::cmd_add` | `-P functional: cli_add_dry_run` | semantic | unverified | `[D]` action shape; no oracle test; float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | raw | `delete XPATH [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:406 delete_cmd`; pin: none | `commands.rs::cmd_delete` | `-P functional: cli_delete_confirm` | byte | unverified | `[D]`; confirmation path `cli.py:134-140`. |
@@ -370,18 +372,18 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | raw | `batch FILE [--dry-run] [--yes]` → per-action results; destructive actions need `--yes` | `cli.py:442 batch_cmd`; pin: none | `commands.rs::cmd_batch` | `-P functional: cli_batch` | semantic | unverified | `[X]`; arbitrary action JSON and results; destructive gate `cli.py:459-460`. |
 | cli | session | `login` → `{ok,host,user,session_id}` and caches the session | `cli.py:468 login_cmd`; pin: none (client `SC:8`) | `cli.rs::run_login` | `-P functional: test_login_output_bytes`; `-P functional: test_login_failed_exits_three_and_writes_no_cache` | byte | match | `[F]` a committed fake-modem functional fixture proves the byte surface; the live session id is cutover-only; output has no floats. RE6 RT66 runs both against the fake modem: the exact JSON plus newline is byte-compared, and a failed login exits 3 and writes no cache. |
 | cli | session | `logout` → `{ok:true}` and clears the cache | `cli.py:477 logout_cmd`; pin: none | `cli.rs::run_logout` | `-P functional: test_logout_clears_cache` | byte | match | `[F]` a committed fake-modem functional fixture proves the byte surface; the live session id is cutover-only. The legacy logout action has no source test. RE6 RT66 pins the output and the cache clear against the fake modem; RE7 Phase 0 aligns the failure path with the oracle — a failed `logOut` is swallowed, the cache is cleared, and `{"ok":true}` exits 0 (`client.py:237-243`). |
-| cli | overview | `status` → device, uptime, WAN, fiber, Wi-Fi, clients, CPU/memory summary | `cli.py:515 status_cmd`; pin: none | `commands.rs::cmd_status` | `-P functional: cli_status` | semantic | unverified | `[C]`; contains `mem_used_pct = round(..., 1)` (`cli.py:541`) and temperature, so float condition (a) applies. |
-| cli | overview | `info [--processes]` → scalars plus MemoryStatus/CPU/Temperatures/Processes | `cli.py:570 info_cmd`; pin: none | `commands.rs::cmd_info` | `-P functional: cli_info` | semantic | unverified | `[C]`; CPU/temperature values may be floats. |
-| cli | hosts | `hosts [-a] [--raw]` → compact rows or raw host objects; active only by default | `cli.py:591 hosts_cmd`; pin: `ST:37 test_hosts_active_only_and_fields`, `ST:43 test_where_and_tsv` | `commands.rs::cmd_hosts` | `-P functional: cli_hosts` | byte | unverified | `[T]`; row fields `uid/name/ip/mac/link/type/lease_s` (`cli.py:499-512`). |
-| cli | wan | `wan [--raw]` → `{status,ifname,last_change_secs,ipv4[],ipv6[],ipv6_prefixes[],stats{}}` from `IP_DATA` | `cli.py:880 wan_cmd`; pin: none | `commands.rs::cmd_wan`; `models.rs::WanStatus` | `-P functional: cli_wan` | byte | unverified | `[C]` live `IP_DATA` capture; no floats in the projected shape (`cli.py:892-916`); this is the secondary oracle for `get_wan_status`. |
-| cli | wan | `fiber` → optical module status, rx/tx dBm, temperature, voltage, bias, alarms | `cli.py:920 fiber_cmd`; pin: none | `commands.rs::cmd_fiber` | `-P functional: cli_fiber` | semantic | unverified | `[C]`; `_milli` produces floats (`cli.py:931-935`), condition (a). |
-| cli | wan | `lan` → LAN IPv4, DHCP server state, pool settings | `cli.py:974 lan_cmd`; pin: none | `commands.rs::cmd_lan` | `-P functional: cli_lan` | byte | unverified | `[C]`; no floats in the projected shape. |
-| cli | services | `dns` → hostnames, local domains, servers, relay | `cli.py:1337 dns_cmd`; pin: none | `commands.rs::cmd_dns` | `-P functional: cli_dns` | byte | unverified | `[C]`; no floats. |
-| cli | services | `time` → scalar `Device/Time` fields | `cli.py:1443 time_cmd`; pin: none | `commands.rs::cmd_time` | `-P functional: cli_time` | semantic | unverified | `[C]`; arbitrary scalars may include floats. |
-| cli | services | `voice` → `{lines[],ports[]}` from `Device/Services/VoiceServices` | `cli.py:1450 voice_cmd`; pin: none | `commands.rs::cmd_voice` | `-P functional: cli_voice` | byte | unverified | `[C]`; projected strings/ints only. |
-| cli | services | `usb` → `Device/USB` | `cli.py:1469 usb_cmd`; pin: none | `commands.rs::cmd_usb` | `-P functional: cli_usb` | semantic | unverified | `[C]`; arbitrary nested JSON. |
-| cli | services | `leds [on/off]` → read `{power_saving,mode}` or set `LedPowerSaving` | `cli.py:1476 leds_cmd`; pin: none | `commands.rs::cmd_leds` | `-P functional: cli_leds` | byte | unverified | `[C]` read is read-only; the write is `[D]` (`set_action(..., mode == "off")`, `cli.py:1493`). |
-| **Total** | **23 leaves** | — | — | — | — | — | **2 match / 21 unverified** | 6 of these 23 have an oracle test (`get`, `hosts`, `set`, `describe`, `commands`, `paths`), and RE6 promotes the two session commands (`login`, `logout`) on their fake-modem functional tests; the rest need captures. |
+| cli | overview | `status` → device, uptime, WAN, fiber, Wi-Fi, clients, CPU/memory summary | `cli.py:515 status_cmd`; pin: none | `commands.rs::cmd_status` | `-P functional: test_cli_status` | semantic | match | `[C]`; contains `mem_used_pct = round(..., 1)` (`cli.py:541`) and temperature, so float condition (a) applies. `cli_status.json` is synthesized (`oracle: false`). |
+| cli | overview | `info [--processes]` → scalars plus MemoryStatus/CPU/Temperatures/Processes | `cli.py:570 info_cmd`; pin: none | `commands.rs::cmd_info` | `-P functional: test_cli_info`; `-P functional: test_cli_info_processes` | semantic | match | `[C]`; CPU/temperature values may be floats. `cli_info.json` is synthesized (`oracle: false`). |
+| cli | hosts | `hosts [-a] [--raw]` → compact rows or raw host objects; active only by default | `cli.py:591 hosts_cmd`; pin: `ST:37 test_hosts_active_only_and_fields`, `ST:43 test_where_and_tsv` | `commands.rs::cmd_hosts` | `-P functional: test_cli_hosts`; `-P functional: test_cli_hosts_all_includes_inactive`; `-P functional: test_cli_hosts_raw_returns_full_objects`; `-P functional: test_cli_hosts_missing_name_renders` | byte | match | `[T] [C]`; row fields `uid/name/ip/mac/link/type/lease_s` (`cli.py:499-512`); `cli_hosts.json` is synthesized (`oracle: false`). |
+| cli | wan | `wan [--raw]` → `{status,ifname,last_change_secs,ipv4[],ipv6[],ipv6_prefixes[],stats{}}` from `IP_DATA` | `cli.py:880 wan_cmd`; pin: none | `commands.rs::cmd_wan`; `models.rs::WanStatus` | `-P functional: test_cli_wan`; `-P functional: test_cli_wan_raw` | byte | match | `[C]` live `IP_DATA` capture (`wan_ip_data.json`, `kind: live-readonly`); no floats in the projected shape (`cli.py:892-916`); this is the secondary oracle for `get_wan_status`. |
+| cli | wan | `fiber` → optical module status, rx/tx dBm, temperature, voltage, bias, alarms | `cli.py:920 fiber_cmd`; pin: none | `commands.rs::cmd_fiber` | `-P functional: test_cli_fiber` | semantic | match | `[C]`; `_milli` produces floats (`cli.py:931-935`), condition (a). `cli_fiber.json` is synthesized (`oracle: false`). |
+| cli | wan | `lan` → LAN IPv4, DHCP server state, pool settings | `cli.py:974 lan_cmd`; pin: none | `commands.rs::cmd_lan` | `-P functional: test_cli_lan` | byte | match | `[C]`; no floats in the projected shape. `cli_lan.json` is synthesized (`oracle: false`). |
+| cli | services | `dns` → hostnames, local domains, servers, relay | `cli.py:1337 dns_cmd`; pin: none | `commands.rs::cmd_dns` | `-P functional: test_cli_dns` | byte | match | `[C]`; no floats. `cli_dns.json` is synthesized (`oracle: false`). |
+| cli | services | `time` → scalar `Device/Time` fields | `cli.py:1443 time_cmd`; pin: none | `commands.rs::cmd_time` | `-P functional: test_cli_time` | semantic | match | `[C]`; arbitrary scalars may include floats. `cli_time.json` is synthesized (`oracle: false`). |
+| cli | services | `voice` → `{lines[],ports[]}` from `Device/Services/VoiceServices` | `cli.py:1450 voice_cmd`; pin: none | `commands.rs::cmd_voice` | `-P functional: test_cli_voice` | byte | match | `[C]`; projected strings/ints only. `cli_voice.json` is synthesized (`oracle: false`). |
+| cli | services | `usb` → `Device/USB` | `cli.py:1469 usb_cmd`; pin: none | `commands.rs::cmd_usb` | `-P functional: test_cli_usb` | semantic | match | `[C]`; arbitrary nested JSON. `cli_usb.json` is synthesized (`oracle: false`). |
+| cli | services | `leds [on/off]` → read `{power_saving,mode}` or set `LedPowerSaving` | `cli.py:1476 leds_cmd`; pin: none | `commands.rs::cmd_leds` | `-P functional: test_cli_leds_read_sends_no_write` | byte | match | `[C]` read is read-only; the write is `[D]` (`set_action(..., mode == "off")`, `cli.py:1493`). `cli_leds.json` is synthesized (`oracle: false`). |
+| **Total** | **23 leaves** | — | — | — | — | — | **18 match / 5 unverified** | The 16 read leaves and the two session commands (`login`, `logout`) are `match`; `set`, `add`, `delete`, `rpc` and `batch` stay `unverified` until RE8. The fixture-backed read rows are synthesized (`oracle: false`) except the live-readonly `wan_ip_data.json`; `commands` and `paths` use no fixture. |
 
 ### 4.3 Group leaf commands (47)
 
@@ -389,83 +391,83 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | host | `host show IDENT` → full host object | `cli.py:622 host_show`; pin: none | `commands.rs::host_show` | `-P functional: cli_host_show` | semantic | unverified | `[C]`; ID resolution `cli.py:601-614`; `ST:49` pins resolution only for `rename`; float repr unproven (RT04 corpus); promote after the corpus passes. |
+| cli | host | `host show IDENT` → full host object | `cli.py:622 host_show`; pin: none | `commands.rs::host_show` | `-P functional: test_cli_host_show`; `-P functional: test_cli_host_show_miss_exits_seven` | semantic | match | `[C]`; ID resolution `cli.py:601-614`; `ST:49` pins resolution only for `rename`; float repr unproven (RT04 corpus). `cli_host_show.json` is synthesized (`oracle: false`). |
 | cli | host | `host rename IDENT NAME [--dry-run]` → set `UserFriendlyName` or ack | `cli.py:630 host_rename`; pin: `ST:49 test_host_resolution_prefers_active` | `commands.rs::host_rename` | `-P functional: cli_host_rename` | byte | unverified | `[T] [D]`; the test asserts `--dry-run` contains `@uid="2"` (`ST:49-52`). |
 | cli | host | `host set-type IDENT TYPE [--dry-run]` → set `UserDeviceType` or ack | `cli.py:641 host_set_type`; pin: none | `commands.rs::host_set_type` | `-P functional: cli_host_set_type` | byte | unverified | `[D]`; no oracle test. |
 | cli | host | `host forget IDENT [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:652 host_forget`; pin: none | `commands.rs::host_forget` | `-P functional: cli_host_forget_confirm` | byte | unverified | `[D]`; confirmation `cli.py:134-140`. |
-| **Total** | **4 leaves** | — | — | — | — | — | **0 match / 4 unverified** | One oracle test (`rename`); three need captures. |
+| **Total** | **4 leaves** | — | — | — | — | — | **1 match / 3 unverified** | `host show` is read and `match`; the three writes wait for RE8. |
 
 #### `wifi` leaves (9)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | wifi | `wifi list` → rows joining SSID, AP, radio, security, channel, clients | `cli.py:714 wifi_list`, `:666-699 _wifi_rows`; pin: none | `commands.rs::wifi_list` | `-P functional: cli_wifi_list` | byte | unverified | `[C]`; no floats in the projected row; redaction applies to `password`. |
-| cli | wifi | `wifi show IDENT` → one network row | `cli.py:721 wifi_show`; pin: `ST:100 test_secrets_redacted` | `commands.rs::wifi_show` | `-P functional: cli_wifi_show` | byte | unverified | `[T]`; test asserts `password` → `"***"` and `--show-secrets` bypass (`ST:100-115`). |
+| cli | wifi | `wifi list` → rows joining SSID, AP, radio, security, channel, clients | `cli.py:714 wifi_list`, `:666-699 _wifi_rows`; pin: none | `commands.rs::wifi_list` | `-P functional: test_cli_wifi_list` | byte | match | `[C]`; no floats in the projected row; redaction applies to `password`. `cli_wifi_list.json` is synthesized (`oracle: false`). |
+| cli | wifi | `wifi show IDENT` → one network row | `cli.py:721 wifi_show`; pin: `ST:100 test_secrets_redacted` | `commands.rs::wifi_show` | `-P functional: test_cli_wifi_show` | byte | match | `[T] [C]`; test asserts `password` → `"***"` and `--show-secrets` bypass (`ST:100-115`); `cli_wifi_show.json` is synthesized (`oracle: false`). |
 | cli | wifi | `wifi set IDENT [--ssid/--password/--security/--enable/--hidden/--isolation/--wps] [--dry-run]` | `cli.py:729 wifi_set`; pin: none | `commands.rs::wifi_set` | `-P functional: cli_wifi_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:760-761`). |
-| cli | wifi | `wifi radios` → radio settings rows | `cli.py:765 wifi_radios`; pin: none | `commands.rs::wifi_radios` | `-P functional: cli_wifi_radios` | byte | unverified | `[C]`; projected fields are strings/ints (`cli.py:769-785`). |
+| cli | wifi | `wifi radios` → radio settings rows | `cli.py:765 wifi_radios`; pin: none | `commands.rs::wifi_radios` | `-P functional: test_cli_wifi_radios` | byte | match | `[C]`; projected fields are strings/ints (`cli.py:769-785`). `cli_wifi_radios.json` is synthesized (`oracle: false`). |
 | cli | wifi | `wifi radio-set RADIO [--channel/--bandwidth/--enable/--power] [--dry-run]` | `cli.py:788 wifi_radio_set`; pin: none | `commands.rs::wifi_radio_set` | `-P functional: cli_wifi_radio_set` | byte | unverified | `[D]`; `auto` sets `AutoChannelEnable=true`, otherwise false plus `Channel` (`cli.py:800-804`). |
-| cli | wifi | `wifi clients [-a]` → client rows with name/mac/ip/ap/ssid/signal/rates | `cli.py:816 wifi_clients`; pin: none | `commands.rs::wifi_clients` | `-P functional: cli_wifi_clients` | byte | unverified | `[C]`; projected ints/strings (`cli.py:834-847`). |
+| cli | wifi | `wifi clients [-a]` → client rows with name/mac/ip/ap/ssid/signal/rates | `cli.py:816 wifi_clients`; pin: none | `commands.rs::wifi_clients` | `-P functional: test_cli_wifi_clients`; `-P functional: test_cli_wifi_clients_all_includes_inactive` | byte | match | `[C]`; projected ints/strings (`cli.py:834-847`). `cli_wifi_clients.json` is synthesized (`oracle: false`). |
 | cli | wifi | `wifi wps IDENT [--dry-run]` → `startWPS` action or ack | `cli.py:851 wifi_wps`; pin: none | `commands.rs::wifi_wps` | `-P functional: cli_wifi_wps` | byte | unverified | `[D]`; no oracle test. |
 | cli | wifi | `wifi scan [RADIO] [--dry-run]` → `scanWifi` action or ack | `cli.py:861 wifi_scan`; pin: none | `commands.rs::wifi_scan` | `-P functional: cli_wifi_scan` | byte | unverified | `[D]`; default radio `RADIO2G4` (`cli.py:862`). |
-| cli | wifi | `wifi neighbors` → last neighbor scan payload | `cli.py:870 wifi_neighbors`; pin: none | `commands.rs::wifi_neighbors` | `-P functional: cli_wifi_neighbors` | semantic | unverified | `[C]`; arbitrary nested diagnostic payload. |
-| **Total** | **9 leaves** | — | — | — | — | — | **0 match / 9 unverified** | One oracle test (`show`); eight need captures/synthesized cases. |
+| cli | wifi | `wifi neighbors` → last neighbor scan payload | `cli.py:870 wifi_neighbors`; pin: none | `commands.rs::wifi_neighbors` | `-P functional: test_cli_wifi_neighbors` | semantic | match | `[C]`; arbitrary nested diagnostic payload. `cli_wifi_neighbors.json` is synthesized (`oracle: false`). |
+| **Total** | **9 leaves** | — | — | — | — | — | **5 match / 4 unverified** | The five read leaves are `match`; `set`, `radio-set`, `wps` and `scan` wait for RE8. |
 
 #### `dhcp` leaves (5)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | dhcp | `dhcp leases [-a]` → rows name/ip/mac/lease_s/active | `cli.py:1004 dhcp_leases`; pin: none | `commands.rs::dhcp_leases` | `-P functional: cli_dhcp_leases` | byte | unverified | `[C]`; joins pool clients with hosts (`cli.py:1009-1027`). |
-| cli | dhcp | `dhcp reservations` → rows alias/mac/ip/enabled | `cli.py:1034 dhcp_reservations`; pin: none | `commands.rs::dhcp_reservations` | `-P functional: cli_dhcp_reservations` | byte | unverified | `[C]`; reads `DEFAULT_POOL/StaticAddresses` (`cli.py:959,1031`). |
+| cli | dhcp | `dhcp leases [-a]` → rows name/ip/mac/lease_s/active | `cli.py:1004 dhcp_leases`; pin: none | `commands.rs::dhcp_leases` | `-P functional: test_cli_dhcp_leases`; `-P functional: test_cli_dhcp_leases_all_includes_inactive` | byte | match | `[C]`; joins pool clients with hosts (`cli.py:1009-1027`). `cli_dhcp_leases.json` is synthesized (`oracle: false`). |
+| cli | dhcp | `dhcp reservations` → rows alias/mac/ip/enabled | `cli.py:1034 dhcp_reservations`; pin: none | `commands.rs::dhcp_reservations` | `-P functional: test_cli_dhcp_reservations` | byte | match | `[C]`; reads `DEFAULT_POOL/StaticAddresses` (`cli.py:959,1031`). `cli_dhcp_reservations.json` is synthesized (`oracle: false`). |
 | cli | dhcp | `dhcp reserve MAC IP [--dry-run]` → `addChild` or ack; non-MAC resolves a host | `cli.py:1046 dhcp_reserve`; pin: none | `commands.rs::dhcp_reserve` | `-P functional: cli_dhcp_reserve` | byte | unverified | `[D]`; MAC normalisation `cli.py:1053-1060`. |
 | cli | dhcp | `dhcp unreserve IDENT [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1066 dhcp_unreserve`; pin: none | `commands.rs::dhcp_unreserve` | `-P functional: cli_dhcp_unreserve_confirm` | byte | unverified | `[D]`; searches alias/IP/MAC (`cli.py:1073-1082`). |
 | cli | dhcp | `dhcp set [--enable/--start/--end/--lease-time/--dns/--domain] [--dry-run]` | `cli.py:1085 dhcp_set`; pin: none | `commands.rs::dhcp_set` | `-P functional: cli_dhcp_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:1108-1109`). |
-| **Total** | **5 leaves** | — | — | — | — | — | **0 match / 5 unverified** | No oracle tests; all need captures. |
+| **Total** | **5 leaves** | — | — | — | — | — | **2 match / 3 unverified** | `leases` and `reservations` are read and `match`; the three writes wait for RE8. |
 
 #### `portfw` leaves (5)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | portfw | `portfw list [-a]` → rows uid/alias/desc/enabled/status/proto/ext_port/int_port/ip/remote/service/creator | `cli.py:1148 portfw_list`, `:1123-1140 pm_row`; pin: none | `commands.rs::portfw_list` | `-P functional: cli_portfw_list` | byte | unverified | `[C]`; without `-a`, filters `Service="DMZ"` and creators `UPNP`/`HIDDEN` (`cli.py:1153-1157`). |
+| cli | portfw | `portfw list [-a]` → rows uid/alias/desc/enabled/status/proto/ext_port/int_port/ip/remote/service/creator | `cli.py:1148 portfw_list`, `:1123-1140 pm_row`; pin: none | `commands.rs::portfw_list` | `-P functional: test_cli_portfw_list`; `-P functional: test_cli_portfw_list_all_keeps_every_mapping` | byte | match | `[C]`; without `-a`, filters `Service="DMZ"` and creators `UPNP`/`HIDDEN` (`cli.py:1153-1157`). `cli_portfw_list.json` is synthesized (`oracle: false`). |
 | cli | portfw | `portfw add --ip --ext-port [--int-port/--proto/--desc/--remote-host/--disabled] [--dry-run]` | `cli.py:1166 portfw_add`; pin: none | `commands.rs::portfw_add` | `-P functional: cli_portfw_add` | byte | unverified | `[D]`; alias `PORTFW_RULE_<max+1>` (`cli.py:1183-1196`). |
 | cli | portfw | `portfw rm UID... [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1206 portfw_rm`; pin: none | `commands.rs::portfw_rm` | `-P functional: cli_portfw_rm_confirm` | byte | unverified | `[D]`; `_pm_xpath` at `cli.py:1202-1203`. |
 | cli | portfw | `portfw enable UID... [--dry-run]` → set `Enable=true` | `cli.py:1216 portfw_enable`; pin: none | `commands.rs::portfw_enable` | `-P functional: cli_portfw_enable` | byte | unverified | `[D]`; no oracle test. |
 | cli | portfw | `portfw disable UID... [--dry-run]` → set `Enable=false` | `cli.py:1225 portfw_disable`; pin: none | `commands.rs::portfw_disable` | `-P functional: cli_portfw_disable` | byte | unverified | `[D]`; no oracle test. |
-| **Total** | **5 leaves** | — | — | — | — | — | **0 match / 5 unverified** | No oracle tests; all need captures. |
+| **Total** | **5 leaves** | — | — | — | — | — | **1 match / 4 unverified** | `list` is read and `match`; the four writes wait for RE8. |
 
 #### `dmz` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | dmz | `dmz show` → `{enabled,status,ip,mac}` | `cli.py:1242 dmz_show`; pin: none | `commands.rs::dmz_show` | `-P functional: cli_dmz_show` | byte | unverified | `[C]`; reads `PortMapping[Service="DMZ"]` (`cli.py:1234,1246`). |
+| cli | dmz | `dmz show` → `{enabled,status,ip,mac}` | `cli.py:1242 dmz_show`; pin: none | `commands.rs::dmz_show` | `-P functional: test_cli_dmz_show` | byte | match | `[C]`; reads `PortMapping[Service="DMZ"]` (`cli.py:1234,1246`). `cli_dmz_show.json` is synthesized (`oracle: false`). |
 | cli | dmz | `dmz set TARGET [--dry-run]` → set `InternalClient` and `Enable=true` | `cli.py:1257 dmz_set`; pin: none | `commands.rs::dmz_set` | `-P functional: cli_dmz_set` | byte | unverified | `[D]`; non-IP target resolves a host (`cli.py:1263`). |
 | cli | dmz | `dmz off [--dry-run]` → set `Enable=false` | `cli.py:1267 dmz_off`; pin: none | `commands.rs::dmz_off` | `-P functional: cli_dmz_off` | byte | unverified | `[D]`; no oracle test. |
-| **Total** | **3 leaves** | — | — | — | — | — | **0 match / 3 unverified** | No oracle tests. |
+| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `set`/`off` wait for RE8. |
 
 #### `firewall` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | firewall | `firewall show` → level, config, advanced level, type, detection, levels, interfaces | `cli.py:1283 firewall_show`; pin: none | `commands.rs::firewall_show` | `-P functional: cli_firewall_show` | byte | unverified | `[C]`; projected strings/bools (`cli.py:1288-1304`). |
+| cli | firewall | `firewall show` → level, config, advanced level, type, detection, levels, interfaces | `cli.py:1283 firewall_show`; pin: none | `commands.rs::firewall_show` | `-P functional: test_cli_firewall_show` | byte | match | `[C]`; projected strings/bools (`cli.py:1288-1304`). `cli_firewall_show.json` is synthesized (`oracle: false`). |
 | cli | firewall | `firewall level LEVEL [--dry-run]` → set `Device/Firewall/Config`; `Advanced` canonicalised | `cli.py:1307 firewall_level`; pin: none | `commands.rs::firewall_level` | `-P functional: cli_firewall_level` | byte | unverified | `[D]`; `{"advanced": "Advanced"}` (`cli.py:1315`). |
 | cli | firewall | `firewall ping on/off [--iface] [--v6] [--dry-run]` → set `RespondToPing4/6`; unknown iface exits 7 | `cli.py:1319 firewall_ping`; pin: none | `commands.rs::firewall_ping` | `-P functional: cli_firewall_ping` | byte | unverified | `[D]`; interface lookup and `not_found` (`cli.py:1327-1334`). |
-| **Total** | **3 leaves** | — | — | — | — | — | **0 match / 3 unverified** | No oracle tests. |
+| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `level`/`ping` wait for RE8. |
 
 #### `ddns` leaves (2)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | ddns | `ddns show` → `{clients[],services[]}` | `cli.py:1360 ddns_show`; pin: none | `commands.rs::ddns_show` | `-P functional: cli_ddns_show` | semantic | unverified | `[C]`; `scalars(c)` may include floats (`cli.py:1368`). |
+| cli | ddns | `ddns show` → `{clients[],services[]}` | `cli.py:1360 ddns_show`; pin: none | `commands.rs::ddns_show` | `-P functional: test_cli_ddns_show` | semantic | match | `[C]`; `scalars(c)` may include floats (`cli.py:1368`). `cli_ddns_show.json` is synthesized (`oracle: false`). |
 | cli | ddns | `ddns set [--enable/--service/--username/--password/--hostname] [--dry-run]` | `cli.py:1376 ddns_set`; pin: none | `commands.rs::ddns_set` | `-P functional: cli_ddns_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:1400-1401`). |
-| **Total** | **2 leaves** | — | — | — | — | — | **0 match / 2 unverified** | No oracle tests. |
+| **Total** | **2 leaves** | — | — | — | — | — | **1 match / 1 unverified** | `show` is read and `match`; `set` waits for RE8. |
 
 #### `upnp` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | upnp | `upnp show` → `{enabled,igd,mappings[]}` | `cli.py:1410 upnp_show`; pin: none | `commands.rs::upnp_show` | `-P functional: cli_upnp_show` | byte | unverified | `[C]`; mappings use `pm_row` and filter `Creator="UPNP"` (`cli.py:1414-1421`). |
+| cli | upnp | `upnp show` → `{enabled,igd,mappings[]}` | `cli.py:1410 upnp_show`; pin: none | `commands.rs::upnp_show` | `-P functional: test_cli_upnp_show` | byte | match | `[C]`; mappings use `pm_row` and filter `Creator="UPNP"` (`cli.py:1414-1421`). `cli_upnp_show.json` is synthesized (`oracle: false`). |
 | cli | upnp | `upnp on [--dry-run]` → set `Enable` and `UPnPIGD` true | `cli.py:1425 upnp_on`; pin: none | `commands.rs::upnp_on` | `-P functional: cli_upnp_on` | byte | unverified | `[D]`; two actions (`cli.py:1430`). |
 | cli | upnp | `upnp off [--dry-run]` → set `UPnPIGD` and `Enable` false | `cli.py:1433 upnp_off`; pin: none | `commands.rs::upnp_off` | `-P functional: cli_upnp_off` | byte | unverified | `[D]`; action order is `UPnPIGD` then `Enable` (`cli.py:1438-1439`). |
-| **Total** | **3 leaves** | — | — | — | — | — | **0 match / 3 unverified** | No oracle tests. |
+| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `on`/`off` wait for RE8. |
 
 #### `diag` leaves (8)
 
@@ -475,11 +477,11 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | diag | `diag traceroute HOST [-c] [--iface] [--dry-run]` → `traceRoute` RPC or ack | `cli.py:1534 diag_traceroute`; pin: none | `commands.rs::diag_traceroute` | `-P functional: cli_diag_traceroute` | byte | unverified | `[D]`; no oracle test. |
 | cli | diag | `diag nslookup HOST [--dry-run]` → `nslookup` RPC or ack | `cli.py:1559 diag_nslookup`; pin: none | `commands.rs::diag_nslookup` | `-P functional: cli_diag_nslookup` | byte | unverified | `[D]`; no oracle test. |
 | cli | diag | `diag arping [--dry-run]` → `arping` RPC or ack | `cli.py:1568 diag_arping`; pin: none | `commands.rs::diag_arping` | `-P functional: cli_diag_arping` | byte | unverified | `[D]`; no oracle test. |
-| cli | diag | `diag dhcp-servers [--dry-run]` → `DhcpServerList` RPC or ack | `cli.py:1576 diag_dhcp_servers`; pin: none | `commands.rs::diag_dhcp_servers` | `-P functional: cli_diag_dhcp_servers` | byte | unverified | `[D]`; no oracle test. |
-| cli | diag | `diag arp` → scalar ARP table rows | `cli.py:1584 diag_arp`; pin: none | `commands.rs::diag_arp` | `-P functional: cli_diag_arp` | semantic | unverified | `[C]`; `scalars` of each table (`cli.py:1588-1591`). |
+| cli | diag | `diag dhcp-servers [--dry-run]` → `DhcpServerList` RPC or ack | `cli.py:1576 diag_dhcp_servers`; pin: none | `commands.rs::diag_dhcp_servers` | `-P functional: cli_diag_dhcp_servers` | byte | unverified | `[D]`; no oracle test. A write (`run_write`), owned by RE8 RT86, not a read. |
+| cli | diag | `diag arp` → scalar ARP table rows | `cli.py:1584 diag_arp`; pin: none | `commands.rs::diag_arp` | `-P functional: test_cli_diag_arp` | semantic | match | `[C]`; `scalars` of each table (`cli.py:1588-1591`). `cli_diag_arp.json` is synthesized (`oracle: false`). |
 | cli | diag | `diag speedtest [--servers] [--dry-run]` → speed test RPC or ack | `cli.py:1594 diag_speedtest`; pin: none | `commands.rs::diag_speedtest` | `-P functional: cli_diag_speedtest` | byte | unverified | `[D]`; `SpeedTestGetServersList` or `speedTestClient` (`cli.py:1600-1601`). |
-| cli | diag | `diag speedtest-results` → last speed test status/history | `cli.py:1604 diag_speedtest_results`; pin: none | `commands.rs::diag_speedtest_results` | `-P functional: cli_diag_speedtest_results` | semantic | unverified | `[C]`; arbitrary nested history with floats (`cli.py:1608`). |
-| **Total** | **8 leaves** | — | — | — | — | — | **0 match / 8 unverified** | No oracle tests. |
+| cli | diag | `diag speedtest-results` → last speed test status/history | `cli.py:1604 diag_speedtest_results`; pin: none | `commands.rs::diag_speedtest_results` | `-P functional: test_cli_diag_speedtest_results` | semantic | match | `[C]`; arbitrary nested history with floats (`cli.py:1608`). `cli_diag_speedtest_results.json` is synthesized (`oracle: false`). |
+| **Total** | **8 leaves** | — | — | — | — | — | **2 match / 6 unverified** | `arp` and `speedtest-results` are read and `match`; the six write leaves stay `unverified`. |
 
 #### `system` leaves (5)
 
@@ -488,9 +490,9 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | system | `system reboot [--dry-run] [--yes]` → `{ok:true}`; without `--yes` exits 6 | `cli.py:1619 system_reboot`; pin: `ST:61 test_destructive_needs_yes` | `commands.rs::system_reboot` | `-P functional: cli_system_reboot_confirm`; `-P smoke: operator_live_reboot` | byte | unverified | `[T] [D] [O]`; the oracle test uses a fake router; the live reboot is operator-only and not CI (`PINS.md:42-47`). |
 | cli | system | `system factory-reset [--mode] [--dry-run] [--yes]` → `reinitialize`; exit 6 without `--yes` | `cli.py:1628 system_factory_reset`; pin: none | `commands.rs::system_factory_reset` | `-P functional: cli_system_factory_reset_confirm` | byte | unverified | `[D] [O]`; destructive live action is operator-only. |
 | cli | system | `system password --new ... [--old] [--dry-run] [--yes]` → `changeClearPassword`; exit 6 without `--yes` | `cli.py:1643 system_password`; pin: none | `commands.rs::system_password` | `-P functional: cli_system_password_confirm` | byte | unverified | `[D] [O]`; old password from config/env (`cli.py:1651-1652`). |
-| cli | system | `system logs [--save] [--tail]` → download the log URI and write text | `cli.py:1667 system_logs`; pin: none | `commands.rs::system_logs` | `-P functional: cli_system_logs` | semantic | unverified | `[C]`; no `@output_options`; raw text; non-deterministic timestamps; the second GET has no status check (`cli.py:1681`). `--save` writes mode 0600 and passes the redaction pass before write (target hardening; `DESIGN.md` §12.2); the log text is otherwise raw. |
-| cli | system | `system accounts` → `[{name,write[],read_only[]}]` | `cli.py:1692 system_accounts`; pin: none | `commands.rs::system_accounts` | `-P functional: cli_system_accounts` | byte | unverified | `[C]`; arrays of strings (`cli.py:1696-1710`). |
-| **Total** | **5 leaves** | — | — | — | — | — | **0 match / 5 unverified** | One oracle test (`reboot`); the rest need captures. |
+| cli | system | `system logs [--save] [--tail]` → download the log URI and write text | `cli.py:1667 system_logs`; pin: none | `commands.rs::system_logs` | `-P functional: test_cli_system_logs`; `-P functional: test_cli_system_logs_tail`; `-P functional: test_cli_system_logs_save` | semantic | match | `[C]`; no `@output_options`; raw text; non-deterministic timestamps; the second GET has no status check (`cli.py:1681`). `--save` writes mode 0600 and passes the redaction pass before write (target hardening; `DESIGN.md` §12.2); the log text is otherwise raw. `cli_system_logs.json` is synthesized (`oracle: false`). |
+| cli | system | `system accounts` → `[{name,write[],read_only[]}]` | `cli.py:1692 system_accounts`; pin: none | `commands.rs::system_accounts` | `-P functional: test_cli_system_accounts` | byte | match | `[C]`; arrays of strings (`cli.py:1696-1710`). `cli_system_accounts.json` is synthesized (`oracle: false`). |
+| **Total** | **5 leaves** | — | — | — | — | — | **2 match / 3 unverified** | `logs` and `accounts` are read and `match`; the three destructive leaves stay `unverified`. |
 
 ### 4.4 Output, redaction, exit, config, session cache (17 rows)
 
@@ -547,26 +549,28 @@ policy flags; the CLI is the only consumer of the saltrouter-compatible semantic
 
 | Matrix | Rows | `match` | `fixed` | `mismatch` | `unverified` |
 |---|---:|---:|---:|---:|---:|
-| Groups | 10 | 0 | 0 | 0 | 10 |
-| Top-level leaves | 23 | 2 | 0 | 0 | 21 |
-| `host` leaves | 4 | 0 | 0 | 0 | 4 |
-| `wifi` leaves | 9 | 0 | 0 | 0 | 9 |
-| `dhcp` leaves | 5 | 0 | 0 | 0 | 5 |
-| `portfw` leaves | 5 | 0 | 0 | 0 | 5 |
-| `dmz` leaves | 3 | 0 | 0 | 0 | 3 |
-| `firewall` leaves | 3 | 0 | 0 | 0 | 3 |
-| `ddns` leaves | 2 | 0 | 0 | 0 | 2 |
-| `upnp` leaves | 3 | 0 | 0 | 0 | 3 |
-| `diag` leaves | 8 | 0 | 0 | 0 | 8 |
-| `system` leaves | 5 | 0 | 0 | 0 | 5 |
+| Groups | 10 | 10 | 0 | 0 | 0 |
+| Top-level leaves | 23 | 18 | 0 | 0 | 5 |
+| `host` leaves | 4 | 1 | 0 | 0 | 3 |
+| `wifi` leaves | 9 | 5 | 0 | 0 | 4 |
+| `dhcp` leaves | 5 | 2 | 0 | 0 | 3 |
+| `portfw` leaves | 5 | 1 | 0 | 0 | 4 |
+| `dmz` leaves | 3 | 1 | 0 | 0 | 2 |
+| `firewall` leaves | 3 | 1 | 0 | 0 | 2 |
+| `ddns` leaves | 2 | 1 | 0 | 0 | 1 |
+| `upnp` leaves | 3 | 1 | 0 | 0 | 2 |
+| `diag` leaves | 8 | 2 | 0 | 0 | 6 |
+| `system` leaves | 5 | 2 | 0 | 0 | 3 |
 | Output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
 | Raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI total** | **109** | **26** | **2** | **0** | **81** |
-| **Leaf total** | **70** | **2** | **0** | **0** | **68** |
+| **CLI total** | **109** | **69** | **2** | **0** | **38** |
+| **Leaf total** | **70** | **35** | **0** | **0** | **35** |
 
 The 70 leaf rows are the command-tree completeness gate: every leaf in `cli.py` has a row, a target
-symbol, a named test, and an evidence marker. The 61 leaves without an oracle test need a
-synthesized case; a leaf with no fixture and no gate test is `unverified` and blocks cutover.
+symbol, a named test, and an evidence marker. RE7 registers and tests 33 read leaves (16 top-level
+plus 17 group leaves); the 35 write leaves stay `unverified` until RE8, and `login`/`logout` are the
+remaining two `match` leaves. A leaf with no fixture and no gate test is `unverified` and blocks
+cutover.
 
 ---
 
@@ -574,10 +578,12 @@ synthesized case; a leaf with no fixture and no gate test is `unverified` and bl
 
 ### 5.1 Committed fixture inventory
 
-Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). Of the 15 files, 11 are copied from the
-oracle's `tests/fixtures/` (MIT test data), one is a live-readonly capture (`wan_ip_data.json`) and
-three are synthesized shapes (§5.6). SHA-256 was computed on 2026-12-05; `manifest.json` exists and
-records these values for all 15 fixtures (§5.3 step 3, §8 item 2).
+Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). The manifest records 49 files: the original
+11 copied from the oracle's `tests/fixtures/` (MIT test data), one live-readonly capture
+(`wan_ip_data.json`), the synthesized API shapes (§5.6), and the RE7 CLI leaf fixtures
+(`cli_*.json`, synthesized and labelled `oracle: false`). SHA-256 is recorded for every file;
+`manifest.json` is the sole registry and `fixtures-verify.sh` rejects an extra or changed file
+(§5.3 step 3, §8 item 2).
 
 | Fixture | Bytes | SHA-256 | Source assertion | Kind | Rows it serves |
 |---|---:|---|---|---|---|
@@ -735,11 +741,20 @@ disruptive reboot, the cutover is blocked with an explicit `BLOCKING:` line (§7
 
 ### 5.6 Synthesized fixtures (no oracle output)
 
-Neither oracle has a `PortMapping` or `SpeedTestResult` fixture or test (`models.py:132-190`;
-`source-inventory.md:53-54`, `162-163`). These fixtures are therefore **synthesized**, not captured.
-They prove the target parses a plausible shape; they do **not** prove the router sends that shape.
-A synthesized fixture is marked `kind: "synthesized"` in the manifest and can never flip a row to
-`match` on its own.
+The oracles have no fixture or test for `PortMapping`, `SpeedTestResult`, or the 61 CLI leaves that
+only their source functions define (`models.py:132-190`; `source-inventory.md:53-54`, `162-163`;
+`PARITY.md` §4.2–§4.3). These fixtures are therefore **synthesized**, not captured. They prove the
+target parses a plausible shape; they do **not** prove the router sends that shape.
+
+Two claims follow, and they are not the same:
+
+- **API model rows** (`PortMapping`, `SpeedTestResult`, marked `kind: "synthesized"`) can never
+  flip a row to `match` on their own; the regression test only proves the parse.
+- **CLI read rows with no oracle output** (the 61 unpinned leaves) may flip to `match` when three
+  things hold: the fixture is committed with `"oracle": false` and a `source` naming the oracle
+  function and line, the named functional test asserts the projected field set, and the fixture was
+  derived by reading that source function — not written from memory. `match` on such a row means
+  "shape-port verified against the pin", never "byte capture". The ledger says which kind it is.
 
 **`PortMapping` — `port_mappings_synthetic.json`.** A legacy reply envelope whose
 `callbacks[0].parameters.value` is a list of mappings. Required fields `uid`, `enable`; include
@@ -942,7 +957,7 @@ A surface absent from the matrix without an entry here reads as "forgotten" to a
 |---|---|---|---|
 | Daemon and control plane | Self-spec, not oracle rows | No Python oracle exists (`ARCHITECTURE.md:449`, `ADR-005`/`ADR-006`/`ADR-007`) | Verified by §6, not by oracle rows. |
 | `pretty`, `tsv`, `raw` output | `semantic` by design | Python-specific indentation, key-union/cell rules, pass-through (`DESIGN.md:386-388`) | Byte parity is not claimed; shape/content is. |
-| `gui_xpaths.json` / `paths` | `byte` row, provenance blocked | 368,674-byte asset derived from firmware JS (`source-inventory.md:98-100`); licensing unresolved | If not cleared, `paths` becomes a named exclusion with a "catalog unavailable" error (`DESIGN.md:898-900`); the command still exists. |
+| `gui_xpaths.json` / `paths` | `byte` row, named exclusion | RT05 decision 2026-12-07: the 368,674-byte asset derived from firmware JS (`source-inventory.md:98-100`) is **not bundled**; licensing is unresolved. | `paths` exists and returns the typed `UnknownPath("catalog unavailable")` router error (exit 4, `DESIGN.md:898-900`); the target test is `test_cli_paths_catalog_unavailable_exit_four`; no catalog search is claimed. |
 | REST `/api/v1` | `unverified`, not excluded | Full parity is locked (plan Decision 2); no REST hardware yet | A `BLOCKING:` line (§7.3) until hardware evidence or an explicit requirement amendment. |
 | `get_wan_status` | `semantic` addition | No typed oracle method; secondary oracle `cli.py:880-917` | The daemon's WAN step depends on it; validate on the live box. |
 | `WanStatus` | `semantic` addition | No oracle model; shape from `cli.py:892-916` and the committed live-readonly capture `wan_ip_data.json` | Same consequence as `get_wan_status`: probe-driven on the live box, no byte claim. |
@@ -982,9 +997,9 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
   `serde_json`/`ryu`; `DESIGN.md:1132` (§17.8). Decision: run the float corpus on the captured
   fixtures; any surface that fails is downgraded to `semantic` with a recorded reason. Do not claim
   `byte` until green.
-- **`BLOCKING: gui_xpaths.json provenance is unresolved.`** 368,674 bytes, 3,419 entries
-  (`source-inventory.md:98-100`); do not bundle until the licensing assessment. If not cleared,
-  `paths` is a named exclusion.
+- **Closed 2026-12-07 (RT05): `gui_xpaths.json` provenance.** 368,674 bytes, 3,419 entries
+  (`source-inventory.md:98-100`). Decision: do not bundle the asset; `paths` is a named exclusion
+  (§7.2) and returns the typed "catalog unavailable" error (exit 4). The command still exists.
 - **`BLOCKING: pyhumps acronym mapping is unverified.`** `SNMP`, `CLID`, `gui_firmware_version`,
   `guiapi_version` (`models.py:93-110`; `source-inventory.md:55-57`, `161`). Decision: pin the
   names with `uv run python -c "import humps; ..."` before locking serde; otherwise those fields
@@ -1048,20 +1063,22 @@ The gate is open only when **all** of the following are true. Anything else is `
 | API error map | 13 | 13 | 0 | 0 | 0 |
 | API models | 5 | 2 | 1 | 0 | 2 |
 | **API subtotal** | **47** | **33** | **2** | **0** | **12** |
-| CLI groups | 10 | 0 | 0 | 0 | 10 |
-| CLI top-level leaves | 23 | 2 | 0 | 0 | 21 |
-| CLI group leaves | 47 | 0 | 0 | 0 | 47 |
+| CLI groups | 10 | 10 | 0 | 0 | 0 |
+| CLI top-level leaves | 23 | 18 | 0 | 0 | 5 |
+| CLI group leaves | 47 | 17 | 0 | 0 | 30 |
 | CLI output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
 | CLI raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI subtotal** | **109** | **26** | **2** | **0** | **81** |
-| **Oracle total** | **156** | **59** | **4** | **0** | **93** |
+| **CLI subtotal** | **109** | **69** | **2** | **0** | **38** |
+| **Oracle total** | **156** | **102** | **4** | **0** | **50** |
 | Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
 
-The oracle gate is **closed**: 59 of 156 rows are `match` and 4 are `fixed` (the sanctioned
+The oracle gate is **closed**: 102 of 156 rows are `match` and 4 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, and the session cache
-under `RD-2` divergences). The daemon self-spec gate is **closed**: 0 of 40 rows are `match`.
-This is the Phase 2 state. The matrix is the contract the `/plan-run` epics must satisfy; it is not a
-claim that the port is done.
+under `RD-2` divergences). RE7 promoted 43 rows — the ten groups, the 16 top-level read leaves and
+the 17 group read leaves — leaving 50 oracle rows `unverified`: 35 write leaves + the `rpc`
+primitive row + the two §4.4 write gates + 12 API rows = 50. The daemon self-spec gate is separate
+and **closed**: 0 of 40 rows are `match`. The matrix is the contract the `/plan-run` epics must
+satisfy; it is not a claim that the port is done.
 
 ---
 

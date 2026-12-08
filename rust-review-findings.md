@@ -155,3 +155,89 @@ test-quality (5). Read-only review; fixes applied afterwards in the same branch.
 **PRODUCTION READY for the mocked surface.** No HIGH finding and no behaviour bug; the four
 simplification/performance items are carried to RE7/RE8, where the read and write surfaces exercise
 the pipeline and the client construction at scale.
+
+---
+
+# Rust review — RE7 (topic/re7-cli-read-surface)
+
+Date: 2026-12-08 · Branch: `topic/re7-cli-read-surface` · Project: `cargo-workspace`, async
+Reviewers: standards+ownership (Phase 1–2), security (3), performance (4a), simplification (4c),
+test-quality (5). Read-only review of `git diff main…HEAD` (the 70-command read half: the flat and
+grouped read leaves, `get`/`tree`/`describe`/`commands`/`paths`, and the two parity suites); fixes
+applied afterwards in the same branch and re-reviewed in Stage 2.
+
+## Totals
+
+| Phase | critical | high | medium | low |
+|---|---:|---:|---:|---:|
+| 1–2 standards / ownership / type safety | 0 | 0 | 5 | 8 |
+| 3 error handling / security | 0 | 1 | 3 | 4 |
+| 4a performance | 0 | 0 | 2 | 4 |
+| 4c simplification | 0 | 0 | 3 | 7 |
+| 5 test quality / coverage | 0 | 1 | 2 | 9 |
+| **Total** | **0** | **2** | **15** | **32** |
+
+49 findings, 0 BLOCKING. Every HIGH and MEDIUM is fixed in this PR, plus the cheap LOWs; the rest are
+carried with a reason below. The two NOTE rows (#27, #33) are recorded but not counted as defects.
+The rows consolidate the same-shape LOW nits — the review counts the repeated
+`unwrap_or(Value::Null)` sites and the pre-existing test-quality items per site — so the 49 total
+exceeds the row count.
+
+## Findings and resolution
+
+| # | Severity | Category | Where | Resolution |
+|---|---|---|---|---|
+| 1 | HIGH | batch recording first-action-only | `tests/functional/main.rs:590` `count_writes`, `tests/support/mod.rs:453` `RecordedRequest` | **FIXED**: `RecordedRequest` records every action `method`/`xpath` (`methods`, `xpaths`); `count_writes` and `count_method` scan the whole batch, so a write inside a multi-action envelope can no longer read as zero |
+| 2 | HIGH | mock reply shape | `tests/support/mod.rs:761` `fixture_for` | **FIXED**: `reply_body`/`reply_action` build one reply per sent action keyed on that action's xpath, so a multi-action read keeps its per-xpath values and the reply length always matches the batch |
+| 3 | MEDIUM | security / partial redaction | `commands.rs:1860` `redact_log_line` | **FIXED**: the scan walks every `key=value` token on the line — a second secret after an ordinary pair is redacted, and spaces around the `=` are kept |
+| 4 | MEDIUM | security / file mode | `commands.rs:1879` `write_private_file` | **FIXED**: the mode is re-applied with `set_permissions(0o600)` after the open, so a pre-existing 0644 file is tightened; the create mode alone only covered new files |
+| 5 | MEDIUM | blocking write on the runtime | `commands.rs:1815` `run_system_logs` save branch | **FIXED**: `write_private_file` runs in `tokio::task::spawn_blocking` |
+| 6 | MEDIUM | untyped write failure | `commands.rs:1815` save branch | **FIXED**: an unwritable `--save` path is `CliError::Usage`, exit 2; the byte count is taken before the write |
+| 7 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:1046` `run_host_show` | **FIXED**: the resolved host is taken by value, not cloned |
+| 8 | MEDIUM | clone-to-satisfy-borrowck | `cli.rs:1065` `read_raw_value` | **FIXED**: `outcomes.pop()` owns the single outcome; the value is not cloned, and the length check is a match |
+| 9 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:2085` `run_tree`, `2111` `summarize` | **FIXED**: the outcome is moved through the projection; keys are only cloned where the row owns them |
+| 10 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:2169` `describe_row` | **FIXED**: `xpath`/`value` are moved out of the outcome instead of cloned |
+| 11 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:2058` `multi_value` | **FIXED**: takes `outcomes` by value (`cli.rs` call site updated) |
+| 12 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:218` `render_text` | **FIXED**: appends `'\n'` in place instead of rebuilding the string |
+| 13 | MEDIUM | clone-to-satisfy-borrowck | `commands.rs:1826` `apply_tail` | **FIXED**: returns `Cow<str>`; the no-tail path borrows, the tail path owns one join |
+| 14 | MEDIUM | swallowing serialization failure | `commands.rs:313` `run_hosts`, `1047` `run_host_show` `unwrap_or(Value::Null)` | **FIXED**: `to_json_value` maps a `serde_json` failure to `ApiError::Protocol`, so `--raw` never renders a successful `null` |
+| 15 | MEDIUM | swallowing serialization failure | `commands.rs:311`, `1806` typed-accessor call sites | **FIXED**: the same `to_json_value` covers every `--raw` projection built from a typed model |
+| 16 | MEDIUM | magic numbers | `commands.rs:750`, `754`, `2139` | **FIXED**: named `MAC_OCTETS`, `MAC_OCTET_DIGITS`, `MAX_IDS`, each citing its oracle line |
+| 17 | MEDIUM | duplicated error mapping | `commands.rs:311`, `331`, `1806` `match client.X { Ok => Ok, Err => Err(self.fail(..)) }` | **FIXED**: `Session::{hosts, wan_status, logs}` hold the one mapping per read |
+| 18 | LOW | unreachable arm | `commands.rs:2124` `summarize` | **FIXED**: the `other => other.clone()` arm cannot be reached; removed |
+| 19 | LOW | redundant parameter | `commands.rs:2120`, `2129` `list_summary` | **FIXED**: the `first` parameter was re-derivable from the items; dropped |
+| 20 | LOW | stale module doc | `commands.rs:3-13` module doc | **FIXED**: rewritten to name the read leaves plus the raw reads and self-introspection commands, and the decamelize/wire-key split |
+| 21 | LOW | single-use helper | `commands.rs:2365` `catalog_unavailable` | **FIXED**: inlined at its one caller (`2379`) |
+| 22 | LOW | single-use helper | `commands.rs:2265` `command_rows` | **FIXED**: inlined at its one caller (`2260`) |
+| 23 | LOW | security / secret lifetime | `crates/sagemcom-api/src/auth.rs:107` password argument | **CARRY**: zeroizing the password needs a new crate (`zeroize`) — a dependency decision that needs the owner's permission, so it is not taken in this PR |
+| 24 | LOW | missing-input-validation | `crates/sagemcom-api/src/action.rs:112` xpath | **CARRY**: an xpath reaches the wire percent-encoded inside the action object; it is argv-bounded and cannot inject an envelope field or a second action |
+| 25 | LOW | missing connect timeout | `crates/sagemcom-api/src/transport.rs:136` | **CARRY**: pre-existing transport; the 15 s total timeout bounds every request, and a per-connection timeout is a transport-policy change for a later epic |
+| 26 | LOW | missing read timeout | `crates/sagemcom-api/src/transport.rs:136` | **CARRY**: pre-existing; same bound and same owner decision as #25 |
+| 27 | NOTE | doctest vs RS-21 | `crates/sagemcom-api/README.md` | **CARRY**: pre-existing; the RE5 sheet mandated the runnable doctest and RS-21 is a recorded project exception |
+| 28 | LOW | hand-rolled `impl Transport` | `crates/sagemcom-cli/tests/support/mod.rs` | **CARRY**: pre-existing repo-wide test seam since RE0; replacing it is a project decision |
+| 29 | LOW | test-module placement | `crates/sagemcom-cli/tests/*.rs` | **CARRY**: pre-existing flat layout that the nextest profiles select |
+| 30 | LOW | test naming | new functional cases without the `test_` prefix | **CARRY**: pre-existing partial convention; the `test_` prefix is applied where the file already used it, and renaming the rest touches the `PARITY.md` citations |
+| 31 | LOW | empty-identifier quirk | `commands.rs:1057` `resolve_host` | **CARRY**: an empty identifier resolves like the oracle's empty needle; behaviour is oracle parity and is documented in the command doc |
+| 32 | LOW | public API surface | `crates/sagemcom-api/src/client.rs:1443` `decamelize_action_value` | **CARRY**: stays public — the CLI's raw reads call it on the value they receive |
+| 33 | NOTE | fixture indirection | `tests/support/mod.rs:33` `include_str!` consts | **NO DEFECT**: the consts are the fixture registry; the path is compile-time checked and the manifest is verified by `scripts/fixtures-verify.sh` |
+| 34 | LOW | blocking `std::fs` in async | `crates/sagemcom-cli/src/cache.rs:115` | **CARRY**: pre-existing cache reads on a cold path; the save path is fixed (#5), the cache read stays |
+
+## Stage-2 re-validation
+
+| Step | Status |
+|---|---|
+| `cargo fmt --all --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -D warnings` | PASS |
+| `RUSTDOCFLAGS="-D warnings" cargo doc` | PASS |
+| `cargo nextest run -P unit` | PASS — 818 |
+| `cargo nextest run -P functional` | PASS — 110 |
+| `cargo test --doc --workspace --locked` | PASS — 1 |
+| llvm-cov line / branch (unit+functional merged) | PASS — 98.01 % / 93.49 % |
+| `gitleaks` / `cargo deny` / `cargo audit` / `cargo machete` / `cargo hack` | PASS |
+| `./scripts/fixtures-verify.sh` | PASS — 49 fixtures |
+
+## Final status
+
+**PRODUCTION READY — 2 HIGH and 15 MEDIUM fixed; the carried items are LOW or pre-existing.** No
+BLOCKING finding. `paths` stays the named `PARITY.md` §7.2 exclusion (typed `UnknownPath`, exit 4),
+and the live-modem acceptance remains operator-only and unexecuted (carried `BLOCKING:`).
