@@ -350,6 +350,11 @@ stdout stays UTF-8; the pipeline order redact → filter → limit → project �
 **Exit:** every §4.4 row has a named test; a non-ASCII value is present in a byte test; the cache
 test asserts mode 0600 and a 16-hex key; RD-2 has its regression test.
 
+**Status (2026-12-07):** RT60–RT66 are green. The root registers the ten groups as scaffolds with no
+leaves yet (read leaves are RE7, write leaves RE8); `login`/`logout` are live against the fake modem;
+the session cache is legacy-only (it stores a legacy `SessionState` and restores legacy mode, and the
+daemon never reads it).
+
 ### RE7.P1 — Overview and service reads
 
 **Owner:** `tdd-rust-writer`.
@@ -1059,6 +1064,10 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 ---
 
 ### RE6 — An operator can run `sagemcom` and get the oracle's JSON, errors and exit codes
+
+**Implementation note (2026-12-07):** RT60–RT66 are green. The ten group variants are registered as
+scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leaves); `login` and
+`logout` run against the fake modem; the session cache is legacy-only, and the daemon never reads it.
 
 #### RE6.P1 — CLI root and config
 

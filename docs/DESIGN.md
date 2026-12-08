@@ -870,9 +870,13 @@ One `commands.rs`. The tree mirrors `saltrouter-cli`: 70 leaf commands plus 10 g
 | `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
 
 Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
-`--show-secrets`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`, `--config`,
-`--env-file`, `--ca-cert <path>`, `--insecure`. Flags are accepted globally and after the
-subcommand, matching the oracle's `output_options` on every command (`cli.py:59-97`).
+`--show-secrets`, `--timeout <secs>` (default 30), `--no-cache`, `--dry-run`, `--yes/-y`,
+`--password/-p`, `--host`, `--user`, `--config`, `--env-file`, `--ca-cert <path>`, `--insecure`.
+Flags are accepted globally and after the subcommand, matching the oracle's `output_options` on
+every command (`cli.py:59-97`). `--dry-run`/`--yes` are attached per write command in the oracle
+(`cli.py:96-101`); the target makes them root-global, a recorded superset that is harmless while no
+destructive command exists (RE8 registers the first). `--timeout` is applied to every transport
+build (the library default is 15 s, the CLI default 30 s) and `--no-cache` skips the session cache.
 `--ca-cert` adds a PEM trust anchor and `--insecure` disables certificate verification; both are
 target-only surface (the oracle exposes only `verify_ssl`), and neither changes oracle bytes.
 
@@ -983,9 +987,12 @@ Resolution:
 1. Flags (`--host`, `--user`, `--password`, `--output`, `--ca-cert`, `--insecure`).
 2. Real environment: `SAGEMCOM_HOST`, `SAGEMCOM_USER`, `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW`;
    legacy `SALTROUTER_*` names are read as a fallback during migration.
-3. `.env`: `--env-file`, then `./.env`, then `~/.config/sagemcom/.env`. Values do not override
-   existing environment variables (`config.py:9-25`).
-4. `cli.toml` (default `$XDG_CONFIG_HOME/sagemcom/cli.toml`, or `--config`).
+3. `.env`: `--env-file`, then `./.env`, then `~/.config/sagemcom/.env`, then the legacy
+   `~/.config/saltrouter/.env` (the oracle's path, kept as a migration fallback). Values do not
+   override existing environment variables (`config.py:6`, `:9-25`).
+4. `cli.toml` (default `$XDG_CONFIG_HOME/sagemcom/cli.toml`, or `--config`), whose `[output]` table
+   sets `format` and whose `[tls]` table sets `ca_cert`/`insecure`. Flags beat `cli.toml`, which
+   beats the built-in `json` default.
 
 Defaults match the oracle: host `192.168.1.1`, user `admin` (`sr_client.py:134-147`).
 A missing `cli.toml` is not an error when the flags/env supply host and user.
@@ -1007,6 +1014,16 @@ flag exists for oracle parity.
 - No TTL. The server drives expiry; an invalid session triggers re-login.
 - No file locking. Concurrent CLI runs are allowed to race; the last writer wins and the next
   request re-logins if the session is stale. This mirrors the oracle.
+
+The cache is CLI-side, so the API crate exposes a small public session seam rather than reading the
+cache itself. `SessionState { session_id, nonce, request_id }` is `Serialize`/`Deserialize` and its
+manual `Debug` redacts both the session id and the nonce; `Client::session_state()` snapshots the
+live session, `Client::restore_session(state)` installs it and selects legacy mode, and
+`Client::is_logged_in()` (session id `!= 0`) and `Client::base_url()` (the bare-host form) are the
+two predicates `get`/`logout` and the cache key need. `Client::logout()` returns `Ok(())` without
+sending `logOut` when `!is_logged_in()` (`client.py:237-243`); a restored session still sends it.
+`restore_session` only ever carries a legacy session, so the cache is meaningful for legacy mode
+alone.
 
 The daemon never uses this cache.
 

@@ -172,8 +172,9 @@ crate; a `main.rs`-only exclusion is the sole one.
 
 ## 5 CI updates
 
-No new workflow or context. The `unit` profile grows; the CLI functional tests run in the profile the
-workspace config assigns to them (unit). `Gate success` remains the single required context.
+No new workflow or context. The `unit` profile grows; the CLI functional tests are `kind(test)` and run
+under `-P functional` (the sheet's earlier "unit" wording was wrong; the local gate runs both
+profiles). `Gate success` remains the single required context.
 
 ## 6 Coding standards
 
@@ -267,18 +268,18 @@ exit (`exit.rs`), cache (`cache.rs`), `login`/`logout` handlers.
 
 `RE6.P1` Exit:
 
-- [ ] The precedence test passes for all four layers.
-- [ ] `SALTROUTER_*` fallback is tested.
-- [ ] No password is printed in `--help` or a debug trace.
+- [x] The precedence test passes for all four layers.
+- [x] `SALTROUTER_*` fallback is tested.
+- [x] No password is printed in `--help` or a debug trace.
 
 `RE6.P2` Exit:
 
-- [ ] Every §4.4 row has a named test.
-- [ ] A non-ASCII value is present in a byte test.
-- [ ] The cache test asserts mode 0600 and a 16-hex key.
-- [ ] RD-2 has its regression test.
+- [x] Every §4.4 row has a named test.
+- [x] A non-ASCII value is present in a byte test.
+- [x] The cache test asserts mode 0600 and a 16-hex key.
+- [x] RD-2 has its regression test.
 
-Status line: `2026-12-06 — RE6 pending; depends on RE0; float tier from RT04 required before byte claims.`
+Status line: `2026-12-07 — RE6 tasks RT60–RT66 green; PR pending.`
 
 ## 12 Open questions & risks
 

@@ -205,10 +205,10 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | | Count |
 |---|---:|
 | Oracle rows | 156 |
-| `match` | 46 |
-| `fixed` | 3 |
+| `match` | 59 |
+| `fixed` | 4 |
 | `mismatch` | 0 |
-| `unverified` | **107** |
+| `unverified` | **93** |
 | CLI leaf commands | 70 |
 | CLI groups | 10 |
 | API public methods | 15 |
@@ -222,9 +222,11 @@ RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle r
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
 promoted `get_speed_test_results` to `fixed`, taking the totals to 36 `match` and 2 `fixed`. RE5
 (RT53–RT59) promoted eleven of the twelve §4.5 rows: ten `match` and `request(actions)` `fixed` under
-`RD-8`; the `rpc` row stays `unverified` until RE8's `cmd_rpc`. The totals are now 46 `match` and 3
-`fixed`, leaving 107 `unverified`. Each row's named tests run in the `-P unit` gate and are green in
-its epic PR.
+`RD-8`; the `rpc` row stays `unverified` until RE8's `cmd_rpc`. RE6 (RT60–RT66) promoted thirteen
+rows: the eleven §4.4 output/exit/flag rows to `match`, the session cache to `fixed` under
+`RD-2`, and the two §4.2 session commands (`login`, `logout`) to `match`. The totals are now 59
+`match` and 4 `fixed`, leaving 93 `unverified`. Each row's named tests run in the `-P unit` or
+declared `-P functional` gate and are green in its epic PR.
 
 ---
 
@@ -366,8 +368,8 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | raw | `delete XPATH [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:406 delete_cmd`; pin: none | `commands.rs::cmd_delete` | `-P functional: cli_delete_confirm` | byte | unverified | `[D]`; confirmation path `cli.py:134-140`. |
 | cli | raw | `rpc XPATH METHOD [KEY=VAL... or --json] [--dry-run] [--yes]` → RPC action or ack; `reboot`/`reinitialize` need `--yes` | `cli.py:416 rpc_cmd`; pin: none (client-level `SC:62` pins `reboot` source) | `commands.rs::cmd_rpc` | `-P functional: cli_rpc` | semantic | unverified | `[D]`; `reboot` parameters are forced to `{"source":"GUI"}` (`cli.py:435`, `sr_client.py:328-331`); float repr unproven (RT04 corpus); promote after the corpus passes. |
 | cli | raw | `batch FILE [--dry-run] [--yes]` → per-action results; destructive actions need `--yes` | `cli.py:442 batch_cmd`; pin: none | `commands.rs::cmd_batch` | `-P functional: cli_batch` | semantic | unverified | `[X]`; arbitrary action JSON and results; destructive gate `cli.py:459-460`. |
-| cli | session | `login` → `{ok,host,user,session_id}` and caches the session | `cli.py:468 login_cmd`; pin: none (client `SC:8`) | `commands.rs::cmd_login` | `-P functional: cli_login` | byte | unverified | `[C]` read-only live login; output has no floats. |
-| cli | session | `logout` → `{ok:true}` and clears the cache | `cli.py:477 logout_cmd`; pin: none | `commands.rs::cmd_logout` | `-P functional: cli_logout` | byte | unverified | `[C]`; the legacy logout action has no source test. |
+| cli | session | `login` → `{ok,host,user,session_id}` and caches the session | `cli.py:468 login_cmd`; pin: none (client `SC:8`) | `cli.rs::run_login` | `-P functional: test_login_output_bytes`; `-P functional: test_login_failed_exits_three_and_writes_no_cache` | byte | match | `[C]` read-only live login; output has no floats. RE6 RT66 runs both against the fake modem: the exact JSON plus newline is byte-compared, and a failed login exits 3 and writes no cache. |
+| cli | session | `logout` → `{ok:true}` and clears the cache | `cli.py:477 logout_cmd`; pin: none | `cli.rs::run_logout` | `-P functional: test_logout_clears_cache` | byte | match | `[C]`; the legacy logout action has no source test. RE6 RT66 pins the output and the cache clear against the fake modem. |
 | cli | overview | `status` → device, uptime, WAN, fiber, Wi-Fi, clients, CPU/memory summary | `cli.py:515 status_cmd`; pin: none | `commands.rs::cmd_status` | `-P functional: cli_status` | semantic | unverified | `[C]`; contains `mem_used_pct = round(..., 1)` (`cli.py:541`) and temperature, so float condition (a) applies. |
 | cli | overview | `info [--processes]` → scalars plus MemoryStatus/CPU/Temperatures/Processes | `cli.py:570 info_cmd`; pin: none | `commands.rs::cmd_info` | `-P functional: cli_info` | semantic | unverified | `[C]`; CPU/temperature values may be floats. |
 | cli | hosts | `hosts [-a] [--raw]` → compact rows or raw host objects; active only by default | `cli.py:591 hosts_cmd`; pin: `ST:37 test_hosts_active_only_and_fields`, `ST:43 test_where_and_tsv` | `commands.rs::cmd_hosts` | `-P functional: cli_hosts` | byte | unverified | `[T]`; row fields `uid/name/ip/mac/link/type/lease_s` (`cli.py:499-512`). |
@@ -379,7 +381,7 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | services | `voice` → `{lines[],ports[]}` from `Device/Services/VoiceServices` | `cli.py:1450 voice_cmd`; pin: none | `commands.rs::cmd_voice` | `-P functional: cli_voice` | byte | unverified | `[C]`; projected strings/ints only. |
 | cli | services | `usb` → `Device/USB` | `cli.py:1469 usb_cmd`; pin: none | `commands.rs::cmd_usb` | `-P functional: cli_usb` | semantic | unverified | `[C]`; arbitrary nested JSON. |
 | cli | services | `leds [on/off]` → read `{power_saving,mode}` or set `LedPowerSaving` | `cli.py:1476 leds_cmd`; pin: none | `commands.rs::cmd_leds` | `-P functional: cli_leds` | byte | unverified | `[C]` read is read-only; the write is `[D]` (`set_action(..., mode == "off")`, `cli.py:1493`). |
-| **Total** | **23 leaves** | — | — | — | — | — | **0 match / 23 unverified** | 6 of these 23 have an oracle test (`get`, `hosts`, `set`, `describe`, `commands`, `paths`); the rest need captures. |
+| **Total** | **23 leaves** | — | — | — | — | — | **2 match / 21 unverified** | 6 of these 23 have an oracle test (`get`, `hosts`, `set`, `describe`, `commands`, `paths`), and RE6 promotes the two session commands (`login`, `logout`) on their fake-modem functional tests; the rest need captures. |
 
 ### 4.3 Group leaf commands (47)
 
@@ -495,23 +497,23 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | output | `-o json` (default) → compact JSON on stdout plus a trailing newline | `output.py:118`; pin: `ST:32 test_get_scalar`, `ST:37 test_hosts_active_only_and_fields` | `output.rs::render_json` | `-P unit: test_out_json_compact_returns_exact_bytes` | semantic | match | Three conditions (§2.2); float repr unproven (RT04 corpus), so the tier stays `semantic`. RE0 RT16 promotes the default json path plus the single trailing newline; the `-o` selector itself is RE6. |
-| cli | output | `-o pretty` → two-space-indented JSON on stdout | `output.py:97-98`; pin: none | `output.rs::render_pretty` | `-P unit: out_pretty` | semantic | unverified | Indentation is Python-specific (`DESIGN.md:386-388`). |
-| cli | output | `-o jsonl` → one compact JSON row per line; a non-list is one row | `output.py:99-101`; pin: none | `output.rs::render_jsonl` | `-P unit: out_jsonl` | semantic | unverified | Same three conditions as compact JSON; float repr unproven (RT04 corpus); promote after the corpus passes. |
-| cli | output | `-o tsv` → header from the union of keys in first-seen order; tab/newline replaced in cells | `output.py:102-114`; pin: `ST:43 test_where_and_tsv` | `output.rs::render_tsv` | `-P unit: out_tsv` | semantic | unverified | Cell sanitising and key-union order are oracle-specific (`output.py:103-109`). |
-| cli | output | `-o raw` → a string as-is; other values through the cell renderer | `output.py:115-116`; pin: none | `output.rs::render_raw` | `-P unit: out_raw` | semantic | unverified | Pass-through. |
+| cli | output | `-o pretty` → two-space-indented JSON on stdout | `output.py:97-98`; pin: none | `output.rs::render_pretty` | `-P unit: test_out_pretty` | semantic | match | Indentation is Python-specific (`DESIGN.md:386-388`), so the row asserts shape/content, never bytes (§7.2). RE6 RT62 implements the renderer and RT65 promotes the row. |
+| cli | output | `-o jsonl` → one compact JSON row per line; a non-list is one row | `output.py:99-101`; pin: none | `output.rs::render_jsonl` | `-P unit: test_out_jsonl`; `-P unit: test_out_jsonl_non_list_is_one_row` | semantic | match | Same three conditions as compact JSON; float repr unproven (RT04 corpus), so the claim stays `semantic`. RE6 RT62 implements the renderer and RT65 promotes the row. |
+| cli | output | `-o tsv` → header from the union of keys in first-seen order; tab/newline replaced in cells | `output.py:102-114`; pin: `ST:43 test_where_and_tsv` | `output.rs::render_tsv` | `-P unit: test_out_tsv`; `-P unit: test_out_tsv_cell_replaces_tab_and_newline` | semantic | match | Cell sanitising and key-union order are oracle-specific (`output.py:103-109`), a named semantic exclusion (§7.2). RE6 RT62 implements the renderer and RT65 promotes the row. |
+| cli | output | `-o raw` → a string as-is; other values through the cell renderer | `output.py:115-116`; pin: none | `output.rs::render_raw` | `-P unit: test_out_raw` | semantic | match | Pass-through, a named semantic exclusion (§7.2). RE6 RT62 implements the renderer and RT65 promotes the row. |
 | cli | output | errors → compact `{"error":{"type","message",...}}` on stderr plus a newline; `ensure_ascii=True` | `output.py:141-142`; pin: `ST:61`, `ST:70`, `ST:76` | `output.rs::render_error` | `-P unit: test_out_error_json_returns_exact_bytes`; `-P unit: test_out_error_escapes_non_ascii`; `-P unit: test_out_error_escapes_astral_character_as_surrogate_pair` | byte | match | ASCII escaping is the stderr side of condition (c); test with a non-ASCII message. RE0 RT16 promotes this row: exact stderr bytes, non-ASCII escaping, and astral characters as surrogate pairs are all asserted. |
-| cli | output | redaction: key-suffix regex → `"***"`; exempt `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_`; strings only; unless `--show-secrets` | `output.py:8-21`, `:130-131`; pin: `ST:100 test_secrets_redacted` | `output.rs::redact` | `-P unit: redact_key_suffix` | byte | unverified | Preserve the regex, `"***"`, and the sentinels verbatim (`source-inventory.md:117-119`). |
-| cli | output | filter `-w` → keep list rows matching all predicates: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n` | `output.py:47-82`, `:132`; pin: `ST:43` | `output.rs::filter_rows` | `-P unit: where_filter` | semantic | unverified | Numeric comparisons use `float` (`output.py:72-75`); booleans/None are `json.dumps` (`:62`). |
-| cli | output | limit `-n` → truncate list rows only | `output.py:133-134`; pin: `ST:94` | `output.rs::limit_rows` | `-P unit: limit_rows` | semantic | unverified | Non-lists are unchanged. |
-| cli | output | project `-f` → keep dotted paths; list indexes allowed | `output.py:37-44`, `:135`; pin: `ST:37` | `output.rs::project_fields` | `-P unit: project_fields` | semantic | unverified | Missing paths become `None` (`output.py:24-34`). |
-| cli | exit | exit codes `0..7`: 0 success, 1 unexpected (defined, unwired), 2 usage, 3 auth, 4 router, 5 network, 6 confirmation, 7 not found | `cli.py:37`, `:208-230`, `:46-47`, `:135-140`, `:460`; pin: `ST:61`, `ST:70`, `ST:76` | `exit.rs::exit_code` | `-P functional: exit_codes` | byte | unverified | `EXIT_UNEXPECTED=1` has no raise path in the oracle (`grep` finds only the definition and the tuple); the target must not invent one. |
+| cli | output | redaction: key-suffix regex → `"***"`; exempt `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_`; strings only; unless `--show-secrets` | `output.py:8-21`, `:130-131`; pin: `ST:100 test_secrets_redacted` | `output.rs::redact` | `-P unit: test_redact_key_suffix`; `-P unit: test_redact_sentinels`; `-P unit: test_redact_strings_only` | byte | match | Preserve the regex, `"***"`, and the sentinels verbatim (`source-inventory.md:117-119`). RE6 RT62 implements redaction and RT65 promotes the row: the key suffixes, the three exempt sentinels, and the strings-only rule are each asserted. |
+| cli | output | filter `-w` → keep list rows matching all predicates: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n` | `output.py:47-82`, `:132`; pin: `ST:43` | `output.rs::filter_rows` | `-P unit: test_where_filter`; `-P unit: test_where_bad_expression_is_usage` | semantic | match | Numeric comparisons use `float` (`output.py:72-75`); booleans/None are `json.dumps` (`:62`). RE6 RT65 promotes the row: all five operators, case-insensitive `=`/`!=`/`~`, AND semantics, and the usage error are asserted. |
+| cli | output | limit `-n` → truncate list rows only | `output.py:133-134`; pin: `ST:94` | `output.rs::limit_rows` | `-P unit: test_limit_rows` | semantic | match | Non-lists are unchanged. RE6 RT65 promotes the row. |
+| cli | output | project `-f` → keep dotted paths; list indexes allowed | `output.py:37-44`, `:135`; pin: `ST:37` | `output.rs::project_fields` | `-P unit: test_project_fields`; `-P unit: test_project_missing_is_null` | semantic | match | Missing paths become `None` (`output.py:24-34`). RE6 RT65 promotes the row. |
+| cli | exit | exit codes `0..7`: 0 success, 1 unexpected (defined, unwired), 2 usage, 3 auth, 4 router, 5 network, 6 confirmation, 7 not found | `cli.py:37`, `:208-230`, `:46-47`, `:135-140`, `:460`; pin: `ST:61`, `ST:70`, `ST:76` | `exit.rs::exit_code` | `-P unit: test_exit_map`; `-P unit: test_exit_unexpected_one_is_unwired` | byte | match | `EXIT_UNEXPECTED=1` has no raise path in the oracle (`grep` finds only the definition and the tuple); the target must not invent one. RE6 RT63 adds code 1 as defined and unwired, and RT65 pins every `CliError`/`ApiError` variant in `test_exit_map`. |
 | cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P unit: test_config_flags_host_beats_environment`; `-P unit: test_config_environment_host_beats_env_file`; `-P unit: test_config_env_file_fills_missing_environment`; `-P unit: test_config_sagemcom_key_beats_legacy_saltrouter_key`; `-P unit: test_config_defaults_are_the_oracle_values`; `-P unit: test_cli_resolve_config_uses_flag_host_and_user` | semantic | match | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:904-927`) with no oracle row. RE0 RT15 promotes this row: four layers plus the `SALTROUTER_*` fallback and the `.env` non-override are all asserted. |
-| cli | cache | session cache under `$XDG_CACHE_HOME` or `~/.cache`, mode 0600, content `{session_id,nonce,request_id,created}`, no TTL, no lock | `sr_client.py:118-120`, `:123-128`, `:153-155`, `:162-184`; pin: `SC:20`, `SC:26` | `cache.rs::SessionCache` | `-P unit: cache_roundtrip`; `-P unit: cache_key_hmac` | semantic | unverified | Intended `fixed` `RD-2`: the file name uses keyed HMAC instead of the oracle's password-verifier derivation (`ADR-010`, `ARCHITECTURE.md:429-438`). |
-| cli | root | global flags `-o/-f/-w/-n/--show-secrets/--dry-run/--yes/--password/--host/--user/--config/--env-file` accepted globally and after the subcommand | `cli.py:59-93`, `:236-244`; pin: `ST:38` (`-f` after `hosts`), `ST:44` (`-o tsv` after `hosts`) | `cli.rs::GlobalArgs` | `-P functional: global_flags_anywhere` | semantic | unverified | Click callbacks mutate the root context (`cli.py:53-56`); the Rust equivalent is `clap` global args plus shared state. |
-| cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: destructive_requires_yes` | semantic | unverified | Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. |
-| cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: dry_run_sends_nothing` | byte | unverified | The action order and insertion order are part of the byte contract. |
-| cli | output | `--show-secrets` disables redaction only | `output.py:130`; pin: `ST:100` | `output.rs::emit` | `-P functional: show_secrets` | byte | unverified | No other pipeline change. |
-| **Total** | **17 rows** | — | — | — | — | — | **3 match / 14 unverified** | The output pipeline is the highest-leverage byte surface; float repr and per-stream escaping are the open conditions. |
+| cli | cache | session cache under `$XDG_CACHE_HOME` or `~/.cache`, mode 0600, content `{session_id,nonce,request_id,created}`, no TTL, no lock | `sr_client.py:118-120`, `:123-128`, `:153-155`, `:162-184`; pin: `SC:20`, `SC:26` | `cache.rs::SessionCache` | `-P unit: cache_key_hmac`; `-P unit: cache_roundtrip`; `-P unit: cache_reloads_after_new_instance`; `-P unit: cache_mode_0600` | semantic | fixed | `RD-2`: the file name uses keyed HMAC instead of the oracle's password-verifier derivation (`ADR-010`, `ARCHITECTURE.md:429-438`); the content, the 0600 mode and the restart re-read are unchanged. RE6 RT64 implements the cache and RT65 promotes the row; `cache_reloads_after_new_instance` proves the file survives a restart. |
+| cli | root | global flags `-o/-f/-w/-n/--show-secrets/--timeout/--no-cache/--ca-cert/--insecure/--password/--host/--user/--config/--env-file` accepted globally and after the subcommand; `--dry-run`/`--yes` are root-global here, where the oracle attaches them per write command (a recorded superset) | `cli.py:59-93`, `:236-244`; pin: `ST:38` (`-f` after `hosts`), `ST:44` (`-o tsv` after `hosts`) | `cli.rs::GlobalArgs` | `-P functional: test_cli_global_flag_after_subcommand`; `-P functional: test_cli_root_help_lists_output_flags` | semantic | match | Click callbacks mutate the root context (`cli.py:53-56`); the Rust equivalent is `clap` global args plus shared state. RE6 RT60 registers the flags and the functional tests prove a trailing global flag parses and the root help lists them; `--timeout`/`--no-cache` are oracle root flags (`cli.py:241-242`), `--ca-cert`/`--insecure` are target-only, and root-global `--yes`/`--dry-run` are a recorded superset. |
+| cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: destructive_requires_yes` | semantic | unverified | Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. RE6 registers `--yes` but no destructive command exists yet; the row flips in RE8. |
+| cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: dry_run_sends_nothing` | byte | unverified | The action order and insertion order are part of the byte contract. RE6 registers the flag; the write path that consumes it lands in RE8, so the row stays `unverified`. |
+| cli | output | `--show-secrets` disables redaction only | `output.py:130`; pin: `ST:100` | `output.rs::emit` | `-P unit: test_show_secrets_bypasses_redaction_only` | byte | match | No other pipeline change. RE6 RT62 scopes the bypass to redaction and RT65 promotes the row. |
+| **Total** | **17 rows** | — | — | — | — | — | **14 match / 1 fixed / 2 unverified** | The output pipeline is the highest-leverage byte surface; float repr keeps `pretty`/`tsv`/`raw` semantic (§7.2). RE6 promotes eleven more rows (four formats, redaction, filter, limit, project, exit codes, global flags, `--show-secrets`) and fixes the cache under `RD-2`; `--yes` and `--dry-run` wait for RE8. |
 
 **Target-only CLI surface (not an oracle row; excluded from the 156 oracle total).** The oracle
 exposes only `verify_ssl`; these flags are new surface and change no oracle bytes.
@@ -546,7 +548,7 @@ policy flags; the CLI is the only consumer of the saltrouter-compatible semantic
 | Matrix | Rows | `match` | `fixed` | `mismatch` | `unverified` |
 |---|---:|---:|---:|---:|---:|
 | Groups | 10 | 0 | 0 | 0 | 10 |
-| Top-level leaves | 23 | 0 | 0 | 0 | 23 |
+| Top-level leaves | 23 | 2 | 0 | 0 | 21 |
 | `host` leaves | 4 | 0 | 0 | 0 | 4 |
 | `wifi` leaves | 9 | 0 | 0 | 0 | 9 |
 | `dhcp` leaves | 5 | 0 | 0 | 0 | 5 |
@@ -557,10 +559,10 @@ policy flags; the CLI is the only consumer of the saltrouter-compatible semantic
 | `upnp` leaves | 3 | 0 | 0 | 0 | 3 |
 | `diag` leaves | 8 | 0 | 0 | 0 | 8 |
 | `system` leaves | 5 | 0 | 0 | 0 | 5 |
-| Output/exit/config/cache | 17 | 3 | 0 | 0 | 14 |
+| Output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
 | Raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI total** | **109** | **13** | **1** | **0** | **95** |
-| **Leaf total** | **70** | **0** | **0** | **0** | **70** |
+| **CLI total** | **109** | **26** | **2** | **0** | **81** |
+| **Leaf total** | **70** | **2** | **0** | **0** | **68** |
 
 The 70 leaf rows are the command-tree completeness gate: every leaf in `cli.py` has a row, a target
 symbol, a named test, and an evidence marker. The 61 leaves without an oracle test need a
@@ -1047,17 +1049,17 @@ The gate is open only when **all** of the following are true. Anything else is `
 | API models | 5 | 2 | 1 | 0 | 2 |
 | **API subtotal** | **47** | **33** | **2** | **0** | **12** |
 | CLI groups | 10 | 0 | 0 | 0 | 10 |
-| CLI top-level leaves | 23 | 0 | 0 | 0 | 23 |
+| CLI top-level leaves | 23 | 2 | 0 | 0 | 21 |
 | CLI group leaves | 47 | 0 | 0 | 0 | 47 |
-| CLI output/exit/config/cache | 17 | 3 | 0 | 0 | 14 |
+| CLI output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
 | CLI raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI subtotal** | **109** | **13** | **1** | **0** | **95** |
-| **Oracle total** | **156** | **46** | **3** | **0** | **107** |
+| **CLI subtotal** | **109** | **26** | **2** | **0** | **81** |
+| **Oracle total** | **156** | **59** | **4** | **0** | **93** |
 | Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
 
-The oracle gate is **closed**: 46 of 156 rows are `match` and 3 are `fixed` (the sanctioned
-`SpeedTestResult`, `get_speed_test_results`, and `request(actions)` under `RD-8` divergences). The
-daemon self-spec gate is **closed**: 0 of 40 rows are `match`.
+The oracle gate is **closed**: 59 of 156 rows are `match` and 4 are `fixed` (the sanctioned
+`SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, and the session cache
+under `RD-2` divergences). The daemon self-spec gate is **closed**: 0 of 40 rows are `match`.
 This is the Phase 2 state. The matrix is the contract the `/plan-run` epics must satisfy; it is not a
 claim that the port is done.
 
