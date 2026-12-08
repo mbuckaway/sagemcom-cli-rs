@@ -8,13 +8,23 @@
 //! | Code | Meaning |
 //! |---:|---|
 //! | 0 | success |
+//! | 1 | unexpected (defined, unwired) |
 //! | 2 | usage |
 //! | 3 | authentication |
 //! | 4 | router |
 //! | 5 | network |
+//! | 6 | confirmation required |
+//! | 7 | not found |
 //!
 //! The error type is the lower snake case name that the stderr envelope
 //! carries:
+//!
+//! | `CliError` | type | code |
+//! |---|---|---:|
+//! | `Usage` | `usage` | 2 |
+//! | `Api` | see below | see below |
+//! | `Confirmation` | `confirmation_required` | 6 |
+//! | `NotFound` | `not_found` | 7 |
 //!
 //! | `ApiError` | type | code |
 //! |---|---|---:|
@@ -33,6 +43,8 @@ use sagemcom_api::ApiError;
 
 use crate::cli::CliError;
 
+/// Report an unexpected failure (`cli.py:37`). No error maps to this code.
+pub const EXIT_UNEXPECTED: u8 = 1;
 /// Report a usage failure (`cli.py:37`).
 pub const EXIT_USAGE: u8 = 2;
 /// Report an authentication failure (`cli.py:37`).
@@ -41,6 +53,10 @@ pub const EXIT_AUTHENTICATION: u8 = 3;
 pub const EXIT_ROUTER: u8 = 4;
 /// Report a network failure (`cli.py:37`).
 pub const EXIT_NETWORK: u8 = 5;
+/// Report that a destructive action needs confirmation (`cli.py:37`).
+pub const EXIT_CONFIRM: u8 = 6;
+/// Report that a named entity does not exist (`cli.py:37`).
+pub const EXIT_NOT_FOUND: u8 = 7;
 
 /// Return the process exit code for one CLI error.
 #[must_use]
@@ -48,6 +64,8 @@ pub fn exit_code(error: &CliError) -> u8 {
     match error {
         CliError::Usage(_) => EXIT_USAGE,
         CliError::Api(error) => api_code(error),
+        CliError::Confirmation { .. } => EXIT_CONFIRM,
+        CliError::NotFound { .. } => EXIT_NOT_FOUND,
     }
 }
 
@@ -57,6 +75,8 @@ pub fn error_type(error: &CliError) -> &'static str {
     match error {
         CliError::Usage(_) => "usage",
         CliError::Api(error) => api_type(error),
+        CliError::Confirmation { .. } => "confirmation_required",
+        CliError::NotFound { .. } => "not_found",
     }
 }
 

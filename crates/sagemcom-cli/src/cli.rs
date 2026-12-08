@@ -348,6 +348,22 @@ pub enum CliError {
     /// Report a failure returned by the modem API.
     #[error(transparent)]
     Api(#[from] ApiError),
+    /// Report that a destructive action needs explicit confirmation.
+    #[error("{message}")]
+    Confirmation {
+        /// Set the message that explains the missing confirmation.
+        message: String,
+        /// Hold the actions that the confirmed run would send.
+        actions: Value,
+    },
+    /// Report that a named entity does not exist.
+    #[error("no {what} matching '{ident}'")]
+    NotFound {
+        /// Set the kind of entity that the lookup requested.
+        what: String,
+        /// Set the identifier that the lookup searched for.
+        ident: String,
+    },
 }
 
 impl CliError {

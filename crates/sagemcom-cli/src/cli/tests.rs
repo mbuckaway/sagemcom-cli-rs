@@ -1191,3 +1191,33 @@ async fn test_cli_run_unreadable_config_is_usage() {
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
 }
+
+#[test]
+fn test_not_found_message() {
+    // Arrange
+    let error = CliError::NotFound {
+        what: "wifi network".to_owned(),
+        ident: "guest".to_owned(),
+    };
+
+    // Act
+    let message = error.to_string();
+
+    // Assert
+    assert_eq!(message, "no wifi network matching 'guest'");
+}
+
+#[test]
+fn test_confirmation_message_is_as_is() {
+    // Arrange
+    let error = CliError::Confirmation {
+        message: "this action is destructive; re-run with --yes".to_owned(),
+        actions: json!([{"method": "deleteChild"}]),
+    };
+
+    // Act
+    let message = error.to_string();
+
+    // Assert
+    assert_eq!(message, "this action is destructive; re-run with --yes");
+}

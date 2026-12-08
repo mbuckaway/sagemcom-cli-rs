@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use sagemcom_api::ApiError;
+use serde_json::json;
 
-use super::{error_type, exit_code};
+use super::{EXIT_UNEXPECTED, error_type, exit_code};
 use crate::cli::CliError;
 
 #[test]
@@ -355,4 +356,122 @@ fn test_error_type_not_supported_in_rest_is_usage() {
 
     // Assert
     assert_eq!(kind, "usage");
+}
+
+/// Wrap one API error as a CLI error.
+fn api(error: ApiError) -> CliError {
+    CliError::Api(error)
+}
+
+/// Build one row for every CLI-level error, with its expected code and type.
+fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
+    vec![
+        (CliError::Usage("bad flag".to_owned()), 2, "usage"),
+        (
+            CliError::Confirmation {
+                message: "m".to_owned(),
+                actions: json!([]),
+            },
+            6,
+            "confirmation_required",
+        ),
+        (
+            CliError::NotFound {
+                what: "host".to_owned(),
+                ident: "x".to_owned(),
+            },
+            7,
+            "not_found",
+        ),
+    ]
+}
+
+/// Build one row for every API error, with its expected code and type.
+fn api_error_cases() -> Vec<(CliError, u8, &'static str)> {
+    vec![
+        (
+            api(ApiError::Authentication("a".to_owned())),
+            3,
+            "authentication",
+        ),
+        (
+            api(ApiError::Unauthorized("a".to_owned())),
+            3,
+            "authentication",
+        ),
+        (
+            api(ApiError::LoginRetry("a".to_owned())),
+            3,
+            "authentication",
+        ),
+        (api(ApiError::MaximumSessionCount), 3, "authentication"),
+        (
+            api(ApiError::AccessRestriction("a".to_owned())),
+            4,
+            "router",
+        ),
+        (
+            api(ApiError::NonWritableParameter("a".to_owned())),
+            4,
+            "router",
+        ),
+        (api(ApiError::UnknownPath("a".to_owned())), 4, "router"),
+        (api(ApiError::UnsupportedHost("a".to_owned())), 4, "router"),
+        (api(ApiError::BadRequest("a".to_owned())), 4, "router"),
+        (api(ApiError::InvalidSession("a".to_owned())), 4, "router"),
+        (api(ApiError::Protocol("a".to_owned())), 4, "router"),
+        (api(ApiError::Unknown("a".to_owned())), 4, "unknown"),
+        (api(ApiError::Connection("a".to_owned())), 5, "network"),
+        (api(ApiError::Timeout), 5, "network"),
+        (api(ApiError::LoginTimeout), 5, "network"),
+        (api(ApiError::Tls("a".to_owned())), 5, "network"),
+        (
+            api(ApiError::NotSupportedInRest("a".to_owned())),
+            2,
+            "usage",
+        ),
+    ]
+}
+
+/// Build one row for every CLI and API error, with its expected code and type.
+fn error_cases() -> Vec<(CliError, u8, &'static str)> {
+    cli_error_cases()
+        .into_iter()
+        .chain(api_error_cases())
+        .collect()
+}
+
+#[test]
+fn test_exit_map() {
+    // Arrange
+    let cases = error_cases();
+
+    // Act
+    let mapped: Vec<(u8, &'static str)> = cases
+        .iter()
+        .map(|(error, _code, _kind)| (exit_code(error), error_type(error)))
+        .collect();
+
+    // Assert
+    let expected: Vec<(u8, &'static str)> = cases
+        .iter()
+        .map(|(_error, code, kind)| (*code, *kind))
+        .collect();
+    assert_eq!(mapped, expected);
+}
+
+#[test]
+fn test_exit_unexpected_one_is_unwired() {
+    // Arrange
+    let cases = error_cases();
+
+    // Act
+    let codes: Vec<u8> = cases
+        .iter()
+        .map(|(error, _code, _kind)| exit_code(error))
+        .collect();
+
+    // Assert
+    assert_eq!(EXIT_UNEXPECTED, 1);
+    assert!(!codes.contains(&EXIT_UNEXPECTED));
 }

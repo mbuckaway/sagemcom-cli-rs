@@ -3,6 +3,8 @@
 use std::io;
 use std::process::ExitCode;
 
+use serde_json::json;
+
 use crate::cli::{CliError, RunOutput};
 
 /// Report one fixed I/O failure from every write.
@@ -218,4 +220,45 @@ fn test_main_write_error_other_error_is_failure() {
 
     // Assert
     assert_eq!(code, ExitCode::FAILURE);
+}
+
+#[test]
+fn test_main_write_error_confirmation_envelope_has_actions() {
+    // Arrange
+    let message = "this action is destructive; re-run with --yes";
+    let error = CliError::Confirmation {
+        message: message.to_owned(),
+        actions: json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+    };
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(6));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"confirmation_required\",\"message\":\"this action is destructive; re-run with --yes\",\"actions\":[{\"method\":\"deleteChild\",\"xpath\":\"Device.WiFi\"}]}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_not_found_envelope_has_no_extras() {
+    // Arrange
+    let error = CliError::NotFound {
+        what: "host".to_owned(),
+        ident: "x".to_owned(),
+    };
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(7));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"not_found\",\"message\":\"no host matching 'x'\"}}\n"
+    );
 }

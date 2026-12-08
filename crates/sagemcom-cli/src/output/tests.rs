@@ -117,6 +117,26 @@ fn test_out_error_appends_extras_after_message() {
 }
 
 #[test]
+fn test_confirmation_envelope_has_actions() {
+    // Arrange
+    let message = "this action is destructive; re-run with --yes (or --dry-run to preview)";
+    let mut extras = Map::new();
+    extras.insert(
+        "actions".to_owned(),
+        json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+    );
+
+    // Act
+    let text = render_error("confirmation_required", message, &extras);
+
+    // Assert
+    assert_eq!(
+        text.as_bytes(),
+        b"{\"error\":{\"type\":\"confirmation_required\",\"message\":\"this action is destructive; re-run with --yes (or --dry-run to preview)\",\"actions\":[{\"method\":\"deleteChild\",\"xpath\":\"Device.WiFi\"}]}}\n"
+    );
+}
+
+#[test]
 fn test_out_error_escapes_newline_in_message() {
     // Arrange
     let extras = no_extras();

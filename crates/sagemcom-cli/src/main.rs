@@ -15,6 +15,7 @@ use std::io;
 use std::process::ExitCode;
 
 use clap::Parser;
+use serde_json::{Map, Value};
 
 pub mod cli;
 pub mod config;
@@ -80,7 +81,7 @@ fn write_error(error: &CliError) -> ExitCode {
 
 /// Write the error envelope to one writer and return the mapped exit code.
 fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
-    let extras = serde_json::Map::new();
+    let extras = error_extras(error);
     let text = output::render_error(exit::error_type(error), &error.to_string(), &extras);
     match output::write_stderr(writer, &text) {
         Ok(()) => ExitCode::from(exit::exit_code(error)),
@@ -88,5 +89,19 @@ fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
             ExitCode::from(exit::exit_code(error))
         }
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// Build the envelope extras for one error.
+///
+/// A confirmation carries the pending actions; every other error adds nothing.
+fn error_extras(error: &CliError) -> Map<String, Value> {
+    match error {
+        CliError::Confirmation { actions, .. } => {
+            let mut extras = Map::new();
+            extras.insert("actions".to_owned(), actions.clone());
+            extras
+        }
+        CliError::Usage(_) | CliError::Api(_) | CliError::NotFound { .. } => Map::new(),
     }
 }
