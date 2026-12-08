@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use sagemcom_daemon::probes::{sites_ok, tcp_reachable};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 
 /// Set the time one probe may take in these tests.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -122,28 +122,20 @@ async fn test_tcp_reachable_closed_port_returns_false() -> Result<(), Box<dyn st
 }
 
 #[tokio::test]
-async fn test_tcp_reachable_connect_timeout_returns_false_without_panic()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — the listener accepts one connection and never writes, so the
-    // peer is silent. A second connection fills the one-slot listen queue, so
-    // the probe connect cannot complete and must hit its timeout.
-    let socket = TcpSocket::new_v4()?;
-    socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    let listener = socket.listen(1)?;
-    let port = listener.local_addr()?.port();
-    let _first = TcpStream::connect(("127.0.0.1", port)).await?;
-    let _accepted = listener.accept().await?.0;
-    let _queued = TcpStream::connect(("127.0.0.1", port)).await?;
+async fn test_tcp_reachable_unroutable_returns_false_without_panic() {
+    // Arrange — TEST-NET-1 (RFC 5737) is not a real host: the connect either
+    // times out or fails with an unreachable error, and both must read false.
+    // A backlog-based loopback timeout is platform-dependent (Linux still
+    // completes the handshake), so this uses a non-routable address instead.
     let start = Instant::now();
 
     // Act
-    let reachable = tcp_reachable("127.0.0.1", port, TCP_TIMEOUT).await;
+    let reachable = tcp_reachable("192.0.2.1", 9, TCP_TIMEOUT).await;
     let elapsed = start.elapsed();
 
-    // Assert — the timeout arm returns false, bounded and without a panic.
+    // Assert — the timeout/error arm returns false, bounded and without a panic.
     assert!(!reachable);
     assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
-    Ok(())
 }
 
 #[tokio::test]
