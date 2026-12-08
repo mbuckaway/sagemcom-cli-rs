@@ -225,6 +225,21 @@ fn test_cli_root_help_lists_global_flags() {
 }
 
 #[test]
+fn test_cli_help_documents_password_exposure() {
+    // Arrange
+    let argv = ["sagemcom", "--help"];
+
+    // Act
+    let help = Cli::try_parse_from(argv)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("process list"));
+}
+
+#[test]
 fn test_cli_get_help_exits_zero() {
     // Arrange
     let argv = ["sagemcom", "get", "--help"];
@@ -299,8 +314,28 @@ fn test_cli_config_flags_carry_host_user_and_password() {
             host: Some("h".to_owned()),
             user: Some("u".to_owned()),
             password: Some("p".to_owned()),
+            ..ConfigFlags::default()
         }
     );
+}
+
+#[test]
+fn test_cli_config_flags_carry_output_and_tls() {
+    // Arrange
+    let global = GlobalArgs {
+        output: Some(Format::Tsv),
+        ca_cert: Some(PathBuf::from("ca.pem")),
+        insecure: true,
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let flags = global.config_flags();
+
+    // Assert
+    assert_eq!(flags.output, Some(Format::Tsv));
+    assert_eq!(flags.ca_cert, Some(PathBuf::from("ca.pem")));
+    assert!(flags.insecure);
 }
 
 #[test]
@@ -534,6 +569,9 @@ fn resolved_config(password: Option<&str>) -> ResolvedConfig {
             user: "flag-user".to_owned(),
         },
         password: password.map(str::to_owned),
+        output_format: None,
+        ca_cert: None,
+        insecure: false,
     }
 }
 

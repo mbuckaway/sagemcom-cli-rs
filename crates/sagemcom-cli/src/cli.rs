@@ -22,7 +22,8 @@ const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Select one output format.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Write compact JSON.
     #[default]
@@ -199,7 +200,8 @@ pub struct GlobalArgs {
     #[arg(short = 'u', long, value_name = "NAME", global = true)]
     pub user: Option<String>,
 
-    /// Set the GUI password. Prefer an environment variable or a .env file.
+    /// Set the GUI password. The value is visible in the process list. Prefer
+    /// an environment variable or a .env file.
     #[arg(long, short = 'p', value_name = "PASSWORD", global = true)]
     pub password: Option<String>,
 
@@ -317,6 +319,9 @@ impl GlobalArgs {
             host: self.host.clone(),
             user: self.user.clone(),
             password: self.password.clone(),
+            output: self.output,
+            ca_cert: self.ca_cert.clone(),
+            insecure: self.insecure,
         }
     }
 
@@ -439,11 +444,7 @@ where
 fn resolve_config(global: &GlobalArgs) -> Result<ResolvedConfig, CliError> {
     config::resolve(
         global.config_flags(),
-        LayeredSources::new(
-            &config::process_env,
-            global.env_file.as_deref(),
-            global.config.as_deref(),
-        ),
+        &LayeredSources::from_process(global.env_file.as_deref(), global.config.as_deref()),
     )
 }
 
