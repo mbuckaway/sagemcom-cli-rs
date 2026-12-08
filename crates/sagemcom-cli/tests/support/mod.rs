@@ -40,6 +40,9 @@ const XPATH_VALUE: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/xpath_value.json"
 ));
 
+/// Hold a synthesized object `getValue` reply for the pretty-output test.
+const XPATH_VALUE_OBJECT: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DeviceInfo","parameters":{"value":{"serial":"A1B2","up":true}}}]}],"events":[]}}"#;
+
 /// Hold the committed `login_auth_error` fixture.
 const LOGIN_AUTH_ERROR: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -64,6 +67,8 @@ pub enum Fixture {
     LoggedOut,
     /// Answer a `getValue` action with the committed `xpath_value` fixture.
     XpathValue,
+    /// Answer a `getValue` action with a synthesized object value.
+    XpathValueObject,
 }
 
 impl Fixture {
@@ -75,6 +80,7 @@ impl Fixture {
             Self::LoginAuthError => LOGIN_AUTH_ERROR,
             Self::LoggedOut => LOGGED_OUT,
             Self::XpathValue => XPATH_VALUE,
+            Self::XpathValueObject => XPATH_VALUE_OBJECT,
         }
     }
 }
@@ -117,6 +123,8 @@ struct Shared {
     mode: Arc<Mutex<Mode>>,
     /// Set the reply body for a `logIn` action.
     login_reply: Arc<Mutex<Fixture>>,
+    /// Set an optional reply body override for a `getValue` action.
+    get_reply: Arc<Mutex<Option<Fixture>>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
@@ -232,6 +240,11 @@ impl FakeModem {
         *lock(&self.shared.login_reply) = fixture;
     }
 
+    /// Override the reply body for a `getValue` action.
+    pub fn set_get_reply(&mut self, fixture: Fixture) {
+        *lock(&self.shared.get_reply) = Some(fixture);
+    }
+
     /// Require every request to carry the auth key of this credential.
     ///
     /// A request whose `auth-key` does not match the SHA512 formula is
@@ -279,7 +292,8 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
         record_request(&shared, record);
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply)) else {
+    let get_reply = *lock(&shared.get_reply);
+    let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply), get_reply) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -331,11 +345,11 @@ fn record_request(shared: &Shared, record: RecordedRequest) {
 }
 
 /// Select the reply fixture for one action method.
-fn fixture_for(method: &str, login_reply: Fixture) -> Option<Fixture> {
+fn fixture_for(method: &str, login_reply: Fixture, get_reply: Option<Fixture>) -> Option<Fixture> {
     match method {
         "logIn" => Some(login_reply),
         "logOut" => Some(Fixture::LoggedOut),
-        "getValue" => Some(Fixture::XpathValue),
+        "getValue" => Some(get_reply.unwrap_or(Fixture::XpathValue)),
         _ => None,
     }
 }

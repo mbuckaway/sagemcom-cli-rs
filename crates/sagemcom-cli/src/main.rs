@@ -4,24 +4,24 @@
 
 //! Run one `sagemcom` command.
 //!
-//! On success the command writes compact JSON to stdout and exits 0. On
-//! failure it writes the `{"error":{…}}` envelope to stderr and exits with the
-//! code that [`exit::exit_code`] maps. The error type names are the lower snake
-//! case strings of [`exit::error_type`]; the message never holds the password
-//! or the auth key.
+//! On success the command writes the rendered text to stdout, any warnings to
+//! stderr first, and exits 0. An empty text writes nothing. On failure it writes
+//! the `{"error":{…}}` envelope to stderr and exits with the code that
+//! [`exit::exit_code`] maps. The error type names are the lower snake case
+//! strings of [`exit::error_type`]; the message never holds the password or the
+//! auth key.
 
 use std::io;
 use std::process::ExitCode;
 
 use clap::Parser;
-use serde_json::Value;
 
 pub mod cli;
 pub mod config;
 pub mod exit;
 pub mod output;
 
-use cli::{Cli, CliError, run};
+use cli::{Cli, CliError, RunOutput, run};
 
 #[cfg(test)]
 mod tests;
@@ -36,23 +36,37 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     match runtime.block_on(run(cli)) {
-        Ok(value) => write_result(&value),
+        Ok(result) => write_run_output(&result),
         Err(error) => write_error(&error),
     }
 }
 
-/// Write the compact JSON result to stdout.
+/// Write the warnings to stderr, then the text to stdout.
 ///
 /// A write that fails for any reason other than a closed pipe exits 1, the
 /// `DESIGN.md` §12.3 unexpected code. No command error maps to 1.
-fn write_result(value: &Value) -> ExitCode {
-    write_result_to(&mut io::stdout(), value)
+fn write_run_output(run_output: &RunOutput) -> ExitCode {
+    write_run_output_to(&mut io::stdout(), &mut io::stderr(), run_output)
 }
 
-/// Write the compact JSON result to one writer.
-fn write_result_to(writer: &mut impl io::Write, value: &Value) -> ExitCode {
-    let text = output::render_json(value);
-    match output::write_stdout(writer, &text) {
+/// Write one run output to the given streams.
+fn write_run_output_to(
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+    run_output: &RunOutput,
+) -> ExitCode {
+    for warning in &run_output.warnings {
+        let text = format!("{warning}\n");
+        if let Err(error) = output::write_stderr(stderr, &text)
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return ExitCode::FAILURE;
+        }
+    }
+    if run_output.text.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    match output::write_stdout(stdout, &run_output.text) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,

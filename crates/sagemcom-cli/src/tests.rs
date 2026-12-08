@@ -3,9 +3,7 @@
 use std::io;
 use std::process::ExitCode;
 
-use serde_json::json;
-
-use crate::cli::CliError;
+use crate::cli::{CliError, RunOutput};
 
 /// Report one fixed I/O failure from every write.
 struct FailingWriter {
@@ -34,45 +32,145 @@ fn test_cli_package_is_named_for_the_binary() {
     assert_eq!(actual, expected);
 }
 
-#[test]
-fn test_main_write_result_writes_json_to_stdout() {
-    // Arrange
-    let mut writer = Vec::new();
-
-    // Act
-    let code = super::write_result_to(&mut writer, &json!({"serial": "A1B2"}));
-
-    // Assert
-    assert_eq!(code, ExitCode::SUCCESS);
-    assert_eq!(writer, b"{\"serial\":\"A1B2\"}\n");
+/// Build one run output from a text and a list of warnings.
+fn run_output(text: &str, warnings: &[&str]) -> RunOutput {
+    RunOutput {
+        text: text.to_owned(),
+        warnings: warnings
+            .iter()
+            .map(|warning| (*warning).to_owned())
+            .collect(),
+    }
 }
 
 #[test]
-fn test_main_write_result_broken_pipe_is_success() {
+fn test_main_write_output_writes_text_to_stdout() {
     // Arrange
-    let mut writer = FailingWriter {
+    let output = run_output("{\"serial\":\"A1B2\"}\n", &[]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(stdout, b"{\"serial\":\"A1B2\"}\n");
+    assert_eq!(stderr, b"");
+}
+
+#[test]
+fn test_main_write_output_empty_text_writes_nothing() {
+    // Arrange
+    let output = run_output("", &[]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(stdout, b"");
+    assert_eq!(stderr, b"");
+}
+
+#[test]
+fn test_main_write_output_writes_warnings_first() {
+    // Arrange
+    let output = run_output("x\n", &["w1", "w2"]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(stderr, b"w1\nw2\n");
+    assert_eq!(stdout, b"x\n");
+}
+
+#[test]
+fn test_main_write_output_warnings_with_empty_text() {
+    // Arrange
+    let output = run_output("", &["w"]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(stdout, b"");
+    assert_eq!(stderr, b"w\n");
+}
+
+#[test]
+fn test_main_write_output_broken_pipe_is_success() {
+    // Arrange
+    let output = run_output("x\n", &[]);
+    let mut stdout = FailingWriter {
+        kind: io::ErrorKind::BrokenPipe,
+    };
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+#[test]
+fn test_main_write_output_other_error_is_failure() {
+    // Arrange
+    let output = run_output("x\n", &[]);
+    let mut stdout = FailingWriter {
+        kind: io::ErrorKind::Other,
+    };
+    let mut stderr = Vec::new();
+
+    // Act
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
+
+    // Assert
+    assert_eq!(code, ExitCode::FAILURE);
+}
+
+#[test]
+fn test_main_write_output_warning_broken_pipe_keeps_success() {
+    // Arrange
+    let output = run_output("x\n", &["w"]);
+    let mut stdout = Vec::new();
+    let mut stderr = FailingWriter {
         kind: io::ErrorKind::BrokenPipe,
     };
 
     // Act
-    let code = super::write_result_to(&mut writer, &json!({"serial": "A1B2"}));
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
 
     // Assert
     assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(stdout, b"x\n");
 }
 
 #[test]
-fn test_main_write_result_other_error_is_failure() {
+fn test_main_write_output_warning_other_error_is_failure() {
     // Arrange
-    let mut writer = FailingWriter {
+    let output = run_output("x\n", &["w"]);
+    let mut stdout = Vec::new();
+    let mut stderr = FailingWriter {
         kind: io::ErrorKind::Other,
     };
 
     // Act
-    let code = super::write_result_to(&mut writer, &json!(1));
+    let code = super::write_run_output_to(&mut stdout, &mut stderr, &output);
 
     // Assert
     assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(stdout, b"");
 }
 
 #[test]

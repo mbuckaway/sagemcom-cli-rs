@@ -327,3 +327,38 @@ fn test_cli_timeout_rejects_zero_and_negative() -> Result<(), Box<dyn std::error
     assert_eq!(codes, [Some(2), Some(2)]);
     Ok(())
 }
+
+#[test]
+fn test_cli_get_output_pretty() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut modem = runtime.block_on(FakeModem::start())?;
+    modem.set_get_reply(Fixture::XpathValueObject);
+    let url = modem.url();
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command.args([
+        "--host",
+        url.as_str(),
+        "--password",
+        "fixture-input", // ggignore — non-secret test fixture
+        "--output",
+        "pretty",
+        "get",
+        "Device/DeviceInfo",
+    ]);
+
+    // Act
+    let output = command.output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"{\n  \"serial\": \"A1B2\",\n  \"up\": true\n}\n"
+    );
+    assert_eq!(output.stderr.as_slice(), b"");
+    Ok(())
+}

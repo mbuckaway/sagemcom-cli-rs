@@ -11,9 +11,11 @@ use serde_json::{Value, json};
 
 use super::{
     Cli, CliError, Command as CliCommand, Format, GlobalArgs, NO_PASSWORD, ResolvedConfig,
-    build_transport, resolve_config, run_with,
+    RunOutput, build_transport, output_options, resolve_config, run, run_resolved, run_with,
+    split_fields,
 };
 use crate::config::{Config, ConfigFlags};
+use crate::output::OutputOptions;
 
 // A throwaway self-signed public test certificate. It was generated with
 // `openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -keyout k.pem
@@ -934,4 +936,258 @@ fn test_cli_command_tree_has_no_stub_leaf() {
 
     // Assert
     assert_eq!(names, expected);
+}
+
+/// Build one resolved configuration with the given output format.
+fn resolved_with_format(format: Option<Format>) -> ResolvedConfig {
+    ResolvedConfig {
+        config: Config {
+            host: "flag-host".to_owned(),
+            user: "flag-user".to_owned(),
+        },
+        password: Some("fixture-input".to_owned()),
+        output_format: format,
+        ca_cert: None,
+        insecure: false,
+    }
+}
+
+/// Build the default output options.
+fn default_options() -> OutputOptions {
+    OutputOptions {
+        format: Format::Json,
+        fields: Vec::new(),
+        where_: Vec::new(),
+        limit: None,
+        show_secrets: false,
+    }
+}
+
+#[test]
+fn test_cli_output_format_flag_wins_over_config() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        output: Some(Format::Tsv),
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(Some(Format::Pretty));
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Tsv);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(Some(Format::Pretty));
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Pretty);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_format_defaults_to_json() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Json);
+    Ok(())
+}
+
+#[test]
+fn test_cli_split_fields_trims() {
+    // Arrange
+    let fields = Some(" a, b ,c ");
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, ["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+}
+
+#[test]
+fn test_cli_split_fields_absent_is_empty() {
+    // Arrange
+    let fields = None;
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, Vec::<String>::new());
+}
+
+#[test]
+fn test_cli_split_fields_empty_field_is_kept() {
+    // Arrange: the oracle splits and strips, without dropping an empty field.
+    let fields = Some("");
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, [String::new()]);
+}
+
+#[test]
+fn test_cli_output_options_carry_filter_limit_and_secrets() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs {
+        where_: vec!["a=1".to_owned(), "b!=2".to_owned()],
+        limit: Some(3),
+        show_secrets: true,
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.where_.len(), 2);
+    assert_eq!(options.limit, Some(3));
+    assert!(options.show_secrets);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_bad_where_is_usage() {
+    // Arrange
+    let global = GlobalArgs {
+        where_: vec!["bad".to_owned()],
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let result = output_options(&global, &resolved);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[tokio::test]
+async fn test_cli_run_resolved_returns_rendered_text() {
+    // Arrange
+    let resolved = resolved_config(Some("fixture-input"));
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+
+    // Act
+    let result = run_resolved(&resolved, command, &default_options(), |_config, _xpath| {
+        fetched(Ok(json!({"serial": "A1B2"})))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(RunOutput {
+            text: "{\"serial\":\"A1B2\"}\n".to_owned(),
+            warnings: Vec::new(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_cli_run_resolved_applies_pretty() {
+    // Arrange
+    let resolved = resolved_config(Some("fixture-input"));
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+    let options = OutputOptions {
+        format: Format::Pretty,
+        ..default_options()
+    };
+
+    // Act
+    let result = run_resolved(&resolved, command, &options, |_config, _xpath| {
+        fetched(Ok(json!({"serial": "A1B2"})))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(
+        result.map(|output| output.text),
+        Ok("{\n  \"serial\": \"A1B2\"\n}\n".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn test_cli_run_resolved_propagates_fetch_error() {
+    // Arrange
+    let resolved = resolved_config(Some("fixture-input"));
+    let command = CliCommand::Get {
+        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    };
+
+    // Act
+    let result = run_resolved(&resolved, command, &default_options(), |_config, _xpath| {
+        fetched(Err(CliError::Api(ApiError::Timeout)))
+    })
+    .await;
+
+    // Assert
+    assert_eq!(result, Err(CliError::Api(ApiError::Timeout)));
+}
+
+#[tokio::test]
+async fn test_cli_run_bad_where_is_usage() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs {
+            where_: vec!["bad".to_owned()],
+            ..GlobalArgs::default()
+        },
+        command: CliCommand::Get {
+            xpath: "Device/X".to_owned(),
+        },
+    };
+
+    // Act
+    let result = run(cli).await;
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[tokio::test]
+async fn test_cli_run_unreadable_config_is_usage() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs {
+            config: Some(std::env::temp_dir()),
+            ..GlobalArgs::default()
+        },
+        command: CliCommand::Get {
+            xpath: "Device/X".to_owned(),
+        },
+    };
+
+    // Act
+    let result = run(cli).await;
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
 }

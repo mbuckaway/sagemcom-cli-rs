@@ -14,6 +14,7 @@ use sagemcom_api::{
 use serde_json::Value;
 
 use crate::config::{self, ConfigFlags, HiddenPassword, LayeredSources, ResolvedConfig};
+use crate::output::{self, OutputOptions};
 
 /// Set the timeout that applies when `--timeout` is absent.
 const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
@@ -361,19 +362,85 @@ impl CliError {
 const NO_PASSWORD: &str =
     "no password: set SAGEMCOM_PASSWORD (or SAGEMCOM_PW), a .env file, or --password";
 
-/// Run the parsed command and return the value that it read.
+/// Hold the rendered result of one command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutput {
+    /// Set the text for standard output; an empty text writes nothing.
+    pub text: String,
+    /// Hold the warnings to write to standard error first.
+    pub warnings: Vec<String>,
+}
+
+/// Run the parsed command and return its rendered output.
 ///
 /// # Errors
 ///
-/// Return [`CliError`] when the settings cannot be resolved, the transport
-/// cannot be built, no password is available, or the modem request fails.
-pub async fn run(cli: Cli) -> Result<Value, CliError> {
+/// Return [`CliError`] when the settings cannot be resolved, a filter
+/// expression is malformed, the transport cannot be built, no password is
+/// available, or the modem request fails.
+pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
     let Cli { global, command } = cli;
     let resolved = resolve_config(&global)?;
-    run_with(&resolved, command, move |config, xpath| {
+    let options = output_options(&global, &resolved)?;
+    run_resolved(&resolved, command, &options, move |config, xpath| {
         login_and_read(global, config, xpath)
     })
     .await
+}
+
+/// Run one command through the output pipeline with a caller-supplied fetch.
+///
+/// # Errors
+///
+/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
+/// is available, the error that the fetch operation returns, or the pipeline
+/// error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the four arguments are the seam's resolved config, command, output options and fetch"
+)]
+async fn run_resolved<F>(
+    resolved: &ResolvedConfig,
+    command: Command,
+    options: &OutputOptions,
+    fetch: F,
+) -> Result<RunOutput, CliError>
+where
+    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
+{
+    let value = run_with(resolved, command, fetch).await?;
+    Ok(RunOutput {
+        text: output::emit(&value, options)?,
+        warnings: Vec::new(),
+    })
+}
+
+/// Build the output options from the global flags and the resolved config.
+///
+/// A flag wins over `cli.toml`, and `cli.toml` wins over the built-in `json`
+/// default (`DESIGN.md` §12.6).
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a `--where` expression is malformed.
+fn output_options(
+    global: &GlobalArgs,
+    resolved: &ResolvedConfig,
+) -> Result<OutputOptions, CliError> {
+    Ok(OutputOptions {
+        format: global.output.or(resolved.output_format).unwrap_or_default(),
+        fields: split_fields(global.fields.as_deref()),
+        where_: output::parse_where(&global.where_)?,
+        limit: global.limit,
+        show_secrets: global.show_secrets,
+    })
+}
+
+/// Split the comma-separated `--fields` value and trim each field.
+fn split_fields(fields: Option<&str>) -> Vec<String> {
+    fields.map_or_else(Vec::new, |text| {
+        text.split(',').map(str::trim).map(str::to_owned).collect()
+    })
 }
 
 /// Run one command with a caller-supplied fetch operation.
