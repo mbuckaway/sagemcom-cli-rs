@@ -1281,6 +1281,12 @@ fn test_cli_command_tree_has_no_stub_leaf() {
             "describe",
             "commands",
             "paths",
+            // RE8.P1 registers the five raw write tools.
+            "set",
+            "add",
+            "delete",
+            "rpc",
+            "batch",
             "login",
             "logout",
             "status",

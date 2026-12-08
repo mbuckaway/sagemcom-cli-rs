@@ -2731,3 +2731,850 @@ fn test_cli_tree_router_error_exits_four() -> Result<(), Box<dyn std::error::Err
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------- RE8.P1 writes
+
+/// Hold the `set --dry-run` shape fixture.
+const SET_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_set_dry_run.json"
+));
+
+/// Hold the `rpc reboot --dry-run` shape fixture.
+const RPC_REBOOT_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_rpc_reboot_dry_run.json"
+));
+
+/// Hold the `batch --dry-run` shape fixture.
+const BATCH_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_batch_dry_run.json"
+));
+
+/// Return the `payload` member of one shape fixture.
+fn fixture_payload(text: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    value
+        .get("payload")
+        .cloned()
+        .ok_or_else(|| "the fixture has no payload".into())
+}
+
+/// Assert that one run sent no HTTP request at all.
+fn assert_no_requests(runtime: &tokio::runtime::Runtime, modem: &FakeModem) {
+    assert_eq!(runtime.block_on(modem.recording()).len(), 0);
+}
+
+/// Return the one recorded request that carries a method.
+fn one_request<'a>(
+    recorded: &'a [support::RecordedRequest],
+    method: &str,
+) -> Result<&'a support::RecordedRequest, Box<dyn std::error::Error>> {
+    recorded
+        .iter()
+        .find(|request| request.method == method)
+        .ok_or_else(|| format!("no {method} request").into())
+}
+
+/// Write one batch file into the test cache root.
+fn batch_file(
+    cache: &TempCacheRoot,
+    label: &str,
+    text: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let path = cache.path().join(label);
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// Return one path as a command-line argument.
+fn path_arg(path: &Path) -> Result<&str, Box<dyn std::error::Error>> {
+    path.to_str().ok_or_else(|| "the path is not UTF-8".into())
+}
+
+/// Hold one batch with two non-destructive actions.
+const BATCH_MIXED: &str = r#"[
+  {"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":"X"}},
+  {"method":"addChild","xpath":"Device/NAT/PortMappings","parameters":{"value":{"PortMapping":{}}}}
+]"#;
+
+/// Hold one batch with a destructive action.
+const BATCH_DESTRUCTIVE: &str = r#"[
+  {"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":"X"}},
+  {"method":"deleteChild","xpath":"Device/NAT/PortMappings/PortMapping"}
+]"#;
+
+#[test]
+fn test_cli_set_str_emits_a_string_set_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-str")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["set", "Device/Firewall/Config", "5", "-t", "str"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "setValue"), 1);
+    let write = one_request(&recorded, "setValue")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(
+        write.request.pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!("5"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_int_emits_a_number_set_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-int")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["set", "Device/Firewall/Config", "5", "-t", "int"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "setValue")?
+            .request
+            .pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!(5))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_bool_emits_a_boolean_set_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-bool")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["set", "Device/Firewall/Enable", "off", "-t", "bool"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "setValue")?
+            .request
+            .pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!(false))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_json_emits_an_object_set_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-json")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "set",
+            "Device/Firewall/Config",
+            r#"{"Level":"HIGH"}"#,
+            "-t",
+            "json",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "setValue")?
+            .request
+            .pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!({"Level": "HIGH"}))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_auto_emits_a_json_literal() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-auto-literal")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["set", "Device/Firewall/Enable", "true"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "setValue")?
+            .request
+            .pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!(true))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_auto_keeps_plain_text() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-auto-text")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["set", "Device/Firewall/Config", "HIGH"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "setValue")?
+            .request
+            .pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!("HIGH"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-dry-run")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["set", "Device/Firewall/Config", "HIGH", "--dry-run"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(SET_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_invalid_bool_exits_two_and_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-bad-bool")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["set", "Device/Firewall/Enable", "maybe", "-t", "bool"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("not a boolean: maybe")
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_add_emits_an_add_child_action() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-add")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "add",
+            "Device/NAT/PortMappings",
+            r#"{"PortMapping":{"Description":"x"}}"#,
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "addChild"), 1);
+    let write = one_request(&recorded, "addChild")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(
+        write.request.pointer("/request/actions/0/parameters/value"),
+        Some(&serde_json::json!({"PortMapping": {"Description": "x"}}))
+    );
+    assert_eq!(
+        write.request.pointer("/request/actions/0/parameters/uid"),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_add_with_uid_adds_the_uid_parameter() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-add-uid")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "add",
+            "Device/NAT/PortMappings",
+            r#"{"PortMapping":{"Description":"x"}}"#,
+            "--uid",
+            "3",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "addChild")?
+            .request
+            .pointer("/request/actions/0/parameters/uid"),
+        Some(&serde_json::json!(3))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_add_invalid_json_exits_two_and_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-add-bad-json")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["add", "Device/NAT/PortMappings", "not-json"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_delete_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-delete-confirm")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["delete", "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope,
+        serde_json::json!({
+            "error": {
+                "type": "confirmation_required",
+                "message": "delete is destructive; re-run with --yes (or --dry-run to preview)",
+                "actions": [{
+                    "method": "deleteChild",
+                    "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]",
+                }],
+            }
+        })
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_delete_with_yes_sends_exactly_one_action() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-delete-yes")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "delete",
+            "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]",
+            "--yes",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_writes(&recorded), 1);
+    let write = one_request(&recorded, "deleteChild")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(
+        write.xpath.as_deref(),
+        Some("Device/NAT/PortMappings/PortMapping[@uid=\"3\"]")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_delete_dry_run_sends_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-delete-dry-run")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "delete",
+            "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]",
+            "--dry-run",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "deleteChild",
+                "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]",
+            }],
+        })
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_key_value_parameters() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-kv")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["rpc", "Device", "nslookup", "Host=example.com", "Port=53"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "nslookup"), 1);
+    assert_eq!(
+        one_request(&recorded, "nslookup")?
+            .request
+            .pointer("/request/actions/0/parameters"),
+        Some(&serde_json::json!({"Host": "example.com", "Port": 53}))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_json_parameters() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-json")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "rpc",
+            "Device",
+            "nslookup",
+            "--json",
+            r#"{"Host":"example.com","Count":2}"#,
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "nslookup")?
+            .request
+            .pointer("/request/actions/0/parameters"),
+        Some(&serde_json::json!({"Host": "example.com", "Count": 2}))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_invalid_pair_exits_two_and_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-bad-pair")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "nslookup", "Host"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_reboot_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-reboot-confirm")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "reboot"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope,
+        serde_json::json!({
+            "error": {
+                "type": "confirmation_required",
+                "message": "reboot is destructive; re-run with --yes (or --dry-run to preview)",
+                "actions": [{
+                    "method": "reboot",
+                    "xpath": "Device",
+                    "parameters": {"source": "GUI"},
+                }],
+            }
+        })
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_reboot_dry_run_sends_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-reboot-dry-run")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "reboot", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(RPC_REBOOT_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_reports_per_action_outcomes() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the second action is overridden to fail.
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_write_reply_for(
+        "addChild",
+        "Device/NAT/PortMappings",
+        Fixture::XpathUnknownPathError,
+    );
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-batch-mixed")?;
+    let path = batch_file(&cache, "batch.json", BATCH_MIXED)?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!([
+            {
+                "method": "setValue",
+                "xpath": "Device/DeviceInfo/SerialNumber",
+                "ok": true,
+                "parameters": {},
+            },
+            {
+                "method": "addChild",
+                "xpath": "Device/NAT/PortMappings",
+                "ok": false,
+                "error": {"code": 16_777_221, "description": "XMO_UNKNOWN_PATH_ERR"},
+            },
+        ])
+    );
+    let recorded = runtime.block_on(modem.recording());
+    let batch = recorded
+        .iter()
+        .find(|request| request.action_count == 2)
+        .ok_or("one two-action request")?;
+    assert_eq!(batch.methods, ["setValue", "addChild"]);
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_destructive_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-batch-confirm")?;
+    let path = batch_file(&cache, "batch.json", BATCH_DESTRUCTIVE)?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope,
+        serde_json::json!({
+            "error": {
+                "type": "confirmation_required",
+                "message": "batch contains destructive actions; re-run with --yes",
+            }
+        })
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-batch-dry-run")?;
+    let path = batch_file(&cache, "batch.json", BATCH_DRY_RUN_ACTIONS)?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?, "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(BATCH_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+/// Hold the action array that the batch dry-run fixture previews.
+const BATCH_DRY_RUN_ACTIONS: &str = r#"[
+  {"method":"setValue","xpath":"Device/DeviceInfo/SerialNumber","parameters":{"value":"X"}},
+  {"method":"deleteChild","xpath":"Device/NAT/PortMappings/PortMapping"}
+]"#;
+
+#[test]
+fn test_cli_batch_non_array_exits_two_and_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-batch-non-array")?;
+    let path = batch_file(&cache, "batch.json", r#"{"method":"setValue"}"#)?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stderr)?
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("batch input must be a JSON array of actions")
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_missing_file_exits_two_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-batch-missing")?;
+    let path = cache.path().join("missing.json");
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_request_error_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a cached session skips the login, so the write request fails.
+    let (_runtime, mut modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-set-request-error")?;
+    let login = run_login(&cache, &url)?;
+    assert_eq!(login.status.code(), Some(0));
+    modem.set_mode(support::Mode::Status500);
+
+    // Act
+    let output = run_leaf(&cache, &url, &["set", "Device/Firewall/Config", "HIGH"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("router")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_invalid_json_exits_two_and_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-bad-json")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["rpc", "Device", "nslookup", "--json", "{bad"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_reinitialize_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-reinitialize-confirm")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "reinitialize"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("reinitialize is destructive; re-run with --yes (or --dry-run to preview)")
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_empty_json_falls_back_to_key_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle treats an empty `--json` as absent (`cli.py:432`).
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-empty-json")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "rpc",
+            "Device",
+            "nslookup",
+            "--json",
+            "",
+            "Host=example.com",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        one_request(&recorded, "nslookup")?
+            .request
+            .pointer("/request/actions/0/parameters"),
+        Some(&serde_json::json!({"Host": "example.com"}))
+    );
+    Ok(())
+}

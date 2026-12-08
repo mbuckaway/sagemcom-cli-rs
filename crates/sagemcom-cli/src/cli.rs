@@ -40,6 +40,22 @@ pub enum Format {
     Raw,
 }
 
+/// Select how one `set` value is parsed (`cli.py:379-387`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ValueKind {
+    /// Parse a JSON literal, or keep the raw text.
+    #[default]
+    Auto,
+    /// Keep the raw text.
+    Str,
+    /// Parse an integer.
+    Int,
+    /// Parse a boolean.
+    Bool,
+    /// Parse JSON.
+    Json,
+}
+
 /// Parse one positive, finite number of seconds.
 fn parse_timeout(value: &str) -> Result<f64, String> {
     let seconds: f64 = value
@@ -139,6 +155,86 @@ pub enum Command {
             help = "Set the terms that every catalog match must contain."
         )]
         terms: Vec<String>,
+    },
+    /// Write one leaf value.
+    #[command(about = "Write one leaf value with setValue.")]
+    Set {
+        /// Set the path to write.
+        #[arg(value_name = "XPATH", help = "Set the leaf XPath expression to write.")]
+        xpath: String,
+        /// Set the value to write.
+        #[arg(value_name = "VALUE", help = "Set the value to write.")]
+        value: String,
+        /// Select how the value is parsed.
+        #[arg(
+            short = 't',
+            long = "type",
+            value_name = "KIND",
+            value_enum,
+            default_value_t = ValueKind::Auto,
+            help = "Parse VALUE as auto, str, int, bool or json."
+        )]
+        kind: ValueKind,
+    },
+    /// Add one child node.
+    #[command(about = "Add one child node with addChild.")]
+    Add {
+        /// Set the parent path.
+        #[arg(value_name = "XPATH", help = "Set the parent list XPath expression.")]
+        xpath: String,
+        /// Set the JSON value of the new child.
+        #[arg(
+            value_name = "VALUE_JSON",
+            help = "Set the JSON value of the new child."
+        )]
+        value_json: String,
+        /// Set an explicit uid for the new child.
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Set an explicit uid for the new child."
+        )]
+        uid: Option<i64>,
+    },
+    /// Delete one child node.
+    #[command(about = "Delete one child node with deleteChild.")]
+    Delete {
+        /// Set the path to delete.
+        #[arg(value_name = "XPATH", help = "Set the XPath expression to delete.")]
+        xpath: String,
+    },
+    /// Call one RPC method.
+    #[command(about = "Call one RPC method on an XPath expression.")]
+    Rpc {
+        /// Set the target path.
+        #[arg(value_name = "XPATH", help = "Set the XPath expression to call.")]
+        xpath: String,
+        /// Set the method name.
+        #[arg(value_name = "METHOD", help = "Set the RPC method name.")]
+        method: String,
+        /// Set one parameter as key=value.
+        #[arg(
+            value_name = "KEY=VAL",
+            help = "Set one parameter as key=value. Repeatable."
+        )]
+        params: Vec<String>,
+        /// Set all parameters as a JSON object.
+        #[arg(
+            long = "json",
+            value_name = "JSON",
+            help = "Set all parameters as a JSON object."
+        )]
+        params_json: Option<String>,
+    },
+    /// Send a batch of actions from a file.
+    #[command(about = "Send a JSON array of actions in one request.")]
+    Batch {
+        /// Set the file that holds the action array.
+        #[arg(
+            value_name = "FILE",
+            help = "Set the file that holds a JSON array of actions."
+        )]
+        file: PathBuf,
     },
     /// Verify the credentials and open a session.
     #[command(about = "Verify the credentials and open a session.")]
@@ -632,6 +728,7 @@ pub(crate) struct RunContext<'a> {
 /// Return the error of the command handler.
 #[expect(
     clippy::cognitive_complexity,
+    clippy::too_many_lines,
     reason = "the flat dispatch table mirrors the registered command tree"
 )]
 async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput, CliError> {
@@ -641,6 +738,25 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Describe { xpaths } => crate::commands::run_describe(context, &xpaths).await,
         Command::Commands => crate::commands::run_commands(context),
         Command::Paths { terms } => crate::commands::run_paths(context, &terms),
+        Command::Set { xpath, value, kind } => {
+            crate::commands::run_set(context, &xpath, &value, kind).await
+        }
+        Command::Add {
+            xpath,
+            value_json,
+            uid,
+        } => crate::commands::run_add(context, &xpath, &value_json, uid).await,
+        Command::Delete { xpath } => crate::commands::run_delete(context, &xpath).await,
+        Command::Rpc {
+            xpath,
+            method,
+            params,
+            params_json,
+        } => {
+            crate::commands::run_rpc(context, &xpath, &method, &params, params_json.as_deref())
+                .await
+        }
+        Command::Batch { file } => crate::commands::run_batch(context, &file).await,
         Command::Login => run_login(context).await,
         Command::Logout => run_logout(context).await,
         Command::Status => crate::commands::run_status(context).await,

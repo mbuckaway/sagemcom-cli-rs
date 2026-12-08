@@ -11,9 +11,10 @@
 //! inner keys stay as the wire spells them; a typed summary keeps the model's
 //! field names.
 //!
-//! No command here sends a write action. `leds` registers the read form only;
-//! the `system logs --save` path writes a local file, never the modem; RE8
-//! adds the write surface.
+//! The raw write tools (`set`, `add`, `delete`, `rpc`, `batch`) share one gate:
+//! a `--dry-run` previews the actions without opening a session, a destructive
+//! action without `--yes` returns the confirmation error, and every other run
+//! sends one action batch (`cli.py:129-146,376-462`).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -28,8 +29,8 @@ use serde_json::{Map, Value, json};
 
 use crate::cache::SessionCache;
 use crate::cli::{
-    BuiltClient, Cli, CliError, RunContext, RunOutput, build_client, clear_cache, clears_cache,
-    finish, save_session,
+    BuiltClient, Cli, CliError, RunContext, RunOutput, ValueKind, build_client, clear_cache,
+    clears_cache, finish, save_session,
 };
 use crate::output;
 
@@ -2562,6 +2563,431 @@ pub(crate) fn run_paths(
     Err(CliError::Api(ApiError::UnknownPath(
         "catalog unavailable".to_owned(),
     )))
+}
+
+// ---------------------------------------------------------------- writes
+
+/// Name the batch gate in its confirmation message (`cli.py:460`).
+const BATCH_WHAT: &str = "batch";
+
+/// Select the options of one write run (`cli.py:129-140`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WriteGate {
+    /// Set whether the run previews its actions instead of sending them.
+    pub(crate) dry_run: bool,
+    /// Set whether the caller confirmed a destructive action.
+    pub(crate) yes: bool,
+    /// Set the name that the confirmation message uses.
+    pub(crate) what: String,
+}
+
+impl WriteGate {
+    /// Build the gate from the global flags.
+    fn from_context(context: &RunContext<'_>, what: &str) -> Self {
+        Self {
+            dry_run: context.global.dry_run,
+            yes: context.global.yes,
+            what: what.to_owned(),
+        }
+    }
+
+    /// Return the confirmation message for a destructive action.
+    fn message(&self) -> String {
+        if self.what == BATCH_WHAT {
+            return "batch contains destructive actions; re-run with --yes".to_owned();
+        }
+        format!(
+            "{} is destructive; re-run with --yes (or --dry-run to preview)",
+            self.what
+        )
+    }
+}
+
+/// Return whether one method needs explicit confirmation (`cli.py:433`).
+pub(crate) fn is_destructive(method: &str) -> bool {
+    matches!(method, "deleteChild" | "reboot" | "reinitialize")
+}
+
+/// Render the dry-run preview or raise the confirmation error.
+///
+/// The preview comes first, because the oracle previews a destructive action
+/// without `--yes` (`cli.py:129-140`).
+fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, CliError> {
+    if gate.dry_run {
+        return write_preview(actions).map(Some);
+    }
+    let destructive = actions
+        .iter()
+        .any(|action| is_destructive(action_method(action)));
+    if destructive && !gate.yes {
+        let actions = if gate.what == BATCH_WHAT {
+            Value::Null
+        } else {
+            write_action_values(actions)?
+        };
+        return Err(CliError::Confirmation {
+            message: gate.message(),
+            actions,
+        });
+    }
+    Ok(None)
+}
+
+/// Build the `{dry_run:true,actions:[...]}` preview (`cli.py:131-133`).
+fn write_preview(actions: &[Action]) -> Result<Value, CliError> {
+    Ok(json!({"dry_run": true, "actions": write_action_values(actions)?}))
+}
+
+/// Serialize the actions the way the oracle prints them.
+fn write_action_values(actions: &[Action]) -> Result<Value, CliError> {
+    serde_json::to_value(actions)
+        .map_err(|error| CliError::Usage(format!("cannot render the actions: {error}")))
+}
+
+/// Return the wire method of one action.
+fn action_method(action: &Action) -> &str {
+    match action {
+        Action::GetValue { .. } => "getValue",
+        Action::SetValue { .. } => "setValue",
+        Action::AddChild { .. } => "addChild",
+        Action::DeleteChild { .. } => "deleteChild",
+        Action::Rpc { method, .. } => method,
+        Action::Login { .. } => "logIn",
+        Action::Logout => "logOut",
+    }
+}
+
+/// Build the `{ok:true}` payload of a successful write (`cli.py:141-146`).
+fn write_payload(outcomes: &[ActionOutcome]) -> Result<Value, CliError> {
+    if let Some(failed) = outcomes.iter().find(|outcome| !outcome.ok) {
+        return Err(CliError::Api(action_error(failed)));
+    }
+    let extra = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.parameters.as_ref())
+        .filter(|parameters| is_truthy(parameters))
+        .collect::<Vec<&Value>>();
+    let mut payload = Map::new();
+    payload.insert("ok".to_owned(), Value::Bool(true));
+    match extra.as_slice() {
+        [] => {}
+        [only] => {
+            payload.insert("result".to_owned(), (*only).clone());
+        }
+        many => {
+            payload.insert(
+                "result".to_owned(),
+                Value::Array(many.iter().map(|value| (*value).clone()).collect()),
+            );
+        }
+    }
+    Ok(Value::Object(payload))
+}
+
+/// Project one batch outcome the way the oracle does (`cli.py:461-462`).
+fn outcome_row(outcome: &ActionOutcome) -> Value {
+    let mut row = Map::new();
+    row.insert("method".to_owned(), Value::String(outcome.method.clone()));
+    row.insert(
+        "xpath".to_owned(),
+        outcome.xpath.clone().map_or(Value::Null, Value::String),
+    );
+    row.insert("ok".to_owned(), Value::Bool(outcome.ok));
+    if !outcome.ok {
+        let (code, description) = outcome.error.as_ref().map_or((None, None), |error| {
+            (error.code, error.description.clone())
+        });
+        row.insert(
+            "error".to_owned(),
+            json!({
+                "code": code.map_or(Value::Null, Value::from),
+                "description": description.map_or(Value::Null, Value::String),
+            }),
+        );
+    } else if outcome.method == "getValue" {
+        row.insert(
+            "value".to_owned(),
+            outcome.value.clone().unwrap_or(Value::Null),
+        );
+    } else {
+        row.insert(
+            "parameters".to_owned(),
+            outcome.parameters.clone().unwrap_or_else(|| json!({})),
+        );
+    }
+    Value::Object(row)
+}
+
+/// Parse one `set` value the way the oracle does (`cli.py:170-188`).
+pub(crate) fn parse_value(raw: &str, kind: ValueKind) -> Result<Value, CliError> {
+    match kind {
+        ValueKind::Str => Ok(Value::String(raw.to_owned())),
+        ValueKind::Int => raw
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| CliError::Usage(format!("not an integer: {raw}"))),
+        ValueKind::Bool => parse_bool(raw),
+        ValueKind::Json => {
+            serde_json::from_str(raw).map_err(|error| CliError::Usage(error.to_string()))
+        }
+        ValueKind::Auto => {
+            Ok(serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned())))
+        }
+    }
+}
+
+/// Parse one boolean word the way the oracle does (`cli.py:176-181`).
+fn parse_bool(raw: &str) -> Result<Value, CliError> {
+    match raw.to_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(Value::Bool(true)),
+        "0" | "false" | "no" | "off" => Ok(Value::Bool(false)),
+        _ => Err(CliError::Usage(format!("not a boolean: {raw}"))),
+    }
+}
+
+/// Parse the `KEY=VAL` RPC parameters (`cli.py:191-198`).
+pub(crate) fn parse_kv(pairs: &[String]) -> Result<Value, CliError> {
+    let mut parameters = Map::new();
+    for pair in pairs {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(CliError::Usage(format!("expected key=value, got {pair}")));
+        };
+        parameters.insert(key.to_owned(), parse_value(value, ValueKind::Auto)?);
+    }
+    Ok(Value::Object(parameters))
+}
+
+/// Parse the actions of one batch file (`cli.py:449-455`).
+pub(crate) fn parse_batch_actions(value: &Value) -> Result<Vec<Action>, CliError> {
+    let Value::Array(items) = value else {
+        return Err(CliError::Usage(
+            "batch input must be a JSON array of actions".to_owned(),
+        ));
+    };
+    items.iter().map(parse_batch_action).collect()
+}
+
+/// Parse one batch action object.
+fn parse_batch_action(item: &Value) -> Result<Action, CliError> {
+    let Some(method) = item.get("method").and_then(Value::as_str) else {
+        return Err(CliError::Usage(
+            "each batch action needs a method".to_owned(),
+        ));
+    };
+    let xpath = item
+        .get("xpath")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let parameters = item.get("parameters");
+    let options = item.get("options").cloned();
+    match method {
+        "getValue" => Ok(Action::get_value_with_options(xpath, options)),
+        "setValue" => Ok(Action::set_value_with_options(
+            xpath,
+            batch_value(parameters)?,
+            options,
+        )),
+        "addChild" => {
+            let value = batch_value(parameters)?;
+            let uid = parameters
+                .and_then(|parameters| parameters.get("uid"))
+                .and_then(Value::as_i64);
+            Ok(Action::add_child(xpath, value, uid))
+        }
+        "deleteChild" => Ok(Action::delete_child(xpath)),
+        _ => Ok(Action::rpc(Some(xpath), method, parameters.cloned())),
+    }
+}
+
+/// Return the `value` of one batch action's parameters.
+fn batch_value(parameters: Option<&Value>) -> Result<Value, CliError> {
+    parameters
+        .and_then(|parameters| parameters.get("value"))
+        .cloned()
+        .ok_or_else(|| {
+            CliError::Usage("a setValue or addChild action needs parameters.value".to_owned())
+        })
+}
+
+/// Run `set XPATH VALUE [-t KIND] [--dry-run]` (`cli.py:376-394`).
+///
+/// # Errors
+///
+/// Return the parse, client-build, login, write or pipeline error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the four arguments are the oracle's set arguments"
+)]
+pub(crate) async fn run_set(
+    context: &RunContext<'_>,
+    xpath: &str,
+    value: &str,
+    kind: ValueKind,
+) -> Result<RunOutput, CliError> {
+    let value = parse_value(value, kind)?;
+    let actions = vec![Action::set_value(xpath, value)];
+    Session::write(context, actions, WriteGate::from_context(context, "set")).await
+}
+
+/// Run `add XPATH VALUE_JSON [--uid N] [--dry-run]` (`cli.py:395-405`).
+///
+/// # Errors
+///
+/// Return the JSON parse, client-build, login, write or pipeline error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the four arguments are the oracle's add arguments"
+)]
+pub(crate) async fn run_add(
+    context: &RunContext<'_>,
+    xpath: &str,
+    value_json: &str,
+    uid: Option<i64>,
+) -> Result<RunOutput, CliError> {
+    let value =
+        serde_json::from_str(value_json).map_err(|error| CliError::Usage(error.to_string()))?;
+    let actions = vec![Action::add_child(xpath, value, uid)];
+    Session::write(context, actions, WriteGate::from_context(context, "add")).await
+}
+
+/// Run `delete XPATH [--dry-run] [--yes]` (`cli.py:406-415`).
+///
+/// # Errors
+///
+/// Return the confirmation, client-build, login, write or pipeline error.
+pub(crate) async fn run_delete(
+    context: &RunContext<'_>,
+    xpath: &str,
+) -> Result<RunOutput, CliError> {
+    let actions = vec![Action::delete_child(xpath)];
+    Session::write(context, actions, WriteGate::from_context(context, "delete")).await
+}
+
+/// Run `rpc XPATH METHOD [KEY=VAL...] [--json JSON] [--dry-run] [--yes]`
+/// (`cli.py:416-441`).
+///
+/// # Errors
+///
+/// Return the parameter parse, confirmation, client-build, login, write or
+/// pipeline error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the five arguments are the oracle's rpc arguments"
+)]
+pub(crate) async fn run_rpc(
+    context: &RunContext<'_>,
+    xpath: &str,
+    method: &str,
+    params: &[String],
+    params_json: Option<&str>,
+) -> Result<RunOutput, CliError> {
+    let parameters = match params_json.filter(|text| !text.is_empty()) {
+        Some(text) => {
+            serde_json::from_str(text).map_err(|error| CliError::Usage(error.to_string()))?
+        }
+        None => parse_kv(params)?,
+    };
+    let parameters = if method == "reboot" {
+        json!({"source": "GUI"})
+    } else {
+        parameters
+    };
+    let actions = vec![Action::rpc(Some(xpath), method, Some(parameters))];
+    Session::write(context, actions, WriteGate::from_context(context, method)).await
+}
+
+/// Run `batch FILE [--dry-run] [--yes]` (`cli.py:442-462`).
+///
+/// # Errors
+///
+/// Return the file-read, JSON parse, confirmation, client-build, login, write
+/// or pipeline error.
+pub(crate) async fn run_batch(
+    context: &RunContext<'_>,
+    path: &Path,
+) -> Result<RunOutput, CliError> {
+    let text = read_batch_file(path).await?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|error| CliError::Usage(error.to_string()))?;
+    let actions = parse_batch_actions(&value)?;
+    Session::batch(
+        context,
+        actions,
+        WriteGate::from_context(context, BATCH_WHAT),
+    )
+    .await
+}
+
+/// Read one batch file without blocking the async runtime.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the file cannot be read.
+async fn read_batch_file(path: &Path) -> Result<String, CliError> {
+    let target = path.to_path_buf();
+    let label = path.display().to_string();
+    tokio::task::spawn_blocking(move || std::fs::read_to_string(&target))
+        .await
+        .map_err(|error| CliError::Usage(format!("cannot read {label}: {error}")))?
+        .map_err(|error| CliError::Usage(format!("cannot read {label}: {error}")))
+}
+
+impl Session {
+    /// Send one write batch, or render its preview or confirmation error.
+    ///
+    /// The dry-run preview comes before the `--yes` check, because the oracle
+    /// previews a destructive action without confirmation (`cli.py:129-140`).
+    /// A write that the caller did not confirm never opens a session, so it
+    /// sends no HTTP request.
+    ///
+    /// # Errors
+    ///
+    /// Return the confirmation, client-build, login, write or pipeline error.
+    async fn write(
+        context: &RunContext<'_>,
+        actions: Vec<Action>,
+        gate: WriteGate,
+    ) -> Result<RunOutput, CliError> {
+        let Some(preview) = write_gate(&actions, &gate)? else {
+            let mut session = Self::open(context).await?;
+            let outcomes = session.execute(actions).await?;
+            let payload = write_payload(&outcomes)?;
+            return session.render(context, &payload);
+        };
+        finish(&preview, Vec::new(), context.options)
+    }
+
+    /// Send one batch and render one row per action (`cli.py:456-462`).
+    ///
+    /// # Errors
+    ///
+    /// Return the confirmation, client-build, login, write or pipeline error.
+    async fn batch(
+        context: &RunContext<'_>,
+        actions: Vec<Action>,
+        gate: WriteGate,
+    ) -> Result<RunOutput, CliError> {
+        let Some(preview) = write_gate(&actions, &gate)? else {
+            let mut session = Self::open(context).await?;
+            let outcomes = session.execute(actions).await?;
+            let rows = Value::Array(outcomes.iter().map(outcome_row).collect());
+            return session.render(context, &rows);
+        };
+        finish(&preview, Vec::new(), context.options)
+    }
+
+    /// Send one write batch and return one outcome per sent action.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn execute(&mut self, actions: Vec<Action>) -> Result<Vec<ActionOutcome>, CliError> {
+        match self.client.execute_actions(actions).await {
+            Ok(outcomes) => Ok(outcomes),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
 }
 
 #[cfg(test)]

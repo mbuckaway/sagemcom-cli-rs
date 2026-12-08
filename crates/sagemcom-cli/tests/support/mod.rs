@@ -485,6 +485,8 @@ struct Shared {
     default_get_reply: Arc<Mutex<Option<Fixture>>>,
     /// Set one reply body per `getValue` xpath.
     get_replies: Arc<Mutex<BTreeMap<String, Fixture>>>,
+    /// Set one reply body per `(method, xpath)` write override.
+    write_replies: Arc<Mutex<BTreeMap<(String, String), Fixture>>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
@@ -619,6 +621,19 @@ impl FakeModem {
     /// The xpath is the percent-decoded string that the client sends.
     pub fn set_get_reply_for(&mut self, xpath: &str, fixture: Fixture) {
         lock(&self.shared.get_replies).insert(xpath.to_owned(), fixture);
+    }
+
+    /// Override the reply action for one write method and xpath.
+    ///
+    /// The override answers the sent action of that method and xpath with the
+    /// first reply action of `fixture`, so a test can force a failure. Every
+    /// other write action answers with a synthesized success ack.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the three arguments name the override key and its reply"
+    )]
+    pub fn set_write_reply_for(&mut self, method: &str, xpath: &str, fixture: Fixture) {
+        lock(&self.shared.write_replies).insert((method.to_owned(), xpath.to_owned()), fixture);
     }
 
     /// Answer the next `getValue` with the invalid-session fixture.
@@ -794,8 +809,117 @@ fn reply_body(shared: &Shared, record: &RecordedRequest) -> Option<String> {
         "logOut" => Some(Fixture::LoggedOut.body().to_owned()),
         "getValue" => get_value_body(shared, &record.request),
         "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs.body().to_owned()),
+        method if is_write_method(method) => write_body(shared, &record.request),
         _ => None,
     }
+}
+
+/// Return whether one method is a write or an RPC that a write leaf sends.
+///
+/// The methods mirror the oracle's raw tools (`cli.py:376-462`) and the RPC
+/// list that `rpc --help` names (`cli.py:426-430`).
+fn is_write_method(method: &str) -> bool {
+    matches!(
+        method,
+        "setValue"
+            | "addChild"
+            | "deleteChild"
+            | "reboot"
+            | "reinitialize"
+            | "changeClearPassword"
+            | "ping"
+            | "pingCancel"
+            | "traceRoute"
+            | "nslookup"
+            | "arping"
+            | "scanWifi"
+            | "DhcpServerList"
+            | "restoreNodes"
+            | "tcpdump"
+            | "startWPS"
+            | "generatePinCode"
+            | "speedTestClient"
+            | "SpeedTestGetServersList"
+            | "restartConnection"
+            | "testPhones"
+    )
+}
+
+/// Build the write reply with one outcome per sent action.
+fn write_body(shared: &Shared, request: &Value) -> Option<String> {
+    let actions = request.pointer("/request/actions")?.as_array()?;
+    let reply_actions = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| write_reply_action(shared, index, action))
+        .collect::<Vec<Value>>();
+    let failed = reply_actions.iter().any(has_action_error);
+    let (code, description) = if failed {
+        (16_777_236, "XMO_REQUEST_ACTION_ERR")
+    } else {
+        (16_777_216, "XMO_REQUEST_NO_ERR")
+    };
+    Some(
+        json!({
+            "reply": {
+                "uid": 0,
+                "id": 1,
+                "error": {"code": code, "description": description},
+                "actions": reply_actions,
+                "events": [],
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Build one reply action, from its override or from the generic success ack.
+fn write_reply_action(shared: &Shared, index: usize, action: &Value) -> Value {
+    let method = action
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let xpath = action_xpath(action);
+    let key = (method.to_owned(), xpath.clone().unwrap_or_default());
+    let override_reply = lock(&shared.write_replies)
+        .get(&key)
+        .copied()
+        .and_then(|fixture| fixture_action(index, fixture, xpath.as_deref()));
+    override_reply.unwrap_or_else(|| {
+        json!({
+            "uid": index + 1,
+            "id": index,
+            "error": {"code": 16_777_238, "description": "XMO_NO_ERR"},
+            "callbacks": [],
+        })
+    })
+}
+
+/// Build one reply action from the first action of an override fixture.
+fn fixture_action(index: usize, fixture: Fixture, xpath: Option<&str>) -> Option<Value> {
+    let body: Value = serde_json::from_str(fixture.body()).ok()?;
+    let candidates = body.pointer("/reply/actions").and_then(Value::as_array)?;
+    let template = xpath
+        .and_then(|xpath| {
+            candidates
+                .iter()
+                .find(|candidate| action_xpath(candidate).as_deref() == Some(xpath))
+        })
+        .or_else(|| candidates.first())?;
+    let mut chosen = template.clone();
+    if let Value::Object(object) = &mut chosen {
+        object.insert("id".to_owned(), Value::from(index));
+    }
+    Some(chosen)
+}
+
+/// Return whether one reply action carries an action-level error.
+fn has_action_error(action: &Value) -> bool {
+    action
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 16_777_238)
 }
 
 /// Build the `getValue` reply for one request.

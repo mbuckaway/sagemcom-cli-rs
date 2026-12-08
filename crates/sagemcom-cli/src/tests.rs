@@ -244,6 +244,27 @@ fn test_main_write_error_confirmation_envelope_has_actions() {
 }
 
 #[test]
+fn test_main_write_error_confirmation_without_actions_has_no_actions_key() {
+    // Arrange — the oracle's batch confirmation carries no action list.
+    let message = "batch contains destructive actions; re-run with --yes";
+    let error = CliError::Confirmation {
+        message: message.to_owned(),
+        actions: serde_json::Value::Null,
+    };
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(6));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"confirmation_required\",\"message\":\"batch contains destructive actions; re-run with --yes\"}}\n"
+    );
+}
+
+#[test]
 fn test_main_write_error_not_found_envelope_has_no_extras() {
     // Arrange
     let error = CliError::NotFound {

@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: MIT
 
-//! Unit tests for the CLI read-leaf row builders.
+//! Unit tests for the CLI read-leaf row builders and the write helpers.
 //!
 //! Each builder mirrors one oracle projection. A `get_many` leaf keeps the
 //! wire keys, because the client does not decamelize that path; a
-//! `get_value_by_xpath` leaf receives decamelized keys.
+//! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
+//! the value parser and the destructive gate without any HTTP request.
 
 use sagemcom_api::{
-    ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address, WanIpv6Prefix,
-    WanStats, WanStatus, WireError,
+    Action, ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address,
+    WanIpv6Prefix, WanStats, WanStatus, WireError,
 };
 use serde_json::{Value, json};
 
 use super::{
-    accounts_rows, action_error, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
-    describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row, fiber_row,
-    firewall_row, host_row, hosts_read_options, info_row, is_truthy, lan_row, leds_row, list,
-    multi_value, pm_row, portfw_rows, python_str, raw_host_rows, redact_log_text, reference_tail,
+    WriteGate, accounts_rows, action_error, action_method, apply_tail, arp_rows, command_row,
+    command_rows_in, ddns_row, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row,
+    dns_row, fiber_row, firewall_row, host_row, hosts_read_options, info_row, is_destructive,
+    is_truthy, lan_row, leds_row, list, multi_value, outcome_row, parse_batch_actions, parse_kv,
+    parse_value, pm_row, portfw_rows, python_str, raw_host_rows, redact_log_text, reference_tail,
     resolve_host, resolve_wifi, run_paths, scalars, status_row, summarize, unwrap_single, upnp_row,
-    voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wire_hosts,
-    write_private_file,
+    voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wire_hosts, write_gate,
+    write_payload, write_private_file,
 };
-use crate::cli::CliError;
+use crate::cli::{CliError, ValueKind};
 
 /// Build one `get_many` result from named values.
 fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
@@ -2921,8 +2923,10 @@ const READ_LEAVES: [&str; 33] = [
     "system accounts",
 ];
 
-/// Set the 35 write leaves that RE8 owns and that stay unregistered
-/// (`PARITY.md` §4.2, §4.3).
+/// Set the 35 write leaves that RE8 owns (`PARITY.md` §4.2, §4.3).
+///
+/// RE8.P1 registers the five raw tools; the group and system writes follow in
+/// later tasks.
 const WRITE_LEAVES: [&str; 35] = [
     "set",
     "add",
@@ -3073,7 +3077,7 @@ fn test_commands_leaf_rows_lists_every_read_leaf() {
 }
 
 #[test]
-fn test_commands_leaf_rows_excludes_every_write_leaf() {
+fn test_commands_leaf_rows_excludes_every_unregistered_write_leaf() {
     // Arrange
     let paths = leaf_paths();
 
@@ -3084,8 +3088,8 @@ fn test_commands_leaf_rows_excludes_every_write_leaf() {
         .filter(|leaf| paths.iter().any(|path| path == leaf))
         .collect();
 
-    // Assert
-    assert_eq!(writes, Vec::<&str>::new());
+    // Assert — only the five raw tools exist in RE8.P1.
+    assert_eq!(writes, ["set", "add", "delete", "rpc", "batch"]);
 }
 
 #[test]
@@ -3094,7 +3098,7 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
     let allowed: Vec<String> = READ_LEAVES
         .iter()
         .copied()
-        .chain(["login", "logout"])
+        .chain(["login", "logout", "set", "add", "delete", "rpc", "batch"])
         .map(str::to_owned)
         .collect();
 
@@ -3285,4 +3289,698 @@ fn test_command_row_omits_an_inherited_option() {
 
     // Assert
     assert_eq!(row.get("opts"), Some(&json!(["--raw"])));
+}
+
+// ---------------------------------------------------------------- write helpers
+
+/// Build one successful non-`getValue` outcome.
+fn write_outcome(method: &str, xpath: &str, parameters: Value) -> ActionOutcome {
+    ActionOutcome {
+        method: method.to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: true,
+        value: None,
+        parameters: Some(parameters),
+        capability: None,
+        error: None,
+    }
+}
+
+/// Build one failed non-`getValue` outcome.
+fn failed_write_outcome(method: &str, xpath: &str) -> ActionOutcome {
+    ActionOutcome {
+        method: method.to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: false,
+        value: None,
+        parameters: None,
+        capability: None,
+        error: Some(WireError {
+            code: Some(16_777_221),
+            description: Some("XMO_UNKNOWN_PATH_ERR".to_owned()),
+        }),
+    }
+}
+
+#[test]
+fn test_parse_value_str_keeps_the_text_even_when_it_looks_numeric() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Str);
+
+    // Assert
+    assert_eq!(value, Ok(json!("5")));
+}
+
+#[test]
+fn test_parse_value_int_parses_a_number() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(value, Ok(json!(5)));
+}
+
+#[test]
+fn test_parse_value_int_accepts_the_i64_bounds() {
+    // Arrange — the oracle's Python int is unbounded; the JSON number is i64.
+    let raw = ["-9223372036854775808", "9223372036854775807"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Int))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(-9_223_372_036_854_775_808_i64)),
+            Ok(json!(9_223_372_036_854_775_807_u64)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_int_rejects_text() {
+    // Arrange
+    let raw = "x";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(value, Err(CliError::Usage("not an integer: x".to_owned())));
+}
+
+#[test]
+fn test_parse_value_int_rejects_an_overflow() {
+    // Arrange
+    let raw = "9223372036854775808";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage(
+            "not an integer: 9223372036854775808".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_parse_value_bool_accepts_the_true_words_case_insensitively() {
+    // Arrange
+    let raw = ["1", "true", "yes", "on", "TRUE"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Bool))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_bool_accepts_the_false_words() {
+    // Arrange
+    let raw = ["0", "false", "no", "off", "Off"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Bool))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_bool_rejects_other_text() {
+    // Arrange
+    let raw = "maybe";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Bool);
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage("not a boolean: maybe".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_value_json_parses_an_object() {
+    // Arrange
+    let raw = r#"{"a":1}"#;
+
+    // Act
+    let value = parse_value(raw, ValueKind::Json);
+
+    // Assert
+    assert_eq!(value, Ok(json!({"a": 1})));
+}
+
+#[test]
+fn test_parse_value_json_rejects_malformed_text() {
+    // Arrange
+    let raw = "{bad";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Json);
+
+    // Assert
+    assert!(matches!(value, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_parse_value_auto_parses_a_json_literal() {
+    // Arrange — auto tries JSON first, so `true` is a boolean.
+    let raw = "true";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!(true)));
+}
+
+#[test]
+fn test_parse_value_auto_parses_a_json_number() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!(5)));
+}
+
+#[test]
+fn test_parse_value_auto_keeps_plain_text() {
+    // Arrange
+    let raw = "hello";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!("hello")));
+}
+
+#[test]
+fn test_parse_value_auto_empty_text_is_an_empty_string() {
+    // Arrange
+    let raw = "";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!("")));
+}
+
+#[test]
+fn test_is_destructive_names_the_three_gated_methods() {
+    // Arrange
+    let methods = [
+        "deleteChild",
+        "reboot",
+        "reinitialize",
+        "setValue",
+        "nslookup",
+    ];
+
+    // Act
+    let flags: Vec<bool> = methods
+        .iter()
+        .map(|method| is_destructive(method))
+        .collect();
+
+    // Assert
+    assert_eq!(flags, [true, true, true, false, false]);
+}
+
+#[test]
+fn test_write_gate_dry_run_previews_before_the_yes_check() {
+    // Arrange — a destructive action without `--yes` still previews.
+    let actions = vec![Action::delete_child("Device/NAT/PortMappings/PortMapping")];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "delete".to_owned(),
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "deleteChild",
+                "xpath": "Device/NAT/PortMappings/PortMapping",
+            }],
+        })))
+    );
+}
+
+#[test]
+fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
+    // Arrange
+    let actions = vec![Action::delete_child("Device/NAT/PortMappings/PortMapping")];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "delete".to_owned(),
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "delete is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: json!([{
+                "method": "deleteChild",
+                "xpath": "Device/NAT/PortMappings/PortMapping",
+            }]),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_destructive_action_with_yes_passes() {
+    // Arrange
+    let actions = vec![Action::rpc(
+        Some("Device"),
+        "reboot",
+        Some(json!({"source": "GUI"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: true,
+        what: "reboot".to_owned(),
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_non_destructive_action_without_yes_passes() {
+    // Arrange
+    let actions = vec![Action::set_value("Device/Firewall/Config", json!("HIGH"))];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "set".to_owned(),
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error() {
+    // Arrange — the oracle's batch error carries no action list.
+    let actions = vec![
+        Action::set_value("Device/Firewall/Config", json!("HIGH")),
+        Action::delete_child("Device/NAT/PortMappings/PortMapping"),
+    ];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "batch".to_owned(),
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "batch contains destructive actions; re-run with --yes".to_owned(),
+            actions: Value::Null,
+        })
+    );
+}
+
+#[test]
+fn test_write_payload_ok_without_parameters_is_just_ok() {
+    // Arrange
+    let outcomes = [write_outcome(
+        "deleteChild",
+        "Device/NAT/PortMappings/PortMapping",
+        json!({}),
+    )];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(payload, Ok(json!({"ok": true})));
+}
+
+#[test]
+fn test_write_payload_single_parameter_is_the_result() {
+    // Arrange
+    let outcomes = [write_outcome("reboot", "Device", json!({"source": "GUI"}))];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Ok(json!({"ok": true, "result": {"source": "GUI"}}))
+    );
+}
+
+#[test]
+fn test_write_payload_two_parameters_are_a_result_list() {
+    // Arrange
+    let outcomes = [
+        write_outcome("setValue", "Device/A", json!({"value": "a"})),
+        write_outcome("setValue", "Device/B", json!({"value": "b"})),
+    ];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Ok(json!({"ok": true, "result": [{"value": "a"}, {"value": "b"}]}))
+    );
+}
+
+#[test]
+fn test_write_payload_failed_action_is_a_router_error() {
+    // Arrange
+    let outcomes = [failed_write_outcome("deleteChild", "Device/NoSuchChild")];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Err(CliError::Api(ApiError::Router(RouterError {
+            description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/NoSuchChild".to_owned()),
+        })))
+    );
+}
+
+#[test]
+fn test_outcome_row_set_value_carries_its_parameters() {
+    // Arrange
+    let outcome = write_outcome("setValue", "Device/Firewall/Config", json!({}));
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Firewall/Config",
+            "ok": true,
+            "parameters": {},
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_get_value_carries_its_value() {
+    // Arrange
+    let outcome = ok_outcome("Device/DeviceInfo", json!("UP"));
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "getValue",
+            "xpath": "Device/DeviceInfo",
+            "ok": true,
+            "value": "UP",
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_failed_action_carries_the_error() {
+    // Arrange
+    let outcome = failed_write_outcome("deleteChild", "Device/NoSuchChild");
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "deleteChild",
+            "xpath": "Device/NoSuchChild",
+            "ok": false,
+            "error": {"code": 16_777_221, "description": "XMO_UNKNOWN_PATH_ERR"},
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_rpc_without_an_xpath_renders_null() {
+    // Arrange
+    let outcome = ActionOutcome {
+        method: "ping".to_owned(),
+        xpath: None,
+        ok: true,
+        value: None,
+        parameters: Some(json!({})),
+        capability: None,
+        error: None,
+    };
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"method": "ping", "xpath": null, "ok": true, "parameters": {}})
+    );
+}
+
+#[test]
+fn test_parse_kv_builds_auto_parsed_parameters() {
+    // Arrange
+    let pairs = ["Host=example.com".to_owned(), "Port=53".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(parameters, Ok(json!({"Host": "example.com", "Port": 53})));
+}
+
+#[test]
+fn test_parse_kv_keeps_an_empty_value() {
+    // Arrange
+    let pairs = ["Host=".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(parameters, Ok(json!({"Host": ""})));
+}
+
+#[test]
+fn test_parse_kv_rejects_a_pair_without_equals() {
+    // Arrange
+    let pairs = ["Host".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(
+        parameters,
+        Err(CliError::Usage("expected key=value, got Host".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_batch_actions_builds_every_action_kind() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!([
+        {
+            "method": "getValue",
+            "xpath": "Device/DeviceInfo",
+            "options": {"capability-flags": {"interface": true}},
+        },
+        {
+            "method": "setValue",
+            "xpath": "Device/X",
+            "parameters": {"value": "5"},
+            "options": {"write-option": true},
+        },
+        {
+            "method": "addChild",
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {"value": {"Host": {}}, "uid": 3},
+        },
+        {"method": "deleteChild", "xpath": "Device/Y"},
+        {"method": "nslookup", "xpath": "Device", "parameters": {"Host": "example.com"}},
+    ]);
+
+    // Act
+    let actions = parse_batch_actions(&value)?;
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&actions)?,
+        json!([
+            {
+                "method": "getValue",
+                "xpath": "Device/DeviceInfo",
+                "options": {"capability-flags": {"interface": true}},
+            },
+            {
+                "method": "setValue",
+                "xpath": "Device/X",
+                "parameters": {"value": "5"},
+                "options": {"write-option": true},
+            },
+            {
+                "method": "addChild",
+                "xpath": "Device/Hosts/Hosts",
+                "parameters": {"value": {"Host": {}}, "uid": 3},
+            },
+            {"method": "deleteChild", "xpath": "Device/Y"},
+            {"method": "nslookup", "xpath": "Device", "parameters": {"Host": "example.com"}},
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_a_non_array() {
+    // Arrange
+    let value = json!({"method": "setValue"});
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "batch input must be a JSON array of actions".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_an_action_without_a_method() {
+    // Arrange
+    let value = json!([{"xpath": "Device/X"}]);
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert!(matches!(actions, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_a_set_value_without_a_value() {
+    // Arrange
+    let value = json!([{"method": "setValue", "xpath": "Device/X"}]);
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert!(matches!(actions, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_action_method_names_every_action_variant() {
+    // Arrange
+    let actions = [
+        Action::get_value("Device/X"),
+        Action::set_value("Device/X", json!(1)),
+        Action::add_child("Device/X", json!({}), None),
+        Action::delete_child("Device/X"),
+        Action::rpc(Some("Device"), "nslookup", None),
+        Action::login("admin", false),
+        Action::logout(),
+    ];
+
+    // Act
+    let methods: Vec<&str> = actions.iter().map(action_method).collect();
+
+    // Assert
+    assert_eq!(
+        methods,
+        [
+            "getValue",
+            "setValue",
+            "addChild",
+            "deleteChild",
+            "nslookup",
+            "logIn",
+            "logOut",
+        ]
+    );
 }
