@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1604 diag_speedtest_results",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/IP/Diagnostics/SpeedTest",
+            "parameters": {
+              "value": {
+                "SpeedTest": {
+                  "Enable": true,
+                  "Status": "Complete",
+                  "DiagnosticsState": "Complete",
+                  "Download": 10.5,
+                  "Upload": 1.5,
+                  "Latency": 10,
+                  "SelectedServerAddress": "speedtest.example:8080",
+                  "SelectedServerName": "speedtest.example",
+                  "History": {
+                    "Timestamp": "1700000000,1700000100",
+                    "SelectedServerAddress": "a,b",
+                    "BlockTraffic": "false,true",
+                    "Latency": "10,20",
+                    "Upload": "1.5,2.5",
+                    "Download": "10.5,20.5"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

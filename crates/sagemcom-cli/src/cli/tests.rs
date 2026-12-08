@@ -10,9 +10,11 @@ use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportE
 use serde_json::json;
 
 use super::{
-    Cli, CliError, Command as CliCommand, Format, GlobalArgs, NO_PASSWORD, ResolvedConfig,
-    build_client_with_cache_dir, build_transport, clear_cache, clears_cache, client_config, finish,
-    output_options, resolve_config, run, save_session, split_fields,
+    Cli, CliError, Command as CliCommand, DdnsCommand, DhcpCommand, DiagCommand, DmzCommand,
+    FirewallCommand, Format, GlobalArgs, HostCommand, NO_PASSWORD, PortfwCommand, ResolvedConfig,
+    SystemCommand, UpnpCommand, WifiCommand, build_client_with_cache_dir, build_transport,
+    clear_cache, clears_cache, client_config, finish, output_options, resolve_config, run,
+    save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::{Config, ConfigFlags};
@@ -1145,8 +1147,38 @@ fn test_cli_command_tree_has_no_stub_leaf() {
         .iter()
         .copied()
         .chain([
-            "get", "login", "logout", "status", "info", "hosts", "wan", "fiber", "lan", "dns",
-            "time", "voice", "usb", "leds",
+            "get",
+            "login",
+            "logout",
+            "status",
+            "info",
+            "hosts",
+            "wan",
+            "fiber",
+            "lan",
+            "dns",
+            "time",
+            "voice",
+            "usb",
+            "leds",
+            // RE7.P2 registers one or more read leaves in every group.
+            "show",
+            "show",
+            "show",
+            "show",
+            "show",
+            "show",
+            "list",
+            "list",
+            "radios",
+            "clients",
+            "neighbors",
+            "leases",
+            "reservations",
+            "arp",
+            "speedtest-results",
+            "logs",
+            "accounts",
         ])
         .map(str::to_owned)
         .collect::<Vec<String>>();
@@ -1624,6 +1656,353 @@ fn test_cli_leds_read_form_parses() -> Result<(), Box<dyn std::error::Error>> {
 fn test_cli_leds_rejects_a_mode_until_re8() {
     // Arrange — RE8 registers the `on|off` write form.
     let argv = ["sagemcom", "leds", "on"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_host_show_parses_the_identifier() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "show", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Show { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_list_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "list"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::List
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_show_parses_the_identifier() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "show", "PRIV1"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Show { ident }
+        } if ident == "PRIV1"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_radios_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "radios"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Radios
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_clients_all_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "clients", "-a"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Clients { all: true }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_neighbors_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "neighbors"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Neighbors
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_leases_all_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dhcp", "leases", "-a"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dhcp {
+            command: DhcpCommand::Leases { all: true }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_reservations_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dhcp", "reservations"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dhcp {
+            command: DhcpCommand::Reservations
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_portfw_list_all_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "portfw", "list", "-a"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Portfw {
+            command: PortfwCommand::List { all: true }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dmz_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dmz", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dmz {
+            command: DmzCommand::Show
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_upnp_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "upnp", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Upnp {
+            command: UpnpCommand::Show
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_firewall_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "firewall", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Firewall {
+            command: FirewallCommand::Show
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_ddns_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "ddns", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Ddns {
+            command: DdnsCommand::Show
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_arp_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "diag", "arp"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Diag {
+            command: DiagCommand::Arp
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_speedtest_results_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "diag", "speedtest-results"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Diag {
+            command: DiagCommand::SpeedtestResults
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_logs_parses_save_and_tail() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom", "system", "logs", "--save", "out.log", "--tail", "3",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::System {
+            command: SystemCommand::Logs {
+                save: Some(path),
+                tail: Some(3),
+            }
+        } if path == Path::new("out.log")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_accounts_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "system", "accounts"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::System {
+            command: SystemCommand::Accounts
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_rejects_dhcp_servers_until_re8() {
+    // Arrange — `diag dhcp-servers` is a write owned by RE8 RT86.
+    let argv = ["sagemcom", "diag", "dhcp-servers"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_host_rejects_rename_until_re8() {
+    // Arrange — the rename leaf is a write owned by RE8.
+    let argv = ["sagemcom", "host", "rename", "laptop", "desk"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_rejects_set_until_re8() {
+    // Arrange — the set leaf is a write owned by RE8.
+    let argv = ["sagemcom", "wifi", "set", "PRIV1", "--ssid", "x"];
 
     // Act
     let error = Cli::try_parse_from(argv).err();

@@ -16,7 +16,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Router, serve};
 use sagemcom_api::auth::{auth_key_sha512, credential_sha512, sha512_hex};
 use serde_json::Value;
@@ -131,6 +131,111 @@ const CLI_LEDS: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_leds.json"
 ));
 
+/// Hold the synthesized `host show` reply.
+const CLI_HOST_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_host_show.json"
+));
+
+/// Hold the synthesized `wifi list` reply with its three actions.
+const CLI_WIFI_LIST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_list.json"
+));
+
+/// Hold the synthesized `wifi show` reply with its three actions.
+const CLI_WIFI_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_show.json"
+));
+
+/// Hold the synthesized `wifi radios` reply.
+const CLI_WIFI_RADIOS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_radios.json"
+));
+
+/// Hold the synthesized `wifi clients` reply with its three actions.
+const CLI_WIFI_CLIENTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_clients.json"
+));
+
+/// Hold the synthesized `wifi neighbors` reply.
+const CLI_WIFI_NEIGHBORS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_neighbors.json"
+));
+
+/// Hold the synthesized `dhcp leases` reply with its two actions.
+const CLI_DHCP_LEASES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_leases.json"
+));
+
+/// Hold the synthesized `dhcp reservations` reply.
+const CLI_DHCP_RESERVATIONS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_reservations.json"
+));
+
+/// Hold the synthesized `portfw list` reply.
+const CLI_PORTFW_LIST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_portfw_list.json"
+));
+
+/// Hold the synthesized `dmz show` reply.
+const CLI_DMZ_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dmz_show.json"
+));
+
+/// Hold the synthesized `firewall show` reply.
+const CLI_FIREWALL_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_firewall_show.json"
+));
+
+/// Hold the synthesized `ddns show` reply.
+const CLI_DDNS_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_ddns_show.json"
+));
+
+/// Hold the synthesized `upnp show` reply with its two actions.
+const CLI_UPNP_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_upnp_show.json"
+));
+
+/// Hold the synthesized `diag arp` reply.
+const CLI_DIAG_ARP: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_arp.json"
+));
+
+/// Hold the synthesized `diag speedtest-results` reply.
+const CLI_DIAG_SPEEDTEST_RESULTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_speedtest_results.json"
+));
+
+/// Hold the synthesized `system logs` reply and the downloaded log text.
+const CLI_SYSTEM_LOGS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_logs.json"
+));
+
+/// Hold the synthesized `system accounts` reply.
+const CLI_SYSTEM_ACCOUNTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_accounts.json"
+));
+
+/// Set the path of the vendor log download (`cli.py:1681`).
+const LOG_PATH: &str = "/logs/vendor.log";
+
 /// Name one harness reply body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
@@ -172,6 +277,41 @@ pub enum Fixture {
     CliUsb,
     /// Answer the `leds` read with its synthesized two-action reply.
     CliLeds,
+    /// Answer the `host show` read with its synthesized reply.
+    CliHostShow,
+    /// Answer the `wifi list` read with its synthesized three-action reply.
+    CliWifiList,
+    /// Answer the `wifi show` read with its synthesized three-action reply.
+    CliWifiShow,
+    /// Answer the `wifi radios` read with its synthesized reply.
+    CliWifiRadios,
+    /// Answer the `wifi clients` read with its synthesized three-action reply.
+    CliWifiClients,
+    /// Answer the `wifi neighbors` read with its synthesized reply.
+    CliWifiNeighbors,
+    /// Answer the `dhcp leases` read with its synthesized two-action reply.
+    CliDhcpLeases,
+    /// Answer the `dhcp reservations` read with its synthesized reply.
+    CliDhcpReservations,
+    /// Answer the `portfw list` read with its synthesized reply.
+    CliPortfwList,
+    /// Answer the `dmz show` read with its synthesized reply.
+    CliDmzShow,
+    /// Answer the `firewall show` read with its synthesized reply.
+    CliFirewallShow,
+    /// Answer the `ddns show` read with its synthesized reply.
+    CliDdnsShow,
+    /// Answer the `upnp show` read with its synthesized two-action reply.
+    CliUpnpShow,
+    /// Answer the `diag arp` read with its synthesized reply.
+    CliDiagArp,
+    /// Answer the `diag speedtest-results` read with its synthesized reply.
+    CliDiagSpeedtestResults,
+    /// Answer the `system logs` URI action with its synthesized reply, and
+    /// the log download with its `log_text`.
+    CliSystemLogs,
+    /// Answer the `system accounts` read with its synthesized reply.
+    CliSystemAccounts,
 }
 
 impl Fixture {
@@ -197,6 +337,23 @@ impl Fixture {
             Self::CliVoice => CLI_VOICE,
             Self::CliUsb => CLI_USB,
             Self::CliLeds => CLI_LEDS,
+            Self::CliHostShow => CLI_HOST_SHOW,
+            Self::CliWifiList => CLI_WIFI_LIST,
+            Self::CliWifiShow => CLI_WIFI_SHOW,
+            Self::CliWifiRadios => CLI_WIFI_RADIOS,
+            Self::CliWifiClients => CLI_WIFI_CLIENTS,
+            Self::CliWifiNeighbors => CLI_WIFI_NEIGHBORS,
+            Self::CliDhcpLeases => CLI_DHCP_LEASES,
+            Self::CliDhcpReservations => CLI_DHCP_RESERVATIONS,
+            Self::CliPortfwList => CLI_PORTFW_LIST,
+            Self::CliDmzShow => CLI_DMZ_SHOW,
+            Self::CliFirewallShow => CLI_FIREWALL_SHOW,
+            Self::CliDdnsShow => CLI_DDNS_SHOW,
+            Self::CliUpnpShow => CLI_UPNP_SHOW,
+            Self::CliDiagArp => CLI_DIAG_ARP,
+            Self::CliDiagSpeedtestResults => CLI_DIAG_SPEEDTEST_RESULTS,
+            Self::CliSystemLogs => CLI_SYSTEM_LOGS,
+            Self::CliSystemAccounts => CLI_SYSTEM_ACCOUNTS,
         }
     }
 }
@@ -323,6 +480,7 @@ impl FakeModem {
         let shared = Shared::default();
         let router = Router::new()
             .route(REQUEST_PATH, post(handle))
+            .route(LOG_PATH, get(handle_log))
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -465,6 +623,20 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
         .into_response()
 }
 
+/// Answer the vendor log download with the fixture's `log_text`.
+async fn handle_log() -> Response {
+    let text = serde_json::from_str::<Value>(CLI_SYSTEM_LOGS)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("log_text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], text).into_response()
+}
+
 /// Reply with a JSON body that holds one `0xff` byte.
 fn non_utf8_reply() -> Response {
     let mut body = b"{\"reply\":{\"result\":\"".to_vec();
@@ -519,6 +691,7 @@ fn fixture_for(shared: &Shared, record: &RecordedRequest) -> Option<Fixture> {
         "logIn" => Some(*lock(&shared.login_reply)),
         "logOut" => Some(Fixture::LoggedOut),
         "getValue" => Some(get_value_fixture(shared, record.xpath.as_deref())),
+        "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs),
         _ => None,
     }
 }

@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1692 system_accounts",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/UserAccounts",
+            "parameters": {
+              "value": {
+                "UserAccounts": {
+                  "Profiles": [
+                    {
+                      "Name": "admin",
+                      "Functionalities": [
+                        {"Name": "WAN", "WriteAccess": "ENABLED", "ReadAccess": "ENABLED"},
+                        {"Name": "LAN", "WriteAccess": "DISABLED", "ReadAccess": "ENABLED"},
+                        {"Name": "VOICE", "WriteAccess": "DISABLED", "ReadAccess": "DISABLED"}
+                      ]
+                    },
+                    {
+                      "Name": "guest",
+                      "Functionalities": [
+                        {"Name": "LAN", "ReadAccess": "ENABLED", "WriteAccess": "DISABLED"}
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

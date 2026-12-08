@@ -209,45 +209,141 @@ pub enum Command {
     },
 }
 
-/// Select one host command. No leaf is registered until its task lands.
+/// Select one host command.
 #[derive(Debug, Subcommand)]
-pub enum HostCommand {}
+pub enum HostCommand {
+    /// Show one host.
+    #[command(about = "Return the full host object for one identifier.")]
+    Show {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+    },
+}
 
-/// Select one Wi-Fi command. No leaf is registered until its task lands.
+/// Select one Wi-Fi command.
 #[derive(Debug, Subcommand)]
-pub enum WifiCommand {}
+pub enum WifiCommand {
+    /// List the Wi-Fi networks.
+    #[command(about = "List the SSIDs joined with their access point and radio.")]
+    List,
+    /// Show one Wi-Fi network.
+    #[command(about = "Return one network by alias, access-point alias or SSID.")]
+    Show {
+        /// Set the network identifier.
+        #[arg(help = "Set the SSID alias, access-point alias or SSID name.")]
+        ident: String,
+    },
+    /// List the radio settings.
+    #[command(about = "Return the radio settings.")]
+    Radios,
+    /// List the wireless clients.
+    #[command(about = "Return the wireless clients with their host names.")]
+    Clients {
+        /// Include inactive associations.
+        #[arg(short = 'a', long = "all", help = "Include inactive associations.")]
+        all: bool,
+    },
+    /// Show the last neighbor scan.
+    #[command(about = "Return the last neighbor-scan payload.")]
+    Neighbors,
+}
 
-/// Select one DHCP command. No leaf is registered until its task lands.
+/// Select one DHCP command.
 #[derive(Debug, Subcommand)]
-pub enum DhcpCommand {}
+pub enum DhcpCommand {
+    /// List the DHCP leases.
+    #[command(about = "Return the current DHCP leases with host names.")]
+    Leases {
+        /// Include expired leases.
+        #[arg(short = 'a', long = "all", help = "Include expired leases.")]
+        all: bool,
+    },
+    /// List the static reservations.
+    #[command(about = "Return the static IP reservations.")]
+    Reservations,
+}
 
-/// Select one port-forwarding command. No leaf is registered until its task lands.
+/// Select one port-forwarding command.
 #[derive(Debug, Subcommand)]
-pub enum PortfwCommand {}
+pub enum PortfwCommand {
+    /// List the port-forwarding rules.
+    #[command(about = "Return the port-forwarding rules.")]
+    List {
+        /// Include DMZ and `UPnP`-created mappings.
+        #[arg(
+            short = 'a',
+            long = "all",
+            help = "Include DMZ and UPnP-created mappings."
+        )]
+        all: bool,
+    },
+}
 
-/// Select one DMZ command. No leaf is registered until its task lands.
+/// Select one DMZ command.
 #[derive(Debug, Subcommand)]
-pub enum DmzCommand {}
+pub enum DmzCommand {
+    /// Show the DMZ state.
+    #[command(about = "Return the current DMZ state.")]
+    Show,
+}
 
-/// Select one `UPnP` command. No leaf is registered until its task lands.
+/// Select one `UPnP` command.
 #[derive(Debug, Subcommand)]
-pub enum UpnpCommand {}
+pub enum UpnpCommand {
+    /// Show the `UPnP` state and its mappings.
+    #[command(about = "Return the UPnP state and its mappings.")]
+    Show,
+}
 
-/// Select one firewall command. No leaf is registered until its task lands.
+/// Select one firewall command.
 #[derive(Debug, Subcommand)]
-pub enum FirewallCommand {}
+pub enum FirewallCommand {
+    /// Show the firewall settings.
+    #[command(about = "Return the firewall level, config and interface settings.")]
+    Show,
+}
 
-/// Select one dynamic DNS command. No leaf is registered until its task lands.
+/// Select one dynamic DNS command.
 #[derive(Debug, Subcommand)]
-pub enum DdnsCommand {}
+pub enum DdnsCommand {
+    /// Show the dynamic DNS clients and providers.
+    #[command(about = "Return the dynamic DNS clients and providers.")]
+    Show,
+}
 
-/// Select one diagnostic command. No leaf is registered until its task lands.
+/// Select one diagnostic command.
 #[derive(Debug, Subcommand)]
-pub enum DiagCommand {}
+pub enum DiagCommand {
+    /// Show the ARP table.
+    #[command(about = "Return the ARP table.")]
+    Arp,
+    /// Show the last speed-test results.
+    #[command(about = "Return the last speed-test status and history.")]
+    SpeedtestResults,
+}
 
-/// Select one system command. No leaf is registered until its task lands.
+/// Select one system command.
 #[derive(Debug, Subcommand)]
-pub enum SystemCommand {}
+pub enum SystemCommand {
+    /// Download the system log.
+    #[command(about = "Download the router system log.")]
+    Logs {
+        /// Write the log file here instead of standard output.
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Write the log file here instead of stdout."
+        )]
+        save: Option<PathBuf>,
+        /// Keep only the last N lines.
+        #[arg(long, value_name = "N", help = "Only the last N lines.")]
+        tail: Option<i64>,
+    },
+    /// List the account profiles.
+    #[command(about = "Return the account profiles and their permissions.")]
+    Accounts,
+}
 
 /// Hold the global flags that every command shares.
 #[expect(
@@ -504,16 +600,165 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Voice => crate::commands::run_voice(context).await,
         Command::Usb => crate::commands::run_usb(context).await,
         Command::Leds => crate::commands::run_leds(context).await,
-        Command::Host { command } => match command {},
-        Command::Wifi { command } => match command {},
-        Command::Dhcp { command } => match command {},
-        Command::Portfw { command } => match command {},
-        Command::Dmz { command } => match command {},
-        Command::Upnp { command } => match command {},
-        Command::Firewall { command } => match command {},
-        Command::Ddns { command } => match command {},
-        Command::Diag { command } => match command {},
-        Command::System { command } => match command {},
+        Command::Host { command } => run_host_command(context, command).await,
+        Command::Wifi { command } => run_wifi_command(context, command).await,
+        Command::Dhcp { command } => run_dhcp_command(context, command).await,
+        Command::Portfw { command } => run_portfw_command(context, command).await,
+        Command::Dmz { command } => run_dmz_command(context, command).await,
+        Command::Upnp { command } => run_upnp_command(context, command).await,
+        Command::Firewall { command } => run_firewall_command(context, command).await,
+        Command::Ddns { command } => run_ddns_command(context, command).await,
+        Command::Diag { command } => run_diag_command(context, command).await,
+        Command::System { command } => run_system_command(context, command).await,
+    }
+}
+
+/// Run one host leaf.
+///
+/// # Errors
+///
+/// Return the error of the host handler.
+async fn run_host_command(
+    context: &RunContext<'_>,
+    command: HostCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        HostCommand::Show { ident } => crate::commands::run_host_show(context, &ident).await,
+    }
+}
+
+/// Run one Wi-Fi leaf.
+///
+/// # Errors
+///
+/// Return the error of the Wi-Fi handler.
+async fn run_wifi_command(
+    context: &RunContext<'_>,
+    command: WifiCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        WifiCommand::List => crate::commands::run_wifi_list(context).await,
+        WifiCommand::Show { ident } => crate::commands::run_wifi_show(context, &ident).await,
+        WifiCommand::Radios => crate::commands::run_wifi_radios(context).await,
+        WifiCommand::Clients { all } => crate::commands::run_wifi_clients(context, all).await,
+        WifiCommand::Neighbors => crate::commands::run_wifi_neighbors(context).await,
+    }
+}
+
+/// Run one DHCP leaf.
+///
+/// # Errors
+///
+/// Return the error of the DHCP handler.
+async fn run_dhcp_command(
+    context: &RunContext<'_>,
+    command: DhcpCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        DhcpCommand::Leases { all } => crate::commands::run_dhcp_leases(context, all).await,
+        DhcpCommand::Reservations => crate::commands::run_dhcp_reservations(context).await,
+    }
+}
+
+/// Run one port-forwarding leaf.
+///
+/// # Errors
+///
+/// Return the error of the port-forwarding handler.
+async fn run_portfw_command(
+    context: &RunContext<'_>,
+    command: PortfwCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        PortfwCommand::List { all } => crate::commands::run_portfw_list(context, all).await,
+    }
+}
+
+/// Run one DMZ leaf.
+///
+/// # Errors
+///
+/// Return the error of the DMZ handler.
+async fn run_dmz_command(
+    context: &RunContext<'_>,
+    command: DmzCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        DmzCommand::Show => crate::commands::run_dmz_show(context).await,
+    }
+}
+
+/// Run one `UPnP` leaf.
+///
+/// # Errors
+///
+/// Return the error of the `UPnP` handler.
+async fn run_upnp_command(
+    context: &RunContext<'_>,
+    command: UpnpCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        UpnpCommand::Show => crate::commands::run_upnp_show(context).await,
+    }
+}
+
+/// Run one firewall leaf.
+///
+/// # Errors
+///
+/// Return the error of the firewall handler.
+async fn run_firewall_command(
+    context: &RunContext<'_>,
+    command: FirewallCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        FirewallCommand::Show => crate::commands::run_firewall_show(context).await,
+    }
+}
+
+/// Run one dynamic DNS leaf.
+///
+/// # Errors
+///
+/// Return the error of the dynamic DNS handler.
+async fn run_ddns_command(
+    context: &RunContext<'_>,
+    command: DdnsCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        DdnsCommand::Show => crate::commands::run_ddns_show(context).await,
+    }
+}
+
+/// Run one diagnostic leaf.
+///
+/// # Errors
+///
+/// Return the error of the diagnostic handler.
+async fn run_diag_command(
+    context: &RunContext<'_>,
+    command: DiagCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        DiagCommand::Arp => crate::commands::run_diag_arp(context).await,
+        DiagCommand::SpeedtestResults => crate::commands::run_diag_speedtest_results(context).await,
+    }
+}
+
+/// Run one system leaf.
+///
+/// # Errors
+///
+/// Return the error of the system handler.
+async fn run_system_command(
+    context: &RunContext<'_>,
+    command: SystemCommand,
+) -> Result<RunOutput, CliError> {
+    match command {
+        SystemCommand::Logs { save, tail } => {
+            crate::commands::run_system_logs(context, save.as_deref(), tail).await
+        }
+        SystemCommand::Accounts => crate::commands::run_system_accounts(context).await,
     }
 }
 
