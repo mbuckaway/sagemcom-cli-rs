@@ -66,7 +66,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE14` | `pending` | — | `no` (`RE1`–`RE13`) |
 | `RE15` | `pending` | — | `no` (`RE0`–`RE14`) |
 
-Post-merge corrections: PR #<TBD> (RE8 audit findings).
+Post-merge corrections: [#25](https://github.com/mbuckaway/sagemcom-cli-rs/pull/25) (RE8 audit findings).
 
 Status vocabulary: `pending` → `in-progress` → `merged` (PR squash-merged, branch deleted) or
 `blocked` (a `BLOCKING:` line is open on the epic). A status advances only when the phase Exit gate
