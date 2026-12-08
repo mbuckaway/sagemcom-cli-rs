@@ -7,7 +7,7 @@
 | Milestone | `M4` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re6-cli-framework` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE6, §4 RE6, §4.0 (`RFR-31`–`RFR-38`, `RFR-54`); `PARITY.md` §4.2, §4.4; `DESIGN.md` §12 |
 
@@ -56,12 +56,13 @@ the daemon (it never uses it).
   `~/.config/sagemcom/.env`) → `cli.toml`, with the oracle defaults and no error for a missing
   config when flags supply the values.
 - **Dev-steps:**
-  - Red: write the four-layer precedence test.
+  - Red: write the pairwise precedence chain covering all four layers.
   - Green: implement the resolver.
   - Refactor: one precedence list, one loader per layer.
   - Validate: `.env` does not override a real env var.
-- **Acceptance:** a four-layer precedence test passes; `.env` does not override a real env var;
-  `--password` is accepted but documented as exposed (`config.py:6,11-25`; `DESIGN.md` §12.6).
+- **Acceptance:** a pairwise precedence chain covering all four layers passes; `.env` does not
+  override a real env var; `--password` is accepted but documented as exposed (`config.py:6,11-25`;
+  `DESIGN.md` §12.6).
 - **RFR-trace:** `RFR-36` — row `config` (§4.4).
 - **Agent:** `tdd-rust-writer`.
 
@@ -88,10 +89,10 @@ the daemon (it never uses it).
   - Red: write the mapping table test and the non-ASCII escape test.
   - Green: implement the envelope and the map.
   - Refactor: one function `ApiError → exit code`.
-  - Validate: code 1 stays defined and unwired.
+  - Validate: no command error maps to 1; an I/O failure exits 1.
 - **Acceptance:** a table test asserts every mapping; a non-ASCII message is escaped on stderr; stdout
-  stays UTF-8; code 1 stays defined and unwired (`output.py:141-142`; `cli.py:37`; `DESIGN.md`
-  §12.3).
+  stays UTF-8; no command error maps to 1, and an I/O failure exits 1 (`output.py:141-142`;
+  `cli.py:37`; `DESIGN.md` §12.3).
 - **RFR-trace:** `RFR-32`, `RFR-35` — rows `errors`, `exit codes` (§4.4).
 - **Agent:** `tdd-rust-writer`.
 
@@ -119,8 +120,8 @@ the daemon (it never uses it).
   - Green: wire the goldens.
   - Refactor: one fixture per format, one precedence fixture set.
   - Validate: no test depends on the host locale.
-- **Acceptance:** every §4.4 row has a named test; byte claims are marked per RT04; no test depends on
-  the host locale (`TZ` pinned).
+- **Acceptance:** every promoted §4.4 row (15) has a green test; the 2 RE8 rows stay unverified;
+  byte claims are marked per RT04; no test depends on the host locale (`TZ` pinned).
 - **RFR-trace:** `RFR-31`, `RFR-32`, `RFR-33`, `RFR-34`, `RFR-35`, `RFR-36`, `RFR-37` — all §4.4
   rows.
 - **Agent:** `tdd-rust-writer`.
@@ -217,6 +218,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
+cargo nextest run -P functional --locked --no-fail-fast
 cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
   --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
@@ -233,9 +235,9 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-cli/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-cli/src crates/sagemcom-api/src --glob '!**/tests.rs'
 ! rg -n 'chrono' crates/sagemcom-cli/src
-cargo nextest run -P unit -E 'test(=cache_key_hmac)' --locked
+cargo nextest run -P unit -E 'test(cache_key_hmac)' --locked
 ```
 
 All must exit 0; the two `rg` checks must find no match; `cache_key_hmac` is RD-2's regression test
@@ -268,13 +270,13 @@ exit (`exit.rs`), cache (`cache.rs`), `login`/`logout` handlers.
 
 `RE6.P1` Exit:
 
-- [x] The precedence test passes for all four layers.
+- [x] The pairwise precedence chain passes for all four layers.
 - [x] `SALTROUTER_*` fallback is tested.
 - [x] No password is printed in `--help` or a debug trace.
 
 `RE6.P2` Exit:
 
-- [x] Every §4.4 row has a named test.
+- [x] Every promoted §4.4 row (15) has a green test; the 2 RE8 rows stay unverified.
 - [x] A non-ASCII value is present in a byte test.
 - [x] The cache test asserts mode 0600 and a 16-hex key.
 - [x] RD-2 has its regression test.

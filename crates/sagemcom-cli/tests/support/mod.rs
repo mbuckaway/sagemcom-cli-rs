@@ -43,6 +43,9 @@ const XPATH_VALUE: &str = include_str!(concat!(
 /// Hold a synthesized object `getValue` reply for the pretty-output test.
 const XPATH_VALUE_OBJECT: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DeviceInfo","parameters":{"value":{"serial":"A1B2","up":true}}}]}],"events":[]}}"#;
 
+/// Hold a synthesized object `getValue` reply that carries a timestamp string.
+const XPATH_VALUE_TIMESTAMP: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DeviceInfo","parameters":{"value":{"serial":"A1B2","lastChange":"2026-12-07T16:04:58Z"}}}]}],"events":[]}}"#;
+
 /// Hold the committed `login_auth_error` fixture.
 const LOGIN_AUTH_ERROR: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -77,6 +80,9 @@ pub enum Fixture {
     XpathValue,
     /// Answer a `getValue` action with a synthesized object value.
     XpathValueObject,
+    /// Answer a `getValue` action with a synthesized object that holds a
+    /// timestamp string.
+    XpathValueTimestamp,
 }
 
 impl Fixture {
@@ -90,6 +96,7 @@ impl Fixture {
             Self::LoggedOut => LOGGED_OUT,
             Self::XpathValue => XPATH_VALUE,
             Self::XpathValueObject => XPATH_VALUE_OBJECT,
+            Self::XpathValueTimestamp => XPATH_VALUE_TIMESTAMP,
         }
     }
 }

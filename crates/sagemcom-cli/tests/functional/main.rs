@@ -400,48 +400,43 @@ fn test_cli_get_output_jsonl() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange: the same read runs once with the inherited environment and
-    // once with `TZ=UTC`; the output must not depend on the host locale.
+    // Arrange: one read with a timestamp string runs once with `TZ=UTC` and
+    // once with a far-offset zone; the output must be byte-identical.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let mut modem = runtime.block_on(FakeModem::start())?;
-    modem.set_get_reply(Fixture::XpathValueObject);
+    modem.set_get_reply(Fixture::XpathValueTimestamp);
     let url = modem.url();
-    let expected = b"{\"serial\":\"A1B2\",\"up\":true}\n";
+    let expected = b"{\"serial\":\"A1B2\",\"last_change\":\"2026-12-07T16:04:58Z\"}\n";
 
-    let mut inherited = Command::cargo_bin("sagemcom")?;
-    inherited.args([
-        "--host",
-        url.as_str(),
-        "--password",
-        "fixture-input", // ggignore — non-secret test fixture
-        "get",
-        "Device/DeviceInfo",
-    ]);
-    let mut utc = Command::cargo_bin("sagemcom")?;
-    utc.args([
-        "--host",
-        url.as_str(),
-        "--password",
-        "fixture-input", // ggignore — non-secret test fixture
-        "get",
-        "Device/DeviceInfo",
-    ])
-    .env("TZ", "UTC");
+    let tz_read = |zone: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        let mut command = Command::cargo_bin("sagemcom")?;
+        command
+            .args([
+                "--host",
+                url.as_str(),
+                "--password",
+                "fixture-input", // ggignore — non-secret test fixture
+                "get",
+                "Device/DeviceInfo",
+            ])
+            .env("TZ", zone);
+        Ok(command.output()?)
+    };
 
     // Act
-    let inherited_output = inherited.output()?;
-    let utc_output = utc.output()?;
+    let utc_output = tz_read("UTC")?;
+    let offset_output = tz_read("Pacific/Kiritimati")?;
 
     // Assert
-    assert_eq!(inherited_output.status.code(), Some(0));
     assert_eq!(utc_output.status.code(), Some(0));
-    assert_eq!(inherited_output.stdout.as_slice(), expected);
+    assert_eq!(offset_output.status.code(), Some(0));
+    assert_eq!(utc_output.stdout.as_slice(), expected);
     assert_eq!(
-        utc_output.stdout.as_slice(),
-        inherited_output.stdout.as_slice()
+        offset_output.stdout.as_slice(),
+        utc_output.stdout.as_slice()
     );
     Ok(())
 }
@@ -720,6 +715,68 @@ fn test_logout_clears_cache() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(logout.status.code(), Some(0));
     assert_eq!(logout.stdout.as_slice(), b"{\"ok\":true}\n");
     assert_eq!(logout.stderr.as_slice(), b"");
+    assert_eq!(cache.session_files()?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_logout_without_cache_still_ok() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — an empty cache root holds no session to log out.
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("logout-empty")?;
+
+    // Act
+    let logout = run_cli(
+        &cache,
+        &[
+            "--host",
+            url.as_str(),
+            "--user",
+            "admin",
+            "--password",
+            TEST_PASSWORD,
+            "logout",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(logout.status.code(), Some(0));
+    assert_eq!(logout.stdout.as_slice(), b"{\"ok\":true}\n");
+    assert_eq!(logout.stderr.as_slice(), b"");
+    assert_eq!(cache.session_files()?.len(), 0);
+    assert_eq!(runtime.block_on(modem.recording()).len(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_logout_failure_still_clears_cache() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a stored session, then a server failure on the logout.
+    let (_runtime, mut modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("logout-failure")?;
+    let login = run_login(&cache, &url)?;
+    assert_eq!(login.status.code(), Some(0));
+    assert_eq!(cache.session_files()?.len(), 1);
+    modem.set_mode(support::Mode::Status500);
+
+    // Act
+    let logout = run_cli(
+        &cache,
+        &[
+            "--host",
+            url.as_str(),
+            "--user",
+            "admin",
+            "--password",
+            TEST_PASSWORD,
+            "logout",
+        ],
+    )?;
+
+    // Assert — the router fault exits 4, but the stale session file is gone.
+    assert_eq!(logout.status.code(), Some(4));
+    assert_eq!(logout.stdout.as_slice(), b"");
     assert_eq!(cache.session_files()?.len(), 0);
     Ok(())
 }

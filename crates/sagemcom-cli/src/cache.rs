@@ -5,13 +5,14 @@
 //! The directory is `$XDG_CACHE_HOME/sagemcom` or `~/.cache/sagemcom`. A random
 //! 32-byte key in `cache.key` (mode 0600) names each session file with
 //! `HMAC-SHA512(key, base_url|user|sha512(password))[..16]` and `.json`
-//! (`DESIGN.md` §12.7, ADR-010, RD-2). A missing or unreadable key disables the
-//! cache for the run with a warning; it never fails the command.
+//! (`DESIGN.md` §12.7, ADR-010, RD-2). A missing or unreadable key, or a key or
+//! session file that a group or other user can read, disables the cache for the
+//! run with a warning; it never fails the command.
 
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use hmac::{Hmac, Mac};
@@ -127,19 +128,28 @@ impl SessionCache {
     }
 
     /// Remove the session file, ignoring a missing file.
-    pub fn clear(&self) {
-        let _ = std::fs::remove_file(&self.path);
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O error when the file exists and cannot be removed.
+    pub fn clear(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
 /// Return the cache directory from an environment lookup.
 ///
-/// Use `$XDG_CACHE_HOME/sagemcom` when `XDG_CACHE_HOME` is set and non-empty,
-/// else `$HOME/.cache/sagemcom`. Return `None` when neither variable is set.
+/// Use `$XDG_CACHE_HOME/sagemcom` when `XDG_CACHE_HOME` is an absolute path,
+/// else `$HOME/.cache/sagemcom`. Return `None` when neither variable yields a
+/// directory.
 #[must_use]
 pub fn cache_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(dir) = env("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(dir).join(CACHE_DIR_NAME));
+    if let Some(root) = env("XDG_CACHE_HOME").filter(|value| Path::new(value).is_absolute()) {
+        return Some(PathBuf::from(root).join(CACHE_DIR_NAME));
     }
     let home = env("HOME").filter(|value| !value.is_empty())?;
     Some(PathBuf::from(home).join(".cache").join(CACHE_DIR_NAME))
@@ -153,45 +163,71 @@ pub fn default_cache_dir() -> Option<PathBuf> {
 
 /// Open the session cache for one identity, creating the key when needed.
 ///
-/// Return the cache and `None`, or `None` and a warning when the key cannot be
-/// created, read or decoded. A failure never aborts the command.
-#[must_use]
-pub fn open(dir: &Path, identity: &CacheIdentity) -> (Option<SessionCache>, Option<String>) {
-    let key = match load_or_create_key(dir) {
-        Ok(key) => key,
-        Err(reason) => return (None, Some(format!("{WARNING_PREFIX}: {reason}"))),
-    };
-    let Some(file_name) = session_file_name(&key, identity) else {
-        return (
-            None,
-            Some(format!(
-                "{WARNING_PREFIX}: cannot derive the session file name"
-            )),
-        );
-    };
-    (
-        Some(SessionCache {
-            path: dir.join(file_name),
-        }),
-        None,
-    )
+/// # Errors
+///
+/// Return the warning text when the key cannot be created, read or decoded, or
+/// when the key or the existing session file grants group or other access. The
+/// caller disables the cache for the run; a failure never aborts the command.
+pub fn open(dir: &Path, identity: &CacheIdentity) -> Result<SessionCache, String> {
+    let key = load_or_create_key(dir).map_err(|reason| format!("{WARNING_PREFIX}: {reason}"))?;
+    let path = dir.join(session_file_name(&key, identity));
+    if std::fs::metadata(&path).is_ok_and(|metadata| !is_private(&metadata)) {
+        return Err(format!(
+            "{WARNING_PREFIX}: the session file grants group or other access"
+        ));
+    }
+    Ok(SessionCache { path })
 }
 
 /// Return the HMAC-SHA512 cache file name for one identity.
-fn session_file_name(key: &[u8], identity: &CacheIdentity) -> Option<String> {
-    let mut mac = <HmacSha512 as Mac>::new_from_slice(key).ok()?;
+///
+/// # Panics
+///
+/// Panics only if HMAC-SHA512 rejects a key, which it never does for a key of
+/// any length.
+#[expect(
+    clippy::expect_used,
+    reason = "HMAC-SHA512 accepts a key of any length, so `new_from_slice` cannot fail"
+)]
+fn session_file_name(key: &[u8], identity: &CacheIdentity) -> String {
+    let mut mac = <HmacSha512 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(identity.cache_message().as_bytes());
     let digest = mac.finalize().into_bytes();
     let hex = hex_encode(digest.as_slice());
-    let prefix = hex.get(..FILE_NAME_HEX_LEN)?;
-    Some(format!("{prefix}{FILE_SUFFIX}"))
+    let prefix: String = hex.chars().take(FILE_NAME_HEX_LEN).collect();
+    format!("{prefix}{FILE_SUFFIX}")
+}
+
+/// Return whether one file is readable only by its owner.
+#[expect(
+    clippy::verbose_bit_mask,
+    reason = "the 0o077 mask names the group and other permission bits"
+)]
+fn is_private(metadata: &std::fs::Metadata) -> bool {
+    metadata.permissions().mode() & 0o077 == 0
+}
+
+/// Reject a cache key that a group or other user can read.
+fn ensure_private_key(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
+    if is_private(&metadata) {
+        Ok(())
+    } else {
+        Err("the cache key grants group or other access".to_owned())
+    }
 }
 
 /// Read the cache key, or create it once.
+///
+/// A key that a group or other user can read is rejected rather than trusted.
 fn load_or_create_key(dir: &Path) -> Result<[u8; KEY_LEN], String> {
     let path = dir.join(KEY_FILE_NAME);
     match std::fs::read_to_string(&path) {
-        Ok(text) => decode_key(text.trim()),
+        Ok(text) => {
+            ensure_private_key(&path)?;
+            decode_key(text.trim())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => create_key(dir),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
@@ -224,6 +260,7 @@ fn create_key(dir: &Path) -> Result<[u8; KEY_LEN], String> {
             Ok(key)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            ensure_private_key(&path)?;
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
             decode_key(text.trim())

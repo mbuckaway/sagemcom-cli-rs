@@ -2,6 +2,7 @@
 
 //! Unit tests for the XDG session cache.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -50,6 +51,13 @@ fn identity() -> CacheIdentity {
     }
 }
 
+/// Write one cache key file with the owner-only mode.
+fn write_key(dir: &Path, contents: &str) -> Result<(), std::io::Error> {
+    let path = dir.join("cache.key");
+    std::fs::write(&path, contents)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+}
+
 /// Return one session with values that survive a JSON roundtrip.
 fn cached() -> CachedSession {
     CachedSession {
@@ -79,16 +87,14 @@ fn cache_key_hmac() {
     let name = session_file_name(&key, &identity());
 
     // Assert
-    assert_eq!(name.as_deref(), Some("ef7bbea39df53327.json"));
+    assert_eq!(name, "ef7bbea39df53327.json");
 }
 
 #[test]
 fn cache_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("roundtrip")?;
-    let (cache, warning) = open(dir.path(), &identity());
-    assert_eq!(warning, None);
-    let cache = cache.expect("the cache is enabled");
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
     let session = cached();
 
     // Act
@@ -110,27 +116,22 @@ fn cache_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
 fn cache_reloads_after_new_instance() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("reload")?;
-    let (cache, _) = open(dir.path(), &identity());
-    cache.expect("the first cache is enabled").save(&cached())?;
+    let first = open(dir.path(), &identity()).expect("the first cache is enabled");
+    first.save(&cached())?;
 
     // Act
-    let (cache, warning) = open(dir.path(), &identity());
+    let cache = open(dir.path(), &identity()).expect("the second cache is enabled");
 
     // Assert
-    assert_eq!(warning, None);
-    let cache = cache.expect("the second cache is enabled");
     assert_eq!(cache.load(), Some(cached()));
     Ok(())
 }
 
 #[test]
 fn cache_mode_0600() -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-
     // Arrange
     let dir = TempDir::new("mode")?;
-    let (cache, _) = open(dir.path(), &identity());
-    let cache = cache.expect("the cache is enabled");
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
     cache.save(&cached())?;
 
     // Act
@@ -150,16 +151,15 @@ fn cache_mode_0600() -> Result<(), Box<dyn std::error::Error>> {
 fn cache_missing_key_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — 64 characters, but not hexadecimal.
     let dir = TempDir::new("bad-key")?;
-    std::fs::write(dir.path().join("cache.key"), "z".repeat(64))?;
+    write_key(dir.path(), &"z".repeat(64))?;
 
     // Act
-    let (cache, warning) = open(dir.path(), &identity());
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
 
     // Assert
-    assert!(cache.is_none());
     assert_eq!(
         warning,
-        Some("session cache disabled: the cache key is not valid hex".to_owned())
+        "session cache disabled: the cache key is not valid hex"
     );
     Ok(())
 }
@@ -168,16 +168,15 @@ fn cache_missing_key_disables_with_warning() -> Result<(), Box<dyn std::error::E
 fn cache_key_odd_length_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — 63 hexadecimal characters.
     let dir = TempDir::new("odd-key")?;
-    std::fs::write(dir.path().join("cache.key"), "0".repeat(63))?;
+    write_key(dir.path(), &"0".repeat(63))?;
 
     // Act
-    let (cache, warning) = open(dir.path(), &identity());
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
 
     // Assert
-    assert!(cache.is_none());
     assert_eq!(
         warning,
-        Some("session cache disabled: the cache key is not valid hex".to_owned())
+        "session cache disabled: the cache key is not valid hex"
     );
     Ok(())
 }
@@ -186,16 +185,70 @@ fn cache_key_odd_length_disables_with_warning() -> Result<(), Box<dyn std::error
 fn cache_key_wrong_length_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — 62 hexadecimal characters decode to 31 bytes.
     let dir = TempDir::new("short-key")?;
-    std::fs::write(dir.path().join("cache.key"), "0".repeat(62))?;
+    write_key(dir.path(), &"0".repeat(62))?;
 
     // Act
-    let (cache, warning) = open(dir.path(), &identity());
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
 
     // Assert
-    assert!(cache.is_none());
     assert_eq!(
         warning,
-        Some("session cache disabled: the cache key is not 32 bytes".to_owned())
+        "session cache disabled: the cache key is not 32 bytes"
+    );
+    Ok(())
+}
+
+#[test]
+fn cache_unsafe_key_mode_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a valid key that a group or other user can read.
+    let dir = TempDir::new("loose-key")?;
+    let key_path = dir.path().join("cache.key");
+    std::fs::write(&key_path, "00".repeat(32))?;
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
+
+    // Assert
+    assert_eq!(
+        warning,
+        "session cache disabled: the cache key grants group or other access"
+    );
+    Ok(())
+}
+
+#[test]
+fn cache_key_directory_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a directory where the key file belongs.
+    let dir = TempDir::new("key-dir")?;
+    std::fs::create_dir(dir.path().join("cache.key"))?;
+
+    // Act
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
+
+    // Assert
+    assert!(
+        warning.starts_with("session cache disabled: cannot read "),
+        "unexpected warning: {warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cache_unsafe_session_mode_disables_with_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a saved session that a group or other user can read.
+    let dir = TempDir::new("loose-session")?;
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
+    cache.save(&cached())?;
+    std::fs::set_permissions(cache.path(), std::fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    let warning = open(dir.path(), &identity()).expect_err("the cache is disabled");
+
+    // Assert
+    assert_eq!(
+        warning,
+        "session cache disabled: the session file grants group or other access"
     );
     Ok(())
 }
@@ -218,16 +271,29 @@ fn cache_identity_debug_redacts_password() {
 fn cache_clear() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("clear")?;
-    let (cache, _) = open(dir.path(), &identity());
-    let cache = cache.expect("the cache is enabled");
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
     cache.save(&cached())?;
     assert_eq!(cache.load(), Some(cached()));
 
     // Act
-    cache.clear();
+    cache.clear()?;
 
     // Assert
     assert_eq!(cache.load(), None);
+    Ok(())
+}
+
+#[test]
+fn cache_clear_missing_file_is_ok() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new("clear-missing")?;
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
+
+    // Act
+    let result = cache.clear().map_err(|error| error.kind());
+
+    // Assert
+    assert_eq!(result, Ok(()));
     Ok(())
 }
 
@@ -268,11 +334,55 @@ fn cache_dir_none_without_home() {
 }
 
 #[test]
+fn cache_dir_ignores_empty_xdg() {
+    // Arrange — an empty XDG root is not a directory, so HOME wins.
+    let env = |key: &str| match key {
+        "XDG_CACHE_HOME" => Some(String::new()),
+        "HOME" => Some("/home/user".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let dir = cache_dir(&env);
+
+    // Assert
+    assert_eq!(dir, Some(PathBuf::from("/home/user/.cache/sagemcom")));
+}
+
+#[test]
+fn cache_dir_ignores_relative_xdg() {
+    // Arrange — a relative XDG root would resolve against the working directory.
+    let env = |key: &str| match key {
+        "XDG_CACHE_HOME" => Some("relative/cache".to_owned()),
+        "HOME" => Some("/home/user".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let dir = cache_dir(&env);
+
+    // Assert
+    assert_eq!(dir, Some(PathBuf::from("/home/user/.cache/sagemcom")));
+}
+
+#[test]
+fn cache_dir_ignores_empty_home() {
+    // Arrange — an empty HOME is not a directory.
+    let env = |key: &str| (key == "HOME").then(String::new);
+
+    // Act
+    let dir = cache_dir(&env);
+
+    // Assert
+    assert_eq!(dir, None);
+}
+
+#[test]
 fn cache_creates_key_once() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — a valid key already exists when creation races.
     let dir = TempDir::new("create-once")?;
     let existing = "00".repeat(32);
-    std::fs::write(dir.path().join("cache.key"), &existing)?;
+    write_key(dir.path(), &existing)?;
 
     // Act
     let key = create_key(dir.path()).expect("the existing key is read");
@@ -290,8 +400,7 @@ fn cache_creates_key_once() -> Result<(), Box<dyn std::error::Error>> {
 fn cache_ignores_invalid_json() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("invalid-json")?;
-    let (cache, _) = open(dir.path(), &identity());
-    let cache = cache.expect("the cache is enabled");
+    let cache = open(dir.path(), &identity()).expect("the cache is enabled");
     std::fs::write(cache.path(), "not json")?;
 
     // Act

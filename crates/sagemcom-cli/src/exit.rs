@@ -35,9 +35,8 @@
 //! | `NotSupportedInRest` | `usage` | 2 |
 //!
 //! A command-line usage failure carries `usage`. `InvalidSession` and
-//! `Protocol` are router faults that `DESIGN.md` §12.3 does not list; they map
-//! to 4 because a router reply caused them, not a rejected credential or a
-//! failed connection.
+//! `Protocol` are router faults in `DESIGN.md` §12.3; they map to 4 because a
+//! router reply caused them, not a rejected credential or a failed connection.
 
 use sagemcom_api::ApiError;
 
@@ -63,7 +62,7 @@ pub const EXIT_NOT_FOUND: u8 = 7;
 pub fn exit_code(error: &CliError) -> u8 {
     match error {
         CliError::Usage(_) => EXIT_USAGE,
-        CliError::Api(error) => api_code(error),
+        CliError::Api(error) => api_class(error).0,
         CliError::Confirmation { .. } => EXIT_CONFIRM,
         CliError::NotFound { .. } => EXIT_NOT_FOUND,
     }
@@ -74,53 +73,31 @@ pub fn exit_code(error: &CliError) -> u8 {
 pub fn error_type(error: &CliError) -> &'static str {
     match error {
         CliError::Usage(_) => "usage",
-        CliError::Api(error) => api_type(error),
+        CliError::Api(error) => api_class(error).1,
         CliError::Confirmation { .. } => "confirmation_required",
         CliError::NotFound { .. } => "not_found",
     }
 }
 
-/// Return the exit code for one API error.
-fn api_code(error: &ApiError) -> u8 {
+/// Return the exit code and type string for one API error.
+fn api_class(error: &ApiError) -> (u8, &'static str) {
     match error {
-        ApiError::NotSupportedInRest(_) => EXIT_USAGE,
+        ApiError::NotSupportedInRest(_) => (EXIT_USAGE, "usage"),
         ApiError::Authentication(_)
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)
-        | ApiError::MaximumSessionCount => EXIT_AUTHENTICATION,
+        | ApiError::MaximumSessionCount => (EXIT_AUTHENTICATION, "authentication"),
         ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
-            EXIT_NETWORK
+            (EXIT_NETWORK, "network")
         }
+        ApiError::Unknown(_) => (EXIT_ROUTER, "unknown"),
         ApiError::AccessRestriction(_)
         | ApiError::NonWritableParameter(_)
         | ApiError::UnknownPath(_)
         | ApiError::UnsupportedHost(_)
         | ApiError::BadRequest(_)
         | ApiError::InvalidSession(_)
-        | ApiError::Protocol(_)
-        | ApiError::Unknown(_) => EXIT_ROUTER,
-    }
-}
-
-/// Return the type string for one API error.
-fn api_type(error: &ApiError) -> &'static str {
-    match error {
-        ApiError::NotSupportedInRest(_) => "usage",
-        ApiError::Authentication(_)
-        | ApiError::Unauthorized(_)
-        | ApiError::LoginRetry(_)
-        | ApiError::MaximumSessionCount => "authentication",
-        ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
-            "network"
-        }
-        ApiError::Unknown(_) => "unknown",
-        ApiError::AccessRestriction(_)
-        | ApiError::NonWritableParameter(_)
-        | ApiError::UnknownPath(_)
-        | ApiError::UnsupportedHost(_)
-        | ApiError::BadRequest(_)
-        | ApiError::InvalidSession(_)
-        | ApiError::Protocol(_) => "router",
+        | ApiError::Protocol(_) => (EXIT_ROUTER, "router"),
     }
 }
 

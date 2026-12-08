@@ -263,6 +263,7 @@ impl Layers<'_> {
 
 /// Read the modem, output and TLS sections of `cli.toml` (`DESIGN.md` §12.6).
 #[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CliToml {
     /// Hold the `[modem]` table.
     #[serde(default)]
@@ -277,7 +278,7 @@ struct CliToml {
 
 /// Hold the host and user keys of the `[modem]` table.
 #[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct ModemSection {
     host: Option<String>,
     user: Option<String>,
@@ -285,14 +286,14 @@ struct ModemSection {
 
 /// Hold the `[output]` table.
 #[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct OutputSection {
     format: Option<Format>,
 }
 
 /// Hold the `[tls]` table.
 #[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct TlsSection {
     ca_cert: Option<PathBuf>,
     insecure: bool,

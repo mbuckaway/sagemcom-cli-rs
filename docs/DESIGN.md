@@ -125,6 +125,9 @@ Manifest rules from `CODINGSTANDARDS-RUST.md:162` and `:387`:
 - `workspace.metadata` carries no release automation in this phase.
 - The API crate has no `publish` key and no `crates.io` metadata. It is internal (ADR-001).
 - `anyhow` is allowed in binaries only. The library returns typed errors.
+- `hmac` is exact-pinned at `=0.12.1` (RustCrypto; MIT OR Apache-2.0; crates.io; no `build.rs`,
+  no proc-macro, no `unsafe`). HMAC-SHA512 is absent from `std` and `reqwest`, and the session-cache
+  key needs it (ADR-010).
 
 Lints: `cargo clippy -- -D warnings`; `rustdoc -D warnings`; `cargo deny` with `deny.toml`;
 `cargo machete` for unused dependencies; `cargo hack --rust-version` for the MSRV check.
@@ -859,8 +862,10 @@ with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
 
 ### 12.1 Command tree
 
-One `commands.rs`. The tree mirrors `saltrouter-cli`: 70 leaf commands plus 10 groups
-(`source-inventory.md` B3).
+The merged scaffold lives in `cli.rs`: the ten group variants (`host` … `system`) each carry an
+empty per-group subcommand enum, and the only leaves registered are `get`, `login` and `logout`.
+RE7 registers the read leaves and RE8 the write leaves; the table below is the target inventory
+from `saltrouter-cli` (`source-inventory.md` B3), not the merged tree.
 
 | Group | Leaves (representative) |
 |---|---|
@@ -939,7 +944,7 @@ Mapping from `ApiError`:
 
 - `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` → 3.
 - `UnsupportedHost`, `BadRequest`, `Unknown`, `UnknownPath`, `NonWritableParameter`,
-  `AccessRestriction` → 4.
+  `AccessRestriction`, `InvalidSession`, `Protocol` → 4.
 - `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
 - `NotSupportedInRest` → 2: the requested method is legacy-only and REST is active.
 - Clap usage errors → 2.
@@ -996,6 +1001,10 @@ Resolution:
 
 Defaults match the oracle: host `192.168.1.1`, user `admin` (`sr_client.py:134-147`).
 A missing `cli.toml` is not an error when the flags/env supply host and user.
+
+A `./.env` in the working directory is read by default, so a cloned or downloaded directory can set
+the host (and credentials) for a run started inside it. In an untrusted directory, prefer `--host`
+or `--env-file` (or run from a directory you control) over the implicit `./.env` layer.
 
 `--password` on argv is visible in the process list. Prefer `SAGEMCOM_PASSWORD` or `.env`; the
 flag exists for oracle parity.

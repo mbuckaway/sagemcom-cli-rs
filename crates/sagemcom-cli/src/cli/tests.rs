@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     Cli, CliError, Command as CliCommand, Format, GlobalArgs, NO_PASSWORD, ResolvedConfig,
-    build_client_with_cache_dir, build_transport, clears_cache, client_config, finish,
+    build_client_with_cache_dir, build_transport, clear_cache, clears_cache, client_config, finish,
     output_options, resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
@@ -703,7 +703,12 @@ fn test_cli_build_client_restores_cached_session() -> Result<(), Box<dyn std::er
 fn test_cli_build_client_bad_key_warns() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — 64 characters, but not hexadecimal.
     let dir = TempCacheDir::new("bad-key")?;
-    std::fs::write(dir.path().join("cache.key"), "z".repeat(64))?;
+    let key_path = dir.path().join("cache.key");
+    std::fs::write(&key_path, "z".repeat(64))?;
+    std::fs::set_permissions(
+        &key_path,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )?;
     let global = GlobalArgs::default();
     let resolved = resolved_config(Some("fixture-input"));
 
@@ -734,12 +739,73 @@ fn test_cli_save_session_writes_only_with_a_cache() -> Result<(), Box<dyn std::e
     };
 
     // Act
-    save_session(None, state.clone());
-    save_session(Some(cache), state.clone());
+    let no_cache = save_session(None, state.clone());
+    let saved = save_session(Some(cache), state.clone());
 
     // Assert
+    assert_eq!(no_cache, None);
+    assert_eq!(saved, None);
     assert_eq!(cache.load().map(|session| session.state), Some(state));
     Ok(())
+}
+
+#[test]
+fn test_cli_save_session_failure_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — replace the cache directory with a file so the write fails.
+    let dir = TempCacheDir::new("save-session-failure")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = built.cache.as_ref().ok_or("the cache is enabled")?;
+    let state = SessionState {
+        session_id: 9,
+        nonce: "server-nonce".to_owned(),
+        request_id: 1,
+    };
+    std::fs::remove_dir_all(dir.path())?;
+    std::fs::write(dir.path(), b"block the directory")?;
+
+    // Act
+    let warning = save_session(Some(cache), state);
+
+    // Assert
+    let warning = warning.ok_or("the failed write warns")?;
+    assert!(
+        warning.starts_with("session cache write failed: "),
+        "unexpected warning: {warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_clear_cache_failure_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a directory where the session file belongs makes removal fail.
+    let dir = TempCacheDir::new("clear-cache-failure")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = built.cache.as_ref().ok_or("the cache is enabled")?;
+    std::fs::create_dir_all(cache.path())?;
+
+    // Act
+    let warning = clear_cache(Some(cache));
+
+    // Assert
+    let warning = warning.ok_or("the failed removal warns")?;
+    assert!(
+        warning.starts_with("session cache clear failed: "),
+        "unexpected warning: {warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_clear_cache_without_cache_is_silent() {
+    // Act
+    let warning = clear_cache(None);
+
+    // Assert
+    assert_eq!(warning, None);
 }
 
 #[test]
@@ -941,6 +1007,18 @@ fn test_cli_timeout_rejects_non_finite() {
 
     // Assert
     assert_eq!(codes, [Some(2), Some(2)]);
+}
+
+#[test]
+fn test_cli_timeout_rejects_unrepresentable() {
+    // Arrange — 1e300 is finite but far beyond `Duration`'s range.
+    let value = "1e300";
+
+    // Act
+    let code = timeout_error_code(value);
+
+    // Assert
+    assert_eq!(code, Some(2));
 }
 
 #[test]
@@ -1248,7 +1326,7 @@ fn test_cli_logout_payload_renders_expected_bytes() -> Result<(), Box<dyn std::e
     let value = json!({"ok": true});
 
     // Act
-    let output = finish(&value, None, &default_options())?;
+    let output = finish(&value, Vec::new(), &default_options())?;
 
     // Assert
     assert_eq!(output.text, "{\"ok\":true}\n");
@@ -1260,7 +1338,7 @@ fn test_cli_logout_payload_renders_expected_bytes() -> Result<(), Box<dyn std::e
 fn test_cli_finish_carries_the_cache_warning() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let value = json!({"ok": true});
-    let warning = Some("session cache disabled: test".to_owned());
+    let warning = vec!["session cache disabled: test".to_owned()];
 
     // Act
     let output = finish(&value, warning, &default_options())?;

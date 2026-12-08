@@ -50,6 +50,11 @@ fn parse_timeout(value: &str) -> Result<f64, String> {
             "the timeout must be a positive finite number of seconds, got `{value}`"
         ));
     }
+    if Duration::try_from_secs_f64(seconds).is_err() {
+        return Err(format!(
+            "the timeout is too large to represent, got `{value}`"
+        ));
+    }
     Ok(seconds)
 }
 
@@ -532,7 +537,10 @@ fn build_client_with_cache_dir(
             user: resolved.config.user.clone(),
             password: password.to_owned(),
         };
-        cache::open(dir, &identity)
+        match cache::open(dir, &identity) {
+            Ok(cache) => (Some(cache), None),
+            Err(warning) => (None, Some(warning)),
+        }
     } else {
         (None, None)
     };
@@ -571,17 +579,21 @@ async fn run_login(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     } = build_client(context.global, context.resolved)?;
     client.login().await?;
     let state = client.session_state();
-    save_session(cache.as_ref(), state.clone());
+    let mut warnings: Vec<String> = warning.into_iter().collect();
+    warnings.extend(save_session(cache.as_ref(), state.clone()));
     let value = json!({
         "ok": true,
         "host": client.base_url(),
         "user": context.resolved.config.user.clone(),
         "session_id": state.session_id,
     });
-    finish(&value, warning, context.options)
+    finish(&value, warnings, context.options)
 }
 
 /// Log out, clear the cache and render the logout result.
+///
+/// The cache is cleared even when the server logout fails, so a failed logout
+/// never leaves a stale session file behind.
 ///
 /// # Errors
 ///
@@ -592,13 +604,15 @@ async fn run_logout(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
         cache,
         warning,
     } = build_client(context.global, context.resolved)?;
-    if client.is_logged_in() {
-        client.logout().await?;
-    }
-    if let Some(cache) = cache.as_ref() {
-        cache.clear();
-    }
-    finish(&json!({"ok": true}), warning, context.options)
+    let outcome = if client.is_logged_in() {
+        client.logout().await
+    } else {
+        Ok(())
+    };
+    let mut warnings: Vec<String> = warning.into_iter().collect();
+    warnings.extend(clear_cache(cache.as_ref()));
+    outcome?;
+    finish(&json!({"ok": true}), warnings, context.options)
 }
 
 /// Read one node value, reusing the cached session when it is valid.
@@ -616,14 +630,15 @@ async fn run_get(context: &RunContext<'_>, xpath: &str) -> Result<RunOutput, Cli
     } = build_client(context.global, context.resolved)?;
     match read_value(&mut client, xpath).await {
         Ok(value) => {
-            save_session(cache.as_ref(), client.session_state());
-            finish(&value, warning, context.options)
+            let mut warnings: Vec<String> = warning.into_iter().collect();
+            warnings.extend(save_session(cache.as_ref(), client.session_state()));
+            finish(&value, warnings, context.options)
         }
         Err(error) => {
-            if clears_cache(&error)
-                && let Some(cache) = cache.as_ref()
-            {
-                cache.clear();
+            if clears_cache(&error) {
+                // The read error is the one the caller reports; a failed
+                // cleanup must not mask it.
+                let _ = clear_cache(cache.as_ref());
             }
             Err(CliError::Api(error))
         }
@@ -638,16 +653,26 @@ async fn read_value(client: &mut Client<ReqwestTransport>, xpath: &str) -> Resul
     client.get_value_by_xpath(xpath).await
 }
 
-/// Save the session to the cache and ignore a write failure.
-fn save_session(cache: Option<&SessionCache>, state: SessionState) {
-    let Some(cache) = cache else {
-        return;
-    };
+/// Save the session to the cache and return a warning when the write fails.
+fn save_session(cache: Option<&SessionCache>, state: SessionState) -> Option<String> {
+    let cache = cache?;
     let session = CachedSession {
         state,
         created: now_secs(),
     };
-    let _ = cache.save(&session);
+    cache
+        .save(&session)
+        .err()
+        .map(|error| format!("session cache write failed: {error}"))
+}
+
+/// Remove the cached session and return a warning when the removal fails.
+fn clear_cache(cache: Option<&SessionCache>) -> Option<String> {
+    let cache = cache?;
+    cache
+        .clear()
+        .err()
+        .map(|error| format!("session cache clear failed: {error}"))
 }
 
 /// Return whether an error means the cached session is unusable.
@@ -658,19 +683,19 @@ fn clears_cache(error: &ApiError) -> bool {
     )
 }
 
-/// Render one command result and attach the cache warning.
+/// Render one command result with the collected warnings.
 ///
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when the output pipeline cannot render.
 fn finish(
     value: &Value,
-    warning: Option<String>,
+    warnings: Vec<String>,
     options: &OutputOptions,
 ) -> Result<RunOutput, CliError> {
     Ok(RunOutput {
         text: output::emit(value, options)?,
-        warnings: warning.into_iter().collect(),
+        warnings,
     })
 }
 

@@ -165,10 +165,15 @@ impl<T: Transport> Client<T> {
         self.session.restore(state);
     }
 
-    /// Return whether a session id is present.
+    /// Return whether a positive legacy session id is present.
+    ///
+    /// A logout clears the session to the `-1` sentinel (`client.py:583-585`),
+    /// which is not a logged-in session, so the test is `id > 0`. The predicate
+    /// is legacy-only: a REST session is tracked by its cookies, not by this
+    /// session id.
     #[must_use]
     pub fn is_logged_in(&self) -> bool {
-        self.session.id() != 0
+        self.session.id() > 0
     }
 
     /// Return the base URL with the oracle's default scheme.

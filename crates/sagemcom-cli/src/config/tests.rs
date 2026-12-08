@@ -760,3 +760,71 @@ fn test_cli_toml_invalid_format_is_usage_error() -> Result<(), Box<dyn std::erro
     assert!(matches!(result, Err(CliError::Usage(_))));
     Ok(())
 }
+
+#[test]
+fn test_cli_toml_unknown_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a misspelled `[output]` key would otherwise be ignored.
+    let dir = TempDir::new("unknown-key")?;
+    let path = dir.path().join("cli.toml");
+    std::fs::write(&path, "[output]\nformat = \"json\"\nfrmat = \"tsv\"\n")?;
+    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+
+    // Act
+    let result = resolve(ConfigFlags::default(), &sources);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+    Ok(())
+}
+
+#[test]
+fn test_cli_toml_unknown_top_level_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — an unknown top-level table is not a `cli.toml` section.
+    let dir = TempDir::new("unknown-table")?;
+    let path = dir.path().join("cli.toml");
+    std::fs::write(&path, "[proxy]\nhost = \"proxy\"\n")?;
+    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+
+    // Act
+    let result = resolve(ConfigFlags::default(), &sources);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+    Ok(())
+}
+
+#[test]
+fn test_cli_toml_unknown_modem_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a misspelled `[modem]` key would otherwise be ignored.
+    let dir = TempDir::new("unknown-modem-key")?;
+    let path = dir.path().join("cli.toml");
+    std::fs::write(&path, "[modem]\nhost = \"192.168.1.1\"\nusr = \"admin\"\n")?;
+    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+
+    // Act
+    let result = resolve(ConfigFlags::default(), &sources);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+    Ok(())
+}
+
+#[test]
+fn test_cli_toml_unknown_tls_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the finding's example: `insecure_` instead of `insecure`.
+    let dir = TempDir::new("unknown-tls-key")?;
+    let path = dir.path().join("cli.toml");
+    std::fs::write(&path, "[tls]\ninsecure_ = true\n")?;
+    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+
+    // Act
+    let result = resolve(ConfigFlags::default(), &sources);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+    Ok(())
+}

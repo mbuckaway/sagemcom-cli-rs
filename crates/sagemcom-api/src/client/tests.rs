@@ -6152,4 +6152,27 @@ fn client_is_logged_in_tracks_session_id() {
 
     // Assert
     assert!(client.is_logged_in());
+
+    // Act — the logout sentinel is -1, not a logged-in session.
+    client.session.reset_after_logout();
+
+    // Assert
+    assert!(!client.is_logged_in());
+}
+
+#[tokio::test]
+async fn client_logout_after_logout_sends_nothing() {
+    // Arrange — one successful logout leaves the -1 sentinel in the session.
+    let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    client.session.store_login(12_345, SERVER_NONCE);
+    client.logout().await.expect("the first logout succeeds");
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(recorder.requests().len(), 1);
 }
