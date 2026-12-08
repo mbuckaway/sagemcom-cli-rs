@@ -59,7 +59,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE7` | `merged` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) (squash `66007db`, branch deleted) | `yes` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `merged` | [#24](https://github.com/mbuckaway/sagemcom-cli-rs/pull/24) (squash `07a8cdf`, branch deleted) | `yes` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
-| `RE10` | `in-progress` | `topic/re10-daemon-ladder-inputs` (PR pending) | `yes` (`RE0`) |
+| `RE10` | `in-progress` | [#26](https://github.com/mbuckaway/sagemcom-cli-rs/pull/26) | `yes` (`RE0`) |
 | `RE11` | `pending` | — | `no` (`RE3`, `RE4`, `RE10`) |
 | `RE12` | `pending` | — | `no` (`RE11`) |
 | `RE13` | `pending` | — | `no` (`RE11`, `RE12`) |
