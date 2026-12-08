@@ -709,8 +709,8 @@ startup; cycles never overlap regardless.
 
 ### 10.4 Local link
 
-`getifaddrs` gives interfaces and addresses. `InterfaceFlags::UP` is admin-up, not carrier
-(plan research). The predicate is:
+`if-addrs` — the `getifaddrs` binding, exact-pinned `=0.16.0` and `cargo deny`-clean — is the
+interface source. `InterfaceFlags::UP` is admin-up, not carrier (plan research). The predicate is:
 
 ```
 !LOOPBACK && UP && (has IPv4 not in 169.254.0.0/16 || has IPv6 not in fe80::/10)
@@ -740,8 +740,8 @@ catches the underlying fault. Recorded as a design decision.
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
 
-Mid-run auth error: log, re-login, take no failure count. Three consecutive re-login failures
-→ exit 3. This prevents a credential rotation from rebooting the modem forever.
+**RE10 boundary:** `init` and step 1 only; logging, login, the control socket and the loop are
+RE11/RE12. Mid-run auth error: re-login, no count; three in a row exit 3 — a rotation cannot reboot forever.
 
 ### 10.7 Shutdown
 
