@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:765 wifi_radios",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/Radios",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "RADIO5G",
+                  "Enable": true,
+                  "Status": "Up",
+                  "OperatingFrequencyBand": "5GHz",
+                  "OperatingStandards": "a,ac,ax",
+                  "Channel": 36,
+                  "AutoChannelEnable": false,
+                  "OperatingChannelBandwidth": "80MHz",
+                  "CurrentOperatingChannelBandwidth": "80MHz",
+                  "ChannelsInUse": "36",
+                  "PossibleChannels": "36,40,44,48",
+                  "TransmitPower": 100,
+                  "MaxBitRate": 1200,
+                  "RegulatoryDomain": "CH"
+                },
+                {
+                  "Alias": "RADIO2G4",
+                  "Enable": true,
+                  "Status": "Up",
+                  "OperatingFrequencyBand": "2.4GHz",
+                  "OperatingStandards": "b,g,n",
+                  "Channel": 6,
+                  "AutoChannelEnable": true,
+                  "OperatingChannelBandwidth": "20MHz",
+                  "PossibleChannels": "1-13",
+                  "TransmitPower": 100
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

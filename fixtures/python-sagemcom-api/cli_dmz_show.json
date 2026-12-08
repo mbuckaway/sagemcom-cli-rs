@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1242 dmz_show",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]",
+            "parameters": {
+              "value": {
+                "PortMapping": {
+                  "uid": 2,
+                  "Enable": true,
+                  "Status": "Enabled",
+                  "InternalClient": "192.0.2.20",
+                  "InternalMACAddress": "AA:BB:CC:00:00:20"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

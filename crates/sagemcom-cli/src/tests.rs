@@ -262,3 +262,88 @@ fn test_main_write_error_not_found_envelope_has_no_extras() {
         b"{\"error\":{\"type\":\"not_found\",\"message\":\"no host matching 'x'\"}}\n"
     );
 }
+
+#[test]
+fn test_main_write_error_router_envelope_has_code_and_xpath() {
+    // Arrange — the oracle XmoError envelope carries the raw description,
+    // `code` and `xpath` (`cli.py:218-220`).
+    let error = CliError::Api(sagemcom_api::ApiError::Router(sagemcom_api::RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: Some(16_777_248),
+        xpath: Some("Device/Nope".to_owned()),
+    }));
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(4));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"router\",\"message\":\"XMO_UNKNOWN_PATH_ERR\",\"code\":16777248,\"xpath\":\"Device/Nope\"}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_router_envelope_without_code() {
+    // Arrange
+    let error = CliError::Api(sagemcom_api::ApiError::Router(sagemcom_api::RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: None,
+        xpath: Some("Device/Nope".to_owned()),
+    }));
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(4));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"router\",\"message\":\"XMO_UNKNOWN_PATH_ERR\",\"xpath\":\"Device/Nope\"}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_router_envelope_without_xpath() {
+    // Arrange
+    let error = CliError::Api(sagemcom_api::ApiError::Router(sagemcom_api::RouterError {
+        description: "XMO_ACCESS_RESTRICTION_ERR".to_owned(),
+        code: Some(16_777_240),
+        xpath: None,
+    }));
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(4));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"router\",\"message\":\"XMO_ACCESS_RESTRICTION_ERR\",\"code\":16777240}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_router_envelope_without_extras() {
+    // Arrange
+    let error = CliError::Api(sagemcom_api::ApiError::Router(sagemcom_api::RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: None,
+        xpath: None,
+    }));
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(4));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"router\",\"message\":\"XMO_UNKNOWN_PATH_ERR\"}}\n"
+    );
+}

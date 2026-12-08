@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:319 get_cmd (several xpaths)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DeviceInfo/SerialNumber",
+            "parameters": {"value": "SER-1"}
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DeviceInfo/UpTime",
+            "parameters": {"value": 100}
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

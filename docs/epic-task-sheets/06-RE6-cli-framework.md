@@ -7,7 +7,7 @@
 | Milestone | `M4` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re6-cli-framework` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE6, §4 RE6, §4.0 (`RFR-31`–`RFR-38`, `RFR-54`); `PARITY.md` §4.2, §4.4; `DESIGN.md` §12 |
 
@@ -281,20 +281,18 @@ exit (`exit.rs`), cache (`cache.rs`), `login`/`logout` handlers.
 - [x] The cache test asserts mode 0600 and a 16-hex key.
 - [x] RD-2 has its regression test.
 
-Status line: `2026-12-07 — RE6 tasks RT60–RT66 green; PR pending.`
+Status line: `2026-12-08 — RE6 merged as squash 47acebf (PR #22); 619 unit / 47 functional / 1 doc test; 96.61 % lines / 93.37 % branches; 15 fixtures.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: pretty/tsv/raw tier — PARITY.md §7.2 names them semantic by design, while the PROJECTPLAN
-  §4.4 rows include them — options: assert shape/content only, or capture and claim byte for a
-  subset — evidence: PARITY.md §7.2, DESIGN.md §5.6.` Fallback: semantic for all three; record the
-  decision in the PR and do not claim byte.
-- `OPEN: cache key file path — DESIGN.md §12.7 names a `cache.key` file in the cache directory, while
-  the plan's RT64 does not name the path — options: `$XDG_CACHE_HOME/sagemcom/cache.key`, or a
-  config-adjacent path — evidence: DESIGN.md §12.7, ADR-010.` Fallback: the cache directory; record
-  the choice.
+- `Closed — pretty/tsv/raw tier — PARITY.md §7.2 names them semantic by design, while the PROJECTPLAN
+  §4.4 rows include them — evidence: PARITY.md §7.2, DESIGN.md §5.6.` Decision: they stay `semantic`
+  for all three — the tests assert shape/content, never bytes, per `PARITY.md` §7.2.
+- `Closed — cache key file path — DESIGN.md §12.7 names a key file in the cache directory, while the
+  plan's RT64 did not name the path — evidence: DESIGN.md §12.7, ADR-010.` Decision: the key lives at
+  `$XDG_CACHE_HOME/sagemcom/cache.key` (`~/.cache/sagemcom/cache.key` when the variable is unset).
 
 **Risks**
 

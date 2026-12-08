@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1584 diag_arp",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/ARP/ArpTables",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "Br0",
+                  "IPAddress": "192.0.2.10",
+                  "PhysAddress": "AA:BB:CC:00:00:01",
+                  "Status": "Reachable",
+                  "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

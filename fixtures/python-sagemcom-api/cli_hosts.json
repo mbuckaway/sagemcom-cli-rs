@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:591 hosts_cmd (host_row :499-512)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {
+              "value": [
+                {
+                  "uid": 1,
+                  "UserFriendlyName": "laptop",
+                  "IPAddress": "192.0.2.10",
+                  "PhysAddress": "AA:BB:CC:00:00:01",
+                  "Active": true,
+                  "InterfaceType": "Ethernet",
+                  "AddressSource": "DHCP",
+                  "UserDeviceType": "COMPUTER",
+                  "LeaseTimeRemaining": 3600,
+                  "AssociatedDevice": "Device/Hosts/Hosts/Host[AA:BB:CC:00:00:01]"
+                },
+                {
+                  "uid": 2,
+                  "UserFriendlyName": "",
+                  "HostName": "printer",
+                  "IPAddress": "192.0.2.11",
+                  "PhysAddress": "AA:BB:CC:00:00:02",
+                  "Active": false,
+                  "AddressSource": "DHCP",
+                  "DetectedDeviceType": "PRINTER",
+                  "LeaseTimeRemaining": 0
+                },
+                {
+                  "uid": 3,
+                  "PhysAddress": "AA:BB:CC:00:00:03",
+                  "Active": true,
+                  "AddressSource": "NONE",
+                  "LeaseTimeRemaining": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

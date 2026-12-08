@@ -37,12 +37,12 @@ use serde_json::{Value, json};
 
 use super::{
     Client, ClientConfig, NonceSource, RandNonceSource, RestBody, decode_reply, endpoint,
-    python_str,
+    is_unsupported_rest_endpoint, python_str, should_fallback_to_rest,
 };
 use crate::auth::{
     EncryptionMethod, auth_key, auth_key_sha512, credential_sha512, nonce_upper, sha512_hex,
 };
-use crate::errors::ApiError;
+use crate::errors::{ApiError, RouterError};
 use crate::retry::{self, Clock, RetryPolicy};
 use crate::session::{ApiMode, SessionState};
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
@@ -5347,14 +5347,74 @@ async fn request_level_error_aborts_batch() {
         ])
         .await;
 
+    // Assert — the oracle raises XmoError for a non-auth request failure
+    // (`saltrouter_cli/client.py:261-264`); the xpath comes from the batch.
+    assert_eq!(
+        result,
+        Err(ApiError::Router(RouterError {
+            description: "XMO_ACCESS_RESTRICTION_ERR".to_owned(),
+            code: None,
+            xpath: Some("Device/Status".to_owned()),
+        }))
+    );
+    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_level_unknown_path_is_router_with_code() {
+    // Arrange — a request-level error carries its numeric code.
+    let body = json!({
+        "reply": {
+            "error": {"code": 16_777_248_i64, "description": "XMO_UNKNOWN_PATH_ERR"},
+            "actions": [],
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let transport = RecordingTransport::new(vec![ok_response(body)]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::get_value("Device/Nope")])
+        .await;
+
     // Assert
     assert_eq!(
         result,
-        Err(ApiError::AccessRestriction(
-            "XMO_ACCESS_RESTRICTION_ERR".to_owned()
-        ))
+        Err(ApiError::Router(RouterError {
+            description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+            code: Some(16_777_248),
+            xpath: Some("Device/Nope".to_owned()),
+        }))
     );
-    assert_eq!(sent_requests(&recorder).len(), 1);
+}
+
+#[tokio::test]
+async fn request_level_error_without_xpath_is_router() {
+    // Arrange — an RPC action carries no xpath.
+    let transport = RecordingTransport::new(vec![ok_response(reply(
+        "XMO_ACCESS_RESTRICTION_ERR",
+        Vec::new(),
+    ))]);
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![111]));
+    client.session.store_login(12_345, SERVER_NONCE);
+
+    // Act
+    let result = client
+        .execute_actions(vec![Action::rpc(None, "reboot", None)])
+        .await;
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(ApiError::Router(RouterError {
+            description: "XMO_ACCESS_RESTRICTION_ERR".to_owned(),
+            code: None,
+            xpath: None,
+        }))
+    );
 }
 
 #[tokio::test]
@@ -6175,4 +6235,36 @@ async fn client_logout_after_logout_sends_nothing() {
     // Assert
     assert_eq!(result, Ok(()));
     assert_eq!(recorder.requests().len(), 1);
+}
+
+#[test]
+fn router_error_is_not_an_unsupported_rest_endpoint() {
+    // Arrange — a router error never names a missing REST endpoint.
+    let error = ApiError::Router(RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: None,
+        xpath: None,
+    });
+
+    // Act
+    let unsupported = is_unsupported_rest_endpoint(&error, "home");
+
+    // Assert
+    assert!(!unsupported);
+}
+
+#[test]
+fn router_error_does_not_fall_back_to_rest() {
+    // Arrange — a router error is not a REST-only marker.
+    let error = ApiError::Router(RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: None,
+        xpath: None,
+    });
+
+    // Act
+    let fallback = should_fallback_to_rest(&error);
+
+    // Assert
+    assert!(!fallback);
 }

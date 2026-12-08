@@ -8,6 +8,7 @@
 //! `logOut` reply is the only synthesized body because the pin has no closed
 //! `logOut` fixture.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,10 +16,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Router, serve};
 use sagemcom_api::auth::{auth_key_sha512, credential_sha512, sha512_hex};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -64,6 +65,225 @@ const LOGIN_INVALID_SESSION: &str = include_str!(concat!(
 /// request-level success description that `Client::logout` accepts.
 const LOGGED_OUT: &str = r#"{"reply":{"uid":0,"id":0,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[],"events":[]}}"#;
 
+/// Hold the committed live `IP_DATA` read.
+const WAN_IP_DATA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/wan_ip_data.json"
+));
+
+/// Hold the synthesized `status` reply with its five actions.
+const CLI_STATUS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_status.json"
+));
+
+/// Hold the synthesized `info` reply.
+const CLI_INFO: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_info.json"
+));
+
+/// Hold the synthesized `hosts` reply.
+const CLI_HOSTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_hosts.json"
+));
+
+/// Hold the synthesized `fiber` reply with its two actions.
+const CLI_FIBER: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_fiber.json"
+));
+
+/// Hold the synthesized `lan` reply with its three actions.
+const CLI_LAN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_lan.json"
+));
+
+/// Hold the synthesized `dns` reply.
+const CLI_DNS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dns.json"
+));
+
+/// Hold the synthesized `time` reply.
+const CLI_TIME: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_time.json"
+));
+
+/// Hold the synthesized `voice` reply.
+const CLI_VOICE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_voice.json"
+));
+
+/// Hold the synthesized `usb` reply.
+const CLI_USB: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_usb.json"
+));
+
+/// Hold the synthesized `leds` read reply with its two actions.
+const CLI_LEDS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_leds.json"
+));
+
+/// Hold the synthesized `host show` reply.
+const CLI_HOST_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_host_show.json"
+));
+
+/// Hold the synthesized `wifi list` reply with its three actions.
+const CLI_WIFI_LIST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_list.json"
+));
+
+/// Hold the synthesized `wifi show` reply with its three actions.
+const CLI_WIFI_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_show.json"
+));
+
+/// Hold the synthesized `wifi radios` reply.
+const CLI_WIFI_RADIOS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_radios.json"
+));
+
+/// Hold the synthesized `wifi clients` reply with its three actions.
+const CLI_WIFI_CLIENTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_clients.json"
+));
+
+/// Hold the synthesized `wifi neighbors` reply.
+const CLI_WIFI_NEIGHBORS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_neighbors.json"
+));
+
+/// Hold the synthesized `dhcp leases` reply with its two actions.
+const CLI_DHCP_LEASES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_leases.json"
+));
+
+/// Hold the synthesized `dhcp reservations` reply.
+const CLI_DHCP_RESERVATIONS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_reservations.json"
+));
+
+/// Hold the synthesized `portfw list` reply.
+const CLI_PORTFW_LIST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_portfw_list.json"
+));
+
+/// Hold the synthesized `dmz show` reply.
+const CLI_DMZ_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dmz_show.json"
+));
+
+/// Hold the synthesized `firewall show` reply.
+const CLI_FIREWALL_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_firewall_show.json"
+));
+
+/// Hold the synthesized `ddns show` reply.
+const CLI_DDNS_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_ddns_show.json"
+));
+
+/// Hold the synthesized `upnp show` reply with its two actions.
+const CLI_UPNP_SHOW: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_upnp_show.json"
+));
+
+/// Hold the synthesized `diag arp` reply.
+const CLI_DIAG_ARP: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_arp.json"
+));
+
+/// Hold the synthesized `diag speedtest-results` reply.
+const CLI_DIAG_SPEEDTEST_RESULTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_speedtest_results.json"
+));
+
+/// Hold the synthesized `system logs` reply and the downloaded log text.
+const CLI_SYSTEM_LOGS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_logs.json"
+));
+
+/// Hold the synthesized `system accounts` reply.
+const CLI_SYSTEM_ACCOUNTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_accounts.json"
+));
+
+/// Set the path of the vendor log download (`cli.py:1681`).
+const LOG_PATH: &str = "/logs/vendor.log";
+
+/// Hold the synthesized single-xpath `get` reply.
+const CLI_GET_SINGLE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_single.json"
+));
+
+/// Hold the synthesized multi-xpath `get` reply.
+const CLI_GET_MULTI: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_multi.json"
+));
+
+/// Hold the synthesized predicate `get` reply with two callbacks.
+const CLI_GET_PREDICATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_predicate.json"
+));
+
+/// Hold the synthesized multi-xpath `get` reply with one failed action.
+const CLI_GET_MULTI_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_multi_error.json"
+));
+
+/// Hold the committed unknown-path error fixture.
+const XPATH_UNKNOWN_PATH_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/xpath_unknown_path_error.json"
+));
+
+/// Hold the synthesized `tree` reply.
+const CLI_TREE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_tree.json"
+));
+
+/// Hold the synthesized single-xpath `describe` reply.
+const CLI_DESCRIBE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_describe.json"
+));
+
+/// Hold the synthesized multi-xpath `describe` reply with one failed read.
+const CLI_DESCRIBE_MULTI: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_describe_multi.json"
+));
+
 /// Name one harness reply body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
@@ -83,6 +303,79 @@ pub enum Fixture {
     /// Answer a `getValue` action with a synthesized object that holds a
     /// timestamp string.
     XpathValueTimestamp,
+    /// Answer the `status` read with its synthesized five-action reply.
+    CliStatus,
+    /// Answer the `info` read with its synthesized reply.
+    CliInfo,
+    /// Answer the `hosts` read with its synthesized reply.
+    CliHosts,
+    /// Answer the `wan` read with the committed live `IP_DATA` fixture.
+    WanIpData,
+    /// Answer the `fiber` read with its synthesized two-action reply.
+    CliFiber,
+    /// Answer the `lan` read with its synthesized three-action reply.
+    CliLan,
+    /// Answer the `dns` read with its synthesized reply.
+    CliDns,
+    /// Answer the `time` read with its synthesized reply.
+    CliTime,
+    /// Answer the `voice` read with its synthesized reply.
+    CliVoice,
+    /// Answer the `usb` read with its synthesized reply.
+    CliUsb,
+    /// Answer the `leds` read with its synthesized two-action reply.
+    CliLeds,
+    /// Answer the `host show` read with its synthesized reply.
+    CliHostShow,
+    /// Answer the `wifi list` read with its synthesized three-action reply.
+    CliWifiList,
+    /// Answer the `wifi show` read with its synthesized three-action reply.
+    CliWifiShow,
+    /// Answer the `wifi radios` read with its synthesized reply.
+    CliWifiRadios,
+    /// Answer the `wifi clients` read with its synthesized three-action reply.
+    CliWifiClients,
+    /// Answer the `wifi neighbors` read with its synthesized reply.
+    CliWifiNeighbors,
+    /// Answer the `dhcp leases` read with its synthesized two-action reply.
+    CliDhcpLeases,
+    /// Answer the `dhcp reservations` read with its synthesized reply.
+    CliDhcpReservations,
+    /// Answer the `portfw list` read with its synthesized reply.
+    CliPortfwList,
+    /// Answer the `dmz show` read with its synthesized reply.
+    CliDmzShow,
+    /// Answer the `firewall show` read with its synthesized reply.
+    CliFirewallShow,
+    /// Answer the `ddns show` read with its synthesized reply.
+    CliDdnsShow,
+    /// Answer the `upnp show` read with its synthesized two-action reply.
+    CliUpnpShow,
+    /// Answer the `diag arp` read with its synthesized reply.
+    CliDiagArp,
+    /// Answer the `diag speedtest-results` read with its synthesized reply.
+    CliDiagSpeedtestResults,
+    /// Answer the `system logs` URI action with its synthesized reply, and
+    /// the log download with its `log_text`.
+    CliSystemLogs,
+    /// Answer the `system accounts` read with its synthesized reply.
+    CliSystemAccounts,
+    /// Answer a single-xpath `get` with its synthesized reply.
+    CliGetSingle,
+    /// Answer a multi-xpath `get` with its synthesized two-action reply.
+    CliGetMulti,
+    /// Answer a predicate `get` with its synthesized two-callback reply.
+    CliGetPredicate,
+    /// Answer a multi-xpath `get` with its synthesized failed second action.
+    CliGetMultiError,
+    /// Answer a `getValue` action with the committed unknown-path error.
+    XpathUnknownPathError,
+    /// Answer the `tree` read with its synthesized reply.
+    CliTree,
+    /// Answer a single-xpath `describe` with its synthesized capability.
+    CliDescribe,
+    /// Answer a multi-xpath `describe` with its synthesized failed second action.
+    CliDescribeMulti,
 }
 
 impl Fixture {
@@ -97,6 +390,42 @@ impl Fixture {
             Self::XpathValue => XPATH_VALUE,
             Self::XpathValueObject => XPATH_VALUE_OBJECT,
             Self::XpathValueTimestamp => XPATH_VALUE_TIMESTAMP,
+            Self::CliStatus => CLI_STATUS,
+            Self::CliInfo => CLI_INFO,
+            Self::CliHosts => CLI_HOSTS,
+            Self::WanIpData => WAN_IP_DATA,
+            Self::CliFiber => CLI_FIBER,
+            Self::CliLan => CLI_LAN,
+            Self::CliDns => CLI_DNS,
+            Self::CliTime => CLI_TIME,
+            Self::CliVoice => CLI_VOICE,
+            Self::CliUsb => CLI_USB,
+            Self::CliLeds => CLI_LEDS,
+            Self::CliHostShow => CLI_HOST_SHOW,
+            Self::CliWifiList => CLI_WIFI_LIST,
+            Self::CliWifiShow => CLI_WIFI_SHOW,
+            Self::CliWifiRadios => CLI_WIFI_RADIOS,
+            Self::CliWifiClients => CLI_WIFI_CLIENTS,
+            Self::CliWifiNeighbors => CLI_WIFI_NEIGHBORS,
+            Self::CliDhcpLeases => CLI_DHCP_LEASES,
+            Self::CliDhcpReservations => CLI_DHCP_RESERVATIONS,
+            Self::CliPortfwList => CLI_PORTFW_LIST,
+            Self::CliDmzShow => CLI_DMZ_SHOW,
+            Self::CliFirewallShow => CLI_FIREWALL_SHOW,
+            Self::CliDdnsShow => CLI_DDNS_SHOW,
+            Self::CliUpnpShow => CLI_UPNP_SHOW,
+            Self::CliDiagArp => CLI_DIAG_ARP,
+            Self::CliDiagSpeedtestResults => CLI_DIAG_SPEEDTEST_RESULTS,
+            Self::CliSystemLogs => CLI_SYSTEM_LOGS,
+            Self::CliSystemAccounts => CLI_SYSTEM_ACCOUNTS,
+            Self::CliGetSingle => CLI_GET_SINGLE,
+            Self::CliGetMulti => CLI_GET_MULTI,
+            Self::CliGetPredicate => CLI_GET_PREDICATE,
+            Self::CliGetMultiError => CLI_GET_MULTI_ERROR,
+            Self::XpathUnknownPathError => XPATH_UNKNOWN_PATH_ERROR,
+            Self::CliTree => CLI_TREE,
+            Self::CliDescribe => CLI_DESCRIBE,
+            Self::CliDescribeMulti => CLI_DESCRIBE_MULTI,
         }
     }
 }
@@ -126,6 +455,10 @@ pub struct RecordedRequest {
     pub method: String,
     /// Hold the percent-decoded xpath of the first action, if any.
     pub xpath: Option<String>,
+    /// Hold every action method, in wire order.
+    pub methods: Vec<String>,
+    /// Hold every percent-decoded action xpath, in wire order.
+    pub xpaths: Vec<String>,
     /// Hold the number of actions in the envelope.
     pub action_count: usize,
     /// Hold the decoded `req` envelope.
@@ -139,14 +472,18 @@ struct Shared {
     mode: Arc<Mutex<Mode>>,
     /// Set the reply body for a `logIn` action.
     login_reply: Arc<Mutex<Fixture>>,
-    /// Set an optional reply body override for a `getValue` action.
-    get_reply: Arc<Mutex<Option<Fixture>>>,
+    /// Set the fallback reply body for a `getValue` action with an unmapped xpath.
+    default_get_reply: Arc<Mutex<Option<Fixture>>>,
+    /// Set one reply body per `getValue` xpath.
+    get_replies: Arc<Mutex<BTreeMap<String, Fixture>>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
     auth_check: Arc<Mutex<Option<AuthCheck>>>,
     /// Set whether the next `getValue` answers with an invalid session.
     invalid_session_once: Arc<Mutex<bool>>,
+    /// Set the HTTP status that a `logOut` request answers, if any.
+    logout_status: Arc<Mutex<Option<u16>>>,
 }
 
 /// Hold the credential that the fake modem checks on every request.
@@ -219,6 +556,7 @@ impl FakeModem {
         let shared = Shared::default();
         let router = Router::new()
             .route(REQUEST_PATH, post(handle))
+            .route(LOG_PATH, get(handle_log))
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -258,9 +596,20 @@ impl FakeModem {
         *lock(&self.shared.login_reply) = fixture;
     }
 
-    /// Override the reply body for a `getValue` action.
+    /// Override the fallback reply body for a `getValue` action.
+    ///
+    /// The fallback answers every `getValue` xpath that has no mapping. The
+    /// default is [`Fixture::XpathValue`].
     pub fn set_get_reply(&mut self, fixture: Fixture) {
-        *lock(&self.shared.get_reply) = Some(fixture);
+        *lock(&self.shared.default_get_reply) = Some(fixture);
+    }
+
+    /// Set the reply body for one `getValue` xpath.
+    ///
+    /// A mapped xpath wins over the fallback set by [`Self::set_get_reply`].
+    /// The xpath is the percent-decoded string that the client sends.
+    pub fn set_get_reply_for(&mut self, xpath: &str, fixture: Fixture) {
+        lock(&self.shared.get_replies).insert(xpath.to_owned(), fixture);
     }
 
     /// Answer the next `getValue` with the invalid-session fixture.
@@ -269,6 +618,14 @@ impl FakeModem {
     /// normal `getValue` reply.
     pub fn set_invalid_session_once(&mut self) {
         *lock(&self.shared.invalid_session_once) = true;
+    }
+
+    /// Answer one `logOut` request with the given HTTP status.
+    ///
+    /// The request is still recorded, so a test can prove it was sent. The
+    /// status applies only to `logOut`; every other method answers normally.
+    pub fn set_logout_status(&mut self, status: u16) {
+        *lock(&self.shared.logout_status) = Some(status);
     }
 
     /// Require every request to carry the auth key of this credential.
@@ -318,12 +675,18 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
         record_request(&shared, record);
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let get_reply = if take_invalid_session(&shared, &record.method) {
-        Some(Fixture::LoginInvalidSession)
+    let logout_status = if record.method == "logOut" {
+        *lock(&shared.logout_status)
     } else {
-        *lock(&shared.get_reply)
+        None
     };
-    let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply), get_reply) else {
+    if let Some(status) = logout_status {
+        record_request(&shared, record);
+        return StatusCode::from_u16(status)
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
+    }
+    let Some(body) = reply_body(&shared, &record) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -331,9 +694,23 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json")],
-        fixture.body(),
+        body,
     )
         .into_response()
+}
+
+/// Answer the vendor log download with the fixture's `log_text`.
+async fn handle_log() -> Response {
+    let text = serde_json::from_str::<Value>(CLI_SYSTEM_LOGS)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("log_text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], text).into_response()
 }
 
 /// Reply with a JSON body that holds one `0xff` byte.
@@ -361,9 +738,21 @@ fn parse_request(body: &[u8]) -> Option<RecordedRequest> {
         .get("xpath")
         .and_then(Value::as_str)
         .map(percent_decode);
+    let methods = actions
+        .iter()
+        .filter_map(|action| action.get("method").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    let xpaths = actions
+        .iter()
+        .filter_map(|action| action.get("xpath").and_then(Value::as_str))
+        .map(percent_decode)
+        .collect();
     Some(RecordedRequest {
         method,
         xpath,
+        methods,
+        xpaths,
         action_count: actions.len(),
         request,
     })
@@ -384,14 +773,100 @@ fn take_invalid_session(shared: &Shared, method: &str) -> bool {
     take
 }
 
-/// Select the reply fixture for one action method.
-fn fixture_for(method: &str, login_reply: Fixture, get_reply: Option<Fixture>) -> Option<Fixture> {
-    match method {
-        "logIn" => Some(login_reply),
-        "logOut" => Some(Fixture::LoggedOut),
-        "getValue" => Some(get_reply.unwrap_or(Fixture::XpathValue)),
+/// Select the reply body for one decoded request.
+///
+/// A single-`getValue` request answers with the mapped fixture body unchanged,
+/// so the byte-level harness tests keep their exact reply. A multi-action read
+/// is answered one sent action at a time, so each action keeps its own xpath
+/// and value.
+fn reply_body(shared: &Shared, record: &RecordedRequest) -> Option<String> {
+    match record.method.as_str() {
+        "logIn" => Some((*lock(&shared.login_reply)).body().to_owned()),
+        "logOut" => Some(Fixture::LoggedOut.body().to_owned()),
+        "getValue" => get_value_body(shared, &record.request),
+        "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs.body().to_owned()),
         _ => None,
     }
+}
+
+/// Build the `getValue` reply for one request.
+///
+/// The invalid-session fixture and every single-action request answer with a
+/// fixture body unchanged. A multi-action request is rebuilt from one fixture
+/// per sent xpath, so the reply length always matches the batch.
+fn get_value_body(shared: &Shared, request: &Value) -> Option<String> {
+    if take_invalid_session(shared, "getValue") {
+        return Some(Fixture::LoginInvalidSession.body().to_owned());
+    }
+    let actions = request.pointer("/request/actions")?.as_array()?;
+    if actions.len() <= 1 {
+        let xpath = actions.first().and_then(action_xpath);
+        return Some(
+            get_value_fixture(shared, xpath.as_deref())
+                .body()
+                .to_owned(),
+        );
+    }
+    let reply_actions = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| reply_action(index, action, shared))
+        .collect::<Option<Vec<Value>>>()?;
+    Some(
+        json!({
+            "reply": {
+                "uid": 0,
+                "id": 1,
+                "error": {"code": 16_777_216, "description": "XMO_REQUEST_NO_ERR"},
+                "actions": reply_actions,
+                "events": [],
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Build one reply action from the fixture that answers its sent xpath.
+///
+/// A fixture whose callback xpath matches the sent xpath wins, so a multi-action
+/// fixture answers each xpath with its own value. Otherwise the action at the
+/// same position (or the first action) answers, which keeps a single action
+/// fixture and a failed default action intact.
+fn reply_action(index: usize, action: &Value, shared: &Shared) -> Option<Value> {
+    let xpath = action_xpath(action);
+    let fixture = get_value_fixture(shared, xpath.as_deref());
+    let body: Value = serde_json::from_str(fixture.body()).ok()?;
+    let candidates = body.pointer("/reply/actions").and_then(Value::as_array)?;
+    let template = xpath
+        .as_deref()
+        .and_then(|xpath| {
+            candidates
+                .iter()
+                .find(|candidate| action_xpath(candidate).as_deref() == Some(xpath))
+        })
+        .or_else(|| candidates.get(index))
+        .or_else(|| candidates.first())?;
+    let mut chosen = template.clone();
+    if let Value::Object(object) = &mut chosen {
+        object.insert("id".to_owned(), Value::from(index));
+    }
+    Some(chosen)
+}
+
+/// Return the percent-decoded xpath of one action, if it has one.
+fn action_xpath(action: &Value) -> Option<String> {
+    action
+        .get("xpath")
+        .and_then(Value::as_str)
+        .map(percent_decode)
+}
+
+/// Select the reply fixture for one `getValue` action.
+fn get_value_fixture(shared: &Shared, xpath: Option<&str>) -> Fixture {
+    let mapped = xpath.and_then(|xpath| lock(&shared.get_replies).get(xpath).copied());
+    mapped
+        .or(*lock(&shared.default_get_reply))
+        .unwrap_or(Fixture::XpathValue)
 }
 
 /// Return the value of one form field.

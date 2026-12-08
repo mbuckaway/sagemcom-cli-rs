@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use sagemcom_api::ApiError;
+use sagemcom_api::{ApiError, RouterError};
 use serde_json::json;
 
 use super::{EXIT_UNEXPECTED, error_type, exit_code};
@@ -221,7 +221,7 @@ fn test_exit_codes_usage_is_two() {
 }
 
 #[test]
-fn test_error_type_authentication_is_authentication() {
+fn test_error_type_authentication_is_auth() {
     // Arrange
     let error = CliError::Api(ApiError::Authentication(
         "XMO_AUTHENTICATION_ERR".to_owned(),
@@ -230,12 +230,12 @@ fn test_error_type_authentication_is_authentication() {
     // Act
     let kind = error_type(&error);
 
-    // Assert
-    assert_eq!(kind, "authentication");
+    // Assert — the oracle names this class `auth` (`cli.py:215-217`).
+    assert_eq!(kind, "auth");
 }
 
 #[test]
-fn test_error_type_unauthorized_is_authentication() {
+fn test_error_type_unauthorized_is_auth() {
     // Arrange
     let error = CliError::Api(ApiError::Unauthorized("no session".to_owned()));
 
@@ -243,19 +243,19 @@ fn test_error_type_unauthorized_is_authentication() {
     let kind = error_type(&error);
 
     // Assert
-    assert_eq!(kind, "authentication");
+    assert_eq!(kind, "auth");
 }
 
 #[test]
-fn test_error_type_unknown_is_unknown() {
+fn test_error_type_unknown_is_router() {
     // Arrange
     let error = CliError::Api(ApiError::Unknown("http status 401".to_owned()));
 
     // Act
     let kind = error_type(&error);
 
-    // Assert
-    assert_eq!(kind, "unknown");
+    // Assert — every non-auth API failure is an XmoError (`cli.py:218-220`).
+    assert_eq!(kind, "router");
 }
 
 #[test]
@@ -389,22 +389,10 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
 /// Build one row for every API error, with its expected code and type.
 fn api_error_cases() -> Vec<(CliError, u8, &'static str)> {
     vec![
-        (
-            api(ApiError::Authentication("a".to_owned())),
-            3,
-            "authentication",
-        ),
-        (
-            api(ApiError::Unauthorized("a".to_owned())),
-            3,
-            "authentication",
-        ),
-        (
-            api(ApiError::LoginRetry("a".to_owned())),
-            3,
-            "authentication",
-        ),
-        (api(ApiError::MaximumSessionCount), 3, "authentication"),
+        (api(ApiError::Authentication("a".to_owned())), 3, "auth"),
+        (api(ApiError::Unauthorized("a".to_owned())), 3, "auth"),
+        (api(ApiError::LoginRetry("a".to_owned())), 3, "auth"),
+        (api(ApiError::MaximumSessionCount), 3, "auth"),
         (
             api(ApiError::AccessRestriction("a".to_owned())),
             4,
@@ -420,7 +408,16 @@ fn api_error_cases() -> Vec<(CliError, u8, &'static str)> {
         (api(ApiError::BadRequest("a".to_owned())), 4, "router"),
         (api(ApiError::InvalidSession("a".to_owned())), 4, "router"),
         (api(ApiError::Protocol("a".to_owned())), 4, "router"),
-        (api(ApiError::Unknown("a".to_owned())), 4, "unknown"),
+        (
+            api(ApiError::Router(RouterError {
+                description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+                code: Some(16_777_248),
+                xpath: Some("Device/Nope".to_owned()),
+            })),
+            4,
+            "router",
+        ),
+        (api(ApiError::Unknown("a".to_owned())), 4, "router"),
         (api(ApiError::Connection("a".to_owned())), 5, "network"),
         (api(ApiError::Timeout), 5, "network"),
         (api(ApiError::LoginTimeout), 5, "network"),
@@ -474,4 +471,36 @@ fn test_exit_unexpected_one_is_unwired() {
     // Assert
     assert_eq!(EXIT_UNEXPECTED, 1);
     assert!(!codes.contains(&EXIT_UNEXPECTED));
+}
+
+#[test]
+fn test_exit_codes_router_is_four() {
+    // Arrange
+    let error = CliError::Api(ApiError::Router(RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: Some(16_777_248),
+        xpath: Some("Device/Nope".to_owned()),
+    }));
+
+    // Act
+    let code = exit_code(&error);
+
+    // Assert
+    assert_eq!(code, 4);
+}
+
+#[test]
+fn test_error_type_router_is_router() {
+    // Arrange
+    let error = CliError::Api(ApiError::Router(RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: None,
+        xpath: None,
+    }));
+
+    // Act
+    let kind = error_type(&error);
+
+    // Assert
+    assert_eq!(kind, "router");
 }

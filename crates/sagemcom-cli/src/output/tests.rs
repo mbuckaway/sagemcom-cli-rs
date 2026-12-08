@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     OutputOptions, Where, emit, filter_rows, limit_rows, parse_where, project_fields, redact,
-    render_error, render_json, write_stderr, write_stdout,
+    render_error, write_stderr, write_stdout,
 };
 use crate::cli::{CliError, Format};
 
@@ -13,15 +13,26 @@ fn no_extras() -> Map<String, Value> {
     Map::new()
 }
 
+/// Build the default options for one format.
+fn options(format: Format) -> OutputOptions {
+    OutputOptions {
+        format,
+        fields: Vec::new(),
+        where_: Vec::new(),
+        limit: None,
+        show_secrets: false,
+    }
+}
+
 #[test]
 fn test_out_json_compact_returns_exact_bytes() {
     // Arrange
     let value = json!({"serial": "A1B2", "up": true, "count": 2});
 
     // Act
-    let text = render_json(&value);
+    let text = emit(&value, &options(Format::Json)).expect("the pipeline renders");
 
-    // Assert
+    // Assert — `emit` adds the one trailing newline (`output.py:118`).
     assert_eq!(
         text.as_bytes(),
         b"{\"serial\":\"A1B2\",\"up\":true,\"count\":2}\n"
@@ -34,7 +45,7 @@ fn test_out_json_non_ascii_is_utf8() {
     let value = json!({"name": "café"});
 
     // Act
-    let text = render_json(&value);
+    let text = emit(&value, &options(Format::Json)).expect("the pipeline renders");
 
     // Assert
     assert_eq!(text.as_bytes(), b"{\"name\":\"caf\xc3\xa9\"}\n");
@@ -46,7 +57,7 @@ fn test_out_json_preserves_insertion_order() {
     let value = json!({"z": 1, "a": 2});
 
     // Act
-    let text = render_json(&value);
+    let text = emit(&value, &options(Format::Json)).expect("the pipeline renders");
 
     // Assert
     assert_eq!(text, "{\"z\":1,\"a\":2}\n");
@@ -180,17 +191,6 @@ fn test_out_write_stderr_writes_exact_bytes() -> Result<(), Box<dyn std::error::
         b"{\"error\":{\"type\":\"unknown\",\"message\":\"caf\\u00e9\"}}\n"
     );
     Ok(())
-}
-
-/// Build the default options for one format.
-fn options(format: Format) -> OutputOptions {
-    OutputOptions {
-        format,
-        fields: Vec::new(),
-        where_: Vec::new(),
-        limit: None,
-        show_secrets: false,
-    }
 }
 
 /// Parse one list of valid filter expressions.

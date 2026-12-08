@@ -86,8 +86,8 @@ fn cache_key_hmac() {
     // Act
     let name = session_file_name(&key, &identity());
 
-    // Assert
-    assert_eq!(name, "ef7bbea39df53327.json");
+    // Assert — HMAC-SHA512 accepts the key and yields the pinned name.
+    assert_eq!(name, Ok("ef7bbea39df53327.json".to_owned()));
 }
 
 #[test]

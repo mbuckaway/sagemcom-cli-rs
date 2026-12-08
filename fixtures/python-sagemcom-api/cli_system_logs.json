@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1667 system_logs",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DeviceInfo/VendorLogFiles/VendorLogFile[@uid=\"1\"]",
+            "parameters": {"uri": "/logs/vendor.log"}
+          }
+        ]
+      }
+    ],
+    "events": []
+  },
+  "log_text": "2026-12-07 10:00:00 INFO boot\n2026-12-07 10:00:01 INFO ready\n"
+}

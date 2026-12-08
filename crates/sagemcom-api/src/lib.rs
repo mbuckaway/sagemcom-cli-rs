@@ -16,8 +16,8 @@ mod transport;
 
 pub use action::{Action, ActionOutcome, WireError};
 pub use auth::{API_ENDPOINT, EncryptionMethod, auth_key_sha512, credential_sha512, sha512_hex};
-pub use client::{Client, ClientConfig, NonceSource, RandNonceSource};
-pub use errors::ApiError;
+pub use client::{Client, ClientConfig, NonceSource, RandNonceSource, decamelize_action_value};
+pub use errors::{ApiError, RouterError};
 pub use models::{
     Device, DeviceInfo, PortMapping, SpeedTestResult, WanIpv4Address, WanIpv6Address,
     WanIpv6Prefix, WanStats, WanStatus,

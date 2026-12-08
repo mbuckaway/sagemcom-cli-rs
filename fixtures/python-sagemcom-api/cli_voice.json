@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1450 voice_cmd",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Services/VoiceServices",
+            "parameters": {
+              "value": {
+                "VoiceServices": [
+                  {
+                    "VoiceProfiles": [
+                      {
+                        "Lines": [
+                          {
+                            "uid": 1,
+                            "Enable": true,
+                            "Status": "Up",
+                            "DirectoryNumber": "+4155",
+                            "CallState": "Idle"
+                          },
+                          {
+                            "uid": 2,
+                            "Status": "Down"
+                          }
+                        ]
+                      }
+                    ],
+                    "PhyInterfaces": [
+                      {
+                        "Alias": "FXS1",
+                        "PhyInterfaceType": "FXS",
+                        "Status": "Up",
+                        "Description": "Phone 1"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

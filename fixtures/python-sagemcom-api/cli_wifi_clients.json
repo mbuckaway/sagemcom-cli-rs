@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:816 wifi_clients",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/AccessPoints",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "PRIV1",
+                  "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]",
+                  "AssociatedDevices": [
+                    {
+                      "MACAddress": "AA:BB:CC:00:00:01",
+                      "IPAddress": "192.0.2.10",
+                      "Active": true,
+                      "SignalStrength": -55,
+                      "LastDataDownlinkRate": 866000,
+                      "LastDataUplinkRate": 433000,
+                      "OperatingStandard": "802.11ax"
+                    },
+                    {
+                      "MACAddress": "AA:BB:CC:00:00:02",
+                      "Active": false,
+                      "SignalStrength": -70
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {
+              "value": [
+                {
+                  "PhysAddress": "AA:BB:CC:00:00:01",
+                  "UserFriendlyName": "laptop",
+                  "IPAddress": "192.0.2.10"
+                },
+                {
+                  "PhysAddress": "AA:BB:CC:00:00:02",
+                  "HostName": "printer",
+                  "IPAddress": "192.0.2.11"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 2,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/SSIDs",
+            "parameters": {
+              "value": [{"Alias": "WL_PRIV_5G", "SSID": "home-5g"}]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

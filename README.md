@@ -6,9 +6,11 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: walking skeleton.** The workspace builds, and the `get` command reads one XPath over the
-> legacy SHA-512 envelope against a fake modem on loopback. There are no writes, no daemon
-> behaviour, and no live-modem test yet. See `docs/spikes/walking-skeleton.md` for the record.
+> **Status: RE6 complete.** The workspace builds, and the `sagemcom` CLI runs `get`, `login` and
+> `logout` over the legacy SHA-512 envelope against a fake modem on loopback, with five output
+> formats (`json`, `pretty`, `jsonl`, `tsv`, `raw`), four-layer config resolution and the XDG session
+> cache. The RE7 read surface is in progress; there are no write commands, no daemon behaviour and
+> no live-modem test yet.
 
 ## Layout
 
@@ -57,15 +59,17 @@ On success the command writes compact JSON plus one newline to stdout and exits 
 writes a `{"error":{...}}` envelope to stderr and exits with a mapped code (for example, 3 for an
 authentication failure and 5 for a transport failure).
 
-The only subcommand is `sagemcom get <xpath>`. The global flags are `--host`, `--user`,
-`--password`, `--config`, `--env-file`, `--ca-cert` and `--insecure`. Settings resolve from flags,
-then the environment, then `.env`, then `cli.toml`, then the defaults (`192.168.1.1` and `admin`).
+The subcommands are `sagemcom get <xpath>`, `sagemcom login` and `sagemcom logout`. The global
+flags are `--host`, `--user`, `--password`, `--output`, `--config`, `--env-file`, `--ca-cert` and
+`--insecure`. The `-o` selector accepts `json` (default), `pretty`, `jsonl`, `tsv` and `raw`.
+Settings resolve from flags, then the environment, then `.env`, then `cli.toml`, then the defaults
+(`192.168.1.1` and `admin`). `login` writes the session to the XDG cache and `logout` clears it.
 
 WARNING: `sagemcom get` opens a network connection to the host you give it. The default host
 `192.168.1.1` is a real modem on that LAN. Point `--host` at a fake modem on loopback unless you
 mean to read the live device. No command in this repository writes to a modem or reboots one.
 
-This build has no `-o` output selector, no write command and no daemon behaviour yet.
+There are no write commands and no daemon behaviour yet.
 
 ## Quality gate
 
@@ -79,6 +83,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo test --doc --workspace --locked
 
 cargo nextest run -P unit --locked --no-fail-fast
+cargo nextest run -P functional --locked --no-fail-fast
 cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
   --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \

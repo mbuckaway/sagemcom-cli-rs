@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:570 info_cmd",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DeviceInfo",
+            "parameters": {
+              "value": {
+                "DeviceInfo": {
+                  "ModelName": "FAST3896",
+                  "SoftwareVersion": "sw1.2.3",
+                  "SerialNumber": "SER-1",
+                  "UpTime": 3600,
+                  "SimpleLogs": true,
+                  "Country": "CH",
+                  "MemoryStatus": {"Total": 200, "Available": 50},
+                  "ProcessStatus": {
+                    "CPUUsage": 12,
+                    "Processes": [
+                      {"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"},
+                      {"PID": 12, "Command": "ntpd", "Size": 200, "CPUTime": 3, "State": "Sleeping"}
+                    ]
+                  },
+                  "TemperatureStatus": {"TemperatureSensors": [{"Value": 42}]},
+                  "Logging": {"LogLevel": 4}
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

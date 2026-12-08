@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1148 portfw_list (pm_row :1123-1140)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/NAT/PortMappings",
+            "parameters": {
+              "value": [
+                {
+                  "uid": 1,
+                  "Alias": "PORTFW_RULE_1",
+                  "Description": "web",
+                  "Enable": true,
+                  "Status": "Enabled",
+                  "Protocol": "TCP",
+                  "ExternalPort": 443,
+                  "ExternalPortEndRange": 443,
+                  "InternalPort": 8443,
+                  "InternalClient": "192.0.2.10",
+                  "RemoteHost": "",
+                  "Service": "web",
+                  "Creator": "WebUI"
+                },
+                {
+                  "uid": 2,
+                  "Alias": "DMZ",
+                  "Enable": true,
+                  "Service": "DMZ",
+                  "Creator": "WebUI",
+                  "ExternalPort": 0,
+                  "ExternalPortEndRange": 0,
+                  "InternalClient": "192.0.2.20"
+                },
+                {
+                  "uid": 3,
+                  "Alias": "UPNP_1",
+                  "Enable": true,
+                  "Service": "x",
+                  "Creator": "UPNP",
+                  "ExternalPort": 5000,
+                  "ExternalPortEndRange": 5010,
+                  "InternalPort": 5000,
+                  "InternalClient": "192.0.2.30",
+                  "RemoteHost": "198.51.100.9"
+                },
+                {
+                  "uid": 4,
+                  "Alias": "HIDDEN_1",
+                  "Enable": false,
+                  "Creator": "HIDDEN",
+                  "ExternalPort": 7000
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:335 tree_cmd; output.py:145-161 summarize",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device",
+            "parameters": {
+              "value": {
+                "DeviceInfo": {"SerialNumber": "SER-DEEP", "UpTime": 100},
+                "Hosts": [
+                  {
+                    "Alias": "laptop",
+                    "Name": "LAPTOP",
+                    "uid": 1,
+                    "IPAddress": "192.0.2.10"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

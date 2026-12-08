@@ -1,0 +1,2490 @@
+// SPDX-License-Identifier: MIT
+
+//! Implement the read surface: the summary leaves (`status`, `info`, `hosts`,
+//! `wan`), the group reads (`fiber`, `lan`, `wifi`, `dhcp`, `portfw`, `dmz`,
+//! `upnp`, `firewall`, `ddns`, `diag`, `system`), and the raw tools (`get`,
+//! `tree`, `describe`, `commands`, `paths`).
+//!
+//! Each handler opens one cached session, performs the oracle's read(s), then
+//! projects the reply into the oracle row shape (`cli.py:272-1710`). A
+//! `get_value_by_xpath` value is decamelized by the client, so its inner keys
+//! are `snake_case`; a `get_many` value keeps the wire keys and is unwrapped
+//! by the client. Every projection mirrors the oracle's row field names; the
+//! one recorded rename is `link_up_s` to `last_change_secs`
+//! (`REVIEW-FINDINGS.md`, `PARITY.md` §4.2).
+//!
+//! No command here sends a write action. `leds` registers the read form only;
+//! the `system logs --save` path writes a local file, never the modem; RE8
+//! adds the write surface.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use clap::CommandFactory;
+use sagemcom_api::{
+    Action, ActionOutcome, ApiError, Client, Device, ReqwestTransport, RouterError, WanStatus,
+};
+use serde_json::{Map, Value, json};
+
+use crate::cache::SessionCache;
+use crate::cli::{
+    BuiltClient, Cli, CliError, RunContext, RunOutput, build_client, clear_cache, clears_cache,
+    finish, save_session,
+};
+use crate::output;
+
+/// Set the aggregate device-information xpath (`cli.py:531,572`).
+const DEVICE_INFO_XPATH: &str = "Device/DeviceInfo";
+/// Set the WAN `IP_DATA` interface xpath (`cli.py:881`).
+const WAN_XPATH: &str = r#"Device/IP/Interfaces/Interface[Alias="IP_DATA"]"#;
+/// Set the optical interface xpath (`cli.py:524,924`).
+const OPTICAL_XPATH: &str = r#"Device/Optical/Interfaces/Interface[@uid="1"]"#;
+/// Set the Wi-Fi SSID container xpath (`cli.py:526`).
+const SSIDS_XPATH: &str = "Device/WiFi/SSIDs";
+/// Set the host container xpath (`cli.py:528,595`).
+const HOSTS_XPATH: &str = "Device/Hosts/Hosts";
+/// Set the G.988 optical management xpath (`cli.py:924`).
+const G988_XPATH: &str = "Device/Optical/G988";
+/// Set the LAN IPv4 address xpath (`cli.py:977`).
+const LAN_IPV4_XPATH: &str = r#"Device/IP/Interfaces/Interface[Alias="IP_BR_LAN"]/IPv4Addresses"#;
+/// Set the default DHCP pool xpath (`cli.py:959`).
+const POOL_XPATH: &str = r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]"#;
+/// Set the DHCP server enable xpath (`cli.py:978`).
+const DHCP_ENABLE_XPATH: &str = "Device/DHCPv4/Server/Enable";
+/// Set the DNS container xpath (`cli.py:1339`).
+const DNS_XPATH: &str = "Device/DNS";
+/// Set the time container xpath (`cli.py:1445`).
+const TIME_XPATH: &str = "Device/Time";
+/// Set the voice services xpath (`cli.py:1452`).
+const VOICE_XPATH: &str = "Device/Services/VoiceServices";
+/// Set the USB container xpath (`cli.py:1471`).
+const USB_XPATH: &str = "Device/USB";
+/// Set the LED power-saving xpath (`cli.py:1481`).
+const LED_POWER_SAVING_XPATH: &str = "Device/Managers/Led/LedPowerSaving";
+/// Set the LED power-saving mode xpath (`cli.py:1482`).
+const LED_MODE_XPATH: &str = "Device/Managers/Led/LedPowerSavingMode";
+/// Set the Wi-Fi SSID container xpath (`cli.py:690`).
+const WIFI_SSIDS_XPATH: &str = "Device/WiFi/SSIDs";
+/// Set the Wi-Fi access-point container xpath (`cli.py:690`).
+const WIFI_APS_XPATH: &str = "Device/WiFi/AccessPoints";
+/// Set the Wi-Fi radio container xpath (`cli.py:690`).
+const WIFI_RADIOS_XPATH: &str = "Device/WiFi/Radios";
+/// Set the last neighbor-scan payload xpath (`cli.py:866`).
+const WIFI_NEIGHBORS_XPATH: &str = "Device/WiFi/NeighboringWiFiDiagnostic";
+/// Set the NAT port-mapping container xpath (`cli.py:1120`).
+const PORT_MAPPINGS_XPATH: &str = "Device/NAT/PortMappings";
+/// Set the DMZ port-mapping xpath (`cli.py:1234`).
+const DMZ_XPATH: &str = r#"Device/NAT/PortMappings/PortMapping[Service="DMZ"]"#;
+/// Set the `UPnP` device xpath (`cli.py:1414`).
+const UPNP_DEVICE_XPATH: &str = "Device/UPnP/Device";
+/// Set the firewall container xpath (`cli.py:1284`).
+const FIREWALL_XPATH: &str = "Device/Firewall";
+/// Set the dynamic DNS container xpath (`cli.py:1356`).
+const DDNS_XPATH: &str = "Device/Services/DynamicDNS";
+/// Set the ARP table container xpath (`cli.py:1587`).
+const ARP_XPATH: &str = "Device/ARP/ArpTables";
+/// Set the speed-test diagnostics xpath (`cli.py:1608`).
+const SPEED_TEST_XPATH: &str = "Device/IP/Diagnostics/SpeedTest";
+/// Set the user-account container xpath (`cli.py:1694`).
+const ACCOUNTS_XPATH: &str = "Device/UserAccounts";
+/// Set the octet count of one MAC address (`cli.py:202`).
+const MAC_OCTETS: usize = 6;
+/// Set the digit count of one MAC octet (`cli.py:202`).
+const MAC_OCTET_DIGITS: usize = 2;
+/// Cap the ids that a list summary shows at the oracle's 50 (`output.py:158`).
+const MAX_IDS: usize = 50;
+/// Set the radio keys that the `wifi radios` row keeps (`cli.py:769-785`).
+const RADIO_KEYS: [&str; 14] = [
+    "Alias",
+    "Enable",
+    "Status",
+    "OperatingFrequencyBand",
+    "OperatingStandards",
+    "Channel",
+    "AutoChannelEnable",
+    "OperatingChannelBandwidth",
+    "CurrentOperatingChannelBandwidth",
+    "ChannelsInUse",
+    "PossibleChannels",
+    "TransmitPower",
+    "MaxBitRate",
+    "RegulatoryDomain",
+];
+/// Set the firewall config keys that the `firewall show` row keeps
+/// (`cli.py:1288-1295`).
+const FIREWALL_KEYS: [&str; 6] = [
+    "Enable",
+    "Config",
+    "AdvancedLevel",
+    "Type",
+    "PortScanDetection",
+    "BlockFragmentedIPPackets",
+];
+
+/// List the DHCP pool keys that the `lan` row keeps (`cli.py:961-972`).
+const POOL_KEYS: [&str; 10] = [
+    "Enable",
+    "Status",
+    "IPInterface",
+    "MinAddress",
+    "MaxAddress",
+    "SubnetMask",
+    "IPRouters",
+    "DNSServers",
+    "DomainName",
+    "LeaseTime",
+];
+
+/// Map each voice-line output key to its decamelized source key
+/// (`cli.py:1458`).
+const VOICE_LINE_FIELDS: [(&str, &str); 5] = [
+    ("uid", "uid"),
+    ("Enable", "enable"),
+    ("Status", "status"),
+    ("DirectoryNumber", "directory_number"),
+    ("CallState", "call_state"),
+];
+
+/// Hold one open session and the cache warning that it produced.
+struct Session {
+    /// Hold the authenticated client.
+    client: Client<ReqwestTransport>,
+    /// Hold the session cache, or `None` when the cache is disabled.
+    cache: Option<SessionCache>,
+    /// Hold the warnings collected before the first read.
+    warnings: Vec<String>,
+}
+
+impl Session {
+    /// Build the client and log in when no cached session is present.
+    ///
+    /// # Errors
+    ///
+    /// Return the client-build error or the login error.
+    async fn open(context: &RunContext<'_>) -> Result<Self, CliError> {
+        let BuiltClient {
+            mut client,
+            cache,
+            warning,
+        } = build_client(context.global, context.resolved)?;
+        if !client.is_logged_in() {
+            client.login().await?;
+        }
+        Ok(Self {
+            client,
+            cache,
+            warnings: warning.into_iter().collect(),
+        })
+    }
+
+    /// Read one xpath and return the value.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn read_one(&mut self, xpath: &str) -> Result<Value, CliError> {
+        match self.client.get_value_by_xpath(xpath).await {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read several xpaths in one request and return their outcomes.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn read_many(
+        &mut self,
+        xpaths: &[(String, String)],
+        raise_on_error: bool,
+    ) -> Result<Vec<(String, Option<Value>)>, CliError> {
+        match self.client.get_many(xpaths, raise_on_error).await {
+            Ok(values) => Ok(values),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read one xpath through the batch path, so the reply keeps the wire
+    /// keys exactly like the oracle's `client().get` (`client.py:302-303`).
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn read_wire_one(&mut self, xpath: &str) -> Result<Value, CliError> {
+        let values = self
+            .read_many(&[("value".to_owned(), xpath.to_owned())], true)
+            .await?;
+        Ok(values
+            .into_iter()
+            .next()
+            .and_then(|(_, value)| value)
+            .unwrap_or(Value::Null))
+    }
+
+    /// Read the host table through the typed accessor.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn hosts(&mut self, active_only: bool) -> Result<Vec<Device>, CliError> {
+        match self.client.get_hosts(active_only).await {
+            Ok(hosts) => Ok(hosts),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read the typed WAN status.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn wan_status(&mut self) -> Result<WanStatus, CliError> {
+        match self.client.get_wan_status().await {
+            Ok(wan) => Ok(wan),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Read the vendor log text.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn logs(&mut self) -> Result<String, CliError> {
+        match self.client.get_logs().await {
+            Ok(text) => Ok(text),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Save the session and render raw text with one trailing newline
+    /// (`cli.py:1689`).
+    fn render_text(self, mut text: String) -> RunOutput {
+        let mut warnings = self.warnings;
+        warnings.extend(save_session(
+            self.cache.as_ref(),
+            self.client.session_state(),
+        ));
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        RunOutput { text, warnings }
+    }
+
+    /// Map one read failure to the CLI error and clear an unusable cache.
+    fn fail(&self, error: ApiError) -> CliError {
+        if clears_cache(&error) {
+            let _ = clear_cache(self.cache.as_ref());
+        }
+        CliError::Api(error)
+    }
+
+    /// Save the session and render one projected row.
+    ///
+    /// # Errors
+    ///
+    /// Return the output pipeline error.
+    fn render(self, context: &RunContext<'_>, row: &Value) -> Result<RunOutput, CliError> {
+        let mut warnings = self.warnings;
+        warnings.extend(save_session(
+            self.cache.as_ref(),
+            self.client.session_state(),
+        ));
+        finish(row, warnings, context.options)
+    }
+}
+
+/// Serialize one value, mapping a failure to the typed protocol error.
+///
+/// A failed serialization must never render a successful `null`.
+fn to_json_value<T: serde::Serialize>(value: &T, what: &str) -> Result<Value, CliError> {
+    serde_json::to_value(value).map_err(|error| {
+        CliError::Api(ApiError::Protocol(format!(
+            "cannot serialize {what}: {error}"
+        )))
+    })
+}
+
+/// Build the `status` read pairs in the oracle's request order
+/// (`cli.py:521-528`).
+fn status_xpaths() -> Vec<(String, String)> {
+    [
+        ("info", DEVICE_INFO_XPATH),
+        ("wan", WAN_XPATH),
+        ("optical", OPTICAL_XPATH),
+        ("ssids", SSIDS_XPATH),
+        ("hosts", HOSTS_XPATH),
+    ]
+    .into_iter()
+    .map(|(key, xpath)| (key.to_owned(), xpath.to_owned()))
+    .collect()
+}
+
+/// Run the `status` summary (`cli.py:515-555`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_status(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session.read_many(&status_xpaths(), false).await?;
+    let row = status_row(&values);
+    session.render(context, &row)
+}
+
+/// Run `info [--processes]` (`cli.py:570-589`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_info(
+    context: &RunContext<'_>,
+    processes: bool,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let info = unwrap_single(session.read_one(DEVICE_INFO_XPATH).await?);
+    let row = info_row(&info, processes);
+    session.render(context, &row)
+}
+
+/// Run `hosts [-a] [--raw]` (`cli.py:591-615`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_hosts(
+    context: &RunContext<'_>,
+    all: bool,
+    raw: bool,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let hosts = session.hosts(!all).await?;
+    let row = if raw {
+        to_json_value(&hosts, "hosts")?
+    } else {
+        Value::Array(hosts.iter().map(host_row).collect())
+    };
+    session.render(context, &row)
+}
+
+/// Run `wan [--raw]`, reusing the typed WAN read for the summary
+/// (`cli.py:880-918`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wan(context: &RunContext<'_>, raw: bool) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let row = if raw {
+        unwrap_single(session.read_one(WAN_XPATH).await?)
+    } else {
+        wan_row(&session.wan_status().await?)
+    };
+    session.render(context, &row)
+}
+
+/// Run `fiber` (`cli.py:920-949`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_fiber(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("o".to_owned(), OPTICAL_XPATH.to_owned()),
+                ("g".to_owned(), G988_XPATH.to_owned()),
+            ],
+            false,
+        )
+        .await?;
+    let row = fiber_row(value(&values, "o"), value(&values, "g"));
+    session.render(context, &row)
+}
+
+/// Run `lan` (`cli.py:974-997`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_lan(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("lan".to_owned(), LAN_IPV4_XPATH.to_owned()),
+                ("pool".to_owned(), POOL_XPATH.to_owned()),
+                ("dhcp".to_owned(), DHCP_ENABLE_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await?;
+    let row = lan_row(
+        value(&values, "lan"),
+        value(&values, "pool"),
+        value(&values, "dhcp"),
+    );
+    session.render(context, &row)
+}
+
+/// Run `dns` (`cli.py:1337-1355`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_dns(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let dns = unwrap_single(session.read_one(DNS_XPATH).await?);
+    let row = dns_row(&dns);
+    session.render(context, &row)
+}
+
+/// Run `time` (`cli.py:1443-1449`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_time(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let time = unwrap_single(session.read_one(TIME_XPATH).await?);
+    let row = Value::Object(scalars(&time));
+    session.render(context, &row)
+}
+
+/// Run `voice` (`cli.py:1450-1468`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_voice(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let voice = unwrap_single(session.read_one(VOICE_XPATH).await?);
+    let row = voice_row(&voice);
+    session.render(context, &row)
+}
+
+/// Run `usb` (`cli.py:1469-1475`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_usb(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let value = unwrap_single(session.read_one(USB_XPATH).await?);
+    session.render(context, &value)
+}
+
+/// Run the read form of `leds` (`cli.py:1476-1490`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_leds(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("power_saving".to_owned(), LED_POWER_SAVING_XPATH.to_owned()),
+                ("mode".to_owned(), LED_MODE_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await?;
+    let row = leds_row(value(&values, "power_saving"), value(&values, "mode"));
+    session.render(context, &row)
+}
+
+/// Read one named value from a `get_many` result.
+fn value<'a>(values: &'a [(String, Option<Value>)], key: &str) -> Option<&'a Value> {
+    values
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| value.as_ref())
+}
+
+/// Return the object view of one optional value.
+fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
+    value.and_then(Value::as_object)
+}
+
+/// Read one object field.
+fn field<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a Value> {
+    object.and_then(|object| object.get(key))
+}
+
+/// Read one object field, or return null.
+fn field_value(object: Option<&Map<String, Value>>, key: &str) -> Value {
+    field(object, key).cloned().unwrap_or(Value::Null)
+}
+
+/// Return one value as a list, mirroring the oracle's `as_list`
+/// (`cli.py:160-163`).
+fn list(value: Option<&Value>) -> Vec<&Value> {
+    match value {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(Value::Null) | None => Vec::new(),
+        Some(item) => vec![item],
+    }
+}
+
+/// Return whether one value is truthy the way Python's `bool` is.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(object) => !object.is_empty(),
+    }
+}
+
+/// Strip the single `{LeafName: value}` wrapper of one `getValue` result
+/// (`client.py:343-347`).
+pub(crate) fn unwrap_single(value: Value) -> Value {
+    match value {
+        Value::Object(object) if object.len() == 1 => object
+            .into_iter()
+            .next()
+            .map_or(Value::Null, |(_, value)| value),
+        other => other,
+    }
+}
+
+/// Keep the scalar entries of one object, mirroring `scalars`
+/// (`cli.py:166-168`).
+fn scalars(value: &Value) -> Map<String, Value> {
+    match value {
+        Value::Object(object) => object
+            .iter()
+            .filter(|(_, value)| !value.is_object() && !value.is_array())
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+        _ => Map::new(),
+    }
+}
+
+/// Project one status summary (`cli.py:529-555`).
+fn status_row(values: &[(String, Option<Value>)]) -> Value {
+    let info = object(value(values, "info"));
+    let optical = object(value(values, "optical"));
+    let wifi = list(value(values, "ssids"))
+        .into_iter()
+        .map(wifi_row)
+        .collect::<Vec<Value>>();
+    let hosts = list(value(values, "hosts"));
+    let active = hosts
+        .iter()
+        .filter(|host| {
+            host.as_object()
+                .and_then(|host| host.get("Active"))
+                .is_some_and(is_truthy)
+        })
+        .count();
+    let temperatures = field(info, "TemperatureStatus")
+        .and_then(|status| status.get("TemperatureSensors"))
+        .and_then(Value::as_array)
+        .and_then(|sensors| sensors.first())
+        .and_then(|sensor| sensor.get("Value"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({
+        "model": field_value(info, "ModelName"),
+        "fw": field_value(info, "SoftwareVersion"),
+        "serial": field_value(info, "SerialNumber"),
+        "uptime_s": field_value(info, "UpTime"),
+        "reboots": field_value(info, "RebootCount"),
+        "cpu_pct": field_value(object(field(info, "ProcessStatus")), "CPUUsage"),
+        "mem_used_pct": memory_used_percent(object(field(info, "MemoryStatus"))),
+        "temp_c": temperatures,
+        "wan": status_wan_row(object(value(values, "wan"))),
+        "fiber": status_fiber_row(optical),
+        "wifi": wifi,
+        "hosts_active": active,
+        "hosts_known": hosts.len(),
+    })
+}
+
+/// Project the WAN block of one status summary (`cli.py:534-540`).
+fn status_wan_row(wan: Option<&Map<String, Value>>) -> Value {
+    let first_v4 = field(wan, "IPv4Addresses")
+        .and_then(Value::as_array)
+        .and_then(|addresses| addresses.first());
+    let prefixes = field(wan, "IPv6Prefixes")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("Prefix"))
+                .filter(|prefix| is_truthy(prefix))
+                .cloned()
+                .collect::<Vec<Value>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "status": field_value(wan, "Status"),
+        "ipv4": field_value(object(first_v4), "IPAddress"),
+        "gw": field_value(object(first_v4), "IPGateway"),
+        "dns": field_value(object(first_v4), "Dns"),
+        "ipv6_prefix": prefixes,
+    })
+}
+
+/// Project the fiber block of one status summary (`cli.py:534-540`).
+fn status_fiber_row(optical: Option<&Map<String, Value>>) -> Value {
+    json!({
+        "status": field_value(optical, "Status"),
+        "rx_dbm": milli(field(optical, "OpticalSignalLevel"), 2),
+        "tx_dbm": milli(field(optical, "TransmitOpticalLevel"), 2),
+        "alarm": field_value(optical, "Alarm"),
+    })
+}
+
+/// Project one Wi-Fi summary row (`cli.py:546-548`).
+fn wifi_row(ssid: &Value) -> Value {
+    let ssid = ssid.as_object();
+    json!({
+        "alias": field_value(ssid, "Alias"),
+        "ssid": field_value(ssid, "SSID"),
+        "on": field_value(ssid, "Enable"),
+        "status": field_value(ssid, "Status"),
+    })
+}
+
+/// Return the used memory percentage (`cli.py:541`).
+fn memory_used_percent(memory: Option<&Map<String, Value>>) -> Value {
+    let Some(total) = field(memory, "Total").and_then(Value::as_f64) else {
+        return Value::Null;
+    };
+    if total == 0.0 {
+        return Value::Null;
+    }
+    let available = field(memory, "Available")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    rounded(100.0 * (1.0 - available / total), 1)
+}
+
+/// Project one `info` row (`cli.py:572-588`).
+fn info_row(info: &Value, processes: bool) -> Value {
+    let mut row = scalars(info);
+    row.insert(
+        "MemoryStatus".to_owned(),
+        info.get("memory_status").cloned().unwrap_or(Value::Null),
+    );
+    row.insert(
+        "CPUUsage".to_owned(),
+        info.get("process_status")
+            .and_then(|status| status.get("cpu_usage"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    row.insert("Temperatures".to_owned(), temperatures(info));
+    if processes {
+        row.insert("Processes".to_owned(), process_rows(info));
+    }
+    Value::Object(row)
+}
+
+/// Project the temperature sensor values (`cli.py:578`).
+fn temperatures(info: &Value) -> Value {
+    let sensors = info
+        .get("temperature_status")
+        .and_then(|status| status.get("temperature_sensors"))
+        .and_then(Value::as_array);
+    sensors.map_or_else(
+        || json!([]),
+        |sensors| {
+            Value::Array(
+                sensors
+                    .iter()
+                    .map(|sensor| sensor.get("value").cloned().unwrap_or(Value::Null))
+                    .collect(),
+            )
+        },
+    )
+}
+
+/// Project the process table (`cli.py:580-585`).
+fn process_rows(info: &Value) -> Value {
+    let processes = info
+        .get("process_status")
+        .and_then(|status| status.get("processes"))
+        .and_then(Value::as_array);
+    processes.map_or_else(
+        || json!([]),
+        |processes| Value::Array(processes.iter().map(process_row).collect()),
+    )
+}
+
+/// Project one process row (`cli.py:582-585`).
+fn process_row(process: &Value) -> Value {
+    let process = process.as_object();
+    json!({
+        "PID": field_value(process, "PID"),
+        "Command": field_value(process, "command"),
+        "Size": field_value(process, "size"),
+        "CPUTime": field_value(process, "cpu_time"),
+        "State": field_value(process, "state"),
+    })
+}
+
+/// Project one host row (`cli.py:499-512`).
+fn host_row(host: &Device) -> Value {
+    let link = host.interface_type.clone().unwrap_or_default();
+    let access_point = host
+        .associated_device
+        .as_ref()
+        .map(reference_tail)
+        .unwrap_or_default();
+    let link = if access_point.is_empty() {
+        link
+    } else {
+        format!("{link}:{access_point}")
+    };
+    json!({
+        "uid": host.uid,
+        "name": host_name(host),
+        "ip": host.ip_address,
+        "mac": host.phys_address,
+        "active": host.active,
+        "link": link,
+        "src": host.address_source,
+        "type": host_type(host),
+        "lease_s": host.lease_time_remaining,
+    })
+}
+
+/// Return the host display name (`cli.py:492-497`).
+fn host_name(host: &Device) -> Value {
+    let friendly = host.user_friendly_name.as_deref().unwrap_or("");
+    if !friendly.is_empty() && !mac_like(friendly) {
+        return Value::String(friendly.to_owned());
+    }
+    let candidates = [
+        host.host_name.clone().unwrap_or(Value::Null),
+        host.user_host_name
+            .as_ref()
+            .map_or(Value::Null, |name| Value::String(name.clone())),
+        Value::String(friendly.to_owned()),
+        host.phys_address
+            .as_ref()
+            .map_or(Value::Null, |mac| Value::String(mac.clone())),
+    ];
+    for candidate in candidates {
+        if is_truthy(&candidate) {
+            return candidate;
+        }
+    }
+    Value::String(String::new())
+}
+
+/// Return the host type, preferring the user type (`cli.py:510`).
+fn host_type(host: &Device) -> Value {
+    let user_type = host.user_device_type.clone().unwrap_or(Value::Null);
+    if is_truthy(&user_type) {
+        return user_type;
+    }
+    host.detected_device_type
+        .as_ref()
+        .map_or(Value::Null, |detected| Value::String(detected.clone()))
+}
+
+/// Return whether one string is a MAC address (`cli.py:202`).
+fn mac_like(text: &str) -> bool {
+    let mut octets = text.split([':', '-']);
+    (0..MAC_OCTETS).all(|_| octets.next().is_some_and(is_mac_octet)) && octets.next().is_none()
+}
+
+/// Return whether one string is a two-digit hexadecimal octet.
+fn is_mac_octet(octet: &str) -> bool {
+    octet.len() == MAC_OCTET_DIGITS && octet.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Return the bracketed tail of one reference, mirroring `ref`
+/// (`cli.py:148-152`).
+fn reference_tail(value: &Value) -> String {
+    let Some(text) = value.as_str() else {
+        return String::new();
+    };
+    let Some(text) = text.strip_suffix(']') else {
+        return String::new();
+    };
+    let Some((_, tail)) = text.rsplit_once('[') else {
+        return String::new();
+    };
+    let tail = tail.strip_prefix("Alias=").unwrap_or(tail);
+    tail.trim_matches(['\'', '"']).to_owned()
+}
+
+/// Project the typed WAN status (`cli.py:892-916`; `DESIGN.md` §5.2).
+fn wan_row(wan: &WanStatus) -> Value {
+    json!({
+        "status": wan.status,
+        "ifname": wan.ifname,
+        "last_change_secs": wan.last_change_secs,
+        "ipv4": wan.ipv4.iter().map(|address| json!({
+            "IPAddress": address.ip_address,
+            "SubnetMask": address.subnet_mask,
+            "IPGateway": address.ip_gateway,
+            "Dns": address.dns,
+            "AddressingType": address.addressing_type,
+            "Status": address.status,
+        })).collect::<Vec<Value>>(),
+        "ipv6": wan.ipv6.iter().map(|address| json!({
+            "IPAddress": address.ip_address,
+            "Origin": address.origin,
+            "IPAddressStatus": address.ip_address_status,
+        })).collect::<Vec<Value>>(),
+        "ipv6_prefixes": wan.ipv6_prefixes.iter().map(|prefix| json!({
+            "Prefix": prefix.prefix,
+            "Origin": prefix.origin,
+            "PrefixStatus": prefix.prefix_status,
+        })).collect::<Vec<Value>>(),
+        "stats": {
+            "BytesSent": wan.stats.bytes_sent,
+            "BytesReceived": wan.stats.bytes_received,
+            "ErrorsSent": wan.stats.errors_sent,
+            "ErrorsReceived": wan.stats.errors_received,
+            "DiscardPacketsSent": wan.stats.discard_packets_sent,
+            "DiscardPacketsReceived": wan.stats.discard_packets_received,
+        },
+    })
+}
+
+/// Project the optical module (`cli.py:926-949`).
+fn fiber_row(optical: Option<&Value>, g988: Option<&Value>) -> Value {
+    let optical = object(optical);
+    let g988 = object(g988);
+    let general = object(field(g988, "General"));
+    let olt = object(field(general, "OltG"));
+    let equipment = object(field(g988, "EquipmentManagement"));
+    let onu = object(field(equipment, "OnuG"));
+    let images = field(equipment, "SoftwareImages")
+        .and_then(Value::as_array)
+        .map(|images| {
+            images
+                .iter()
+                .map(software_image_row)
+                .collect::<Vec<Value>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "status": field_value(optical, "Status"),
+        "alarm": field_value(optical, "Alarm"),
+        "rx_dbm": milli(field(optical, "OpticalSignalLevel"), 3),
+        "tx_dbm": milli(field(optical, "TransmitOpticalLevel"), 3),
+        "temp_c": milli(field(optical, "Temperature"), 1),
+        "voltage_v": voltage(field(optical, "Voltage")),
+        "bias_ma": milli(field(optical, "BIASCurrent"), 2),
+        "vendor": field_value(optical, "OpticalVendorName"),
+        "part": field_value(optical, "OpticalPartNumber"),
+        "last_change_s": field_value(optical, "LastChange"),
+        "onu_state": field_value(g988, "GponState"),
+        "onu_mode": field_value(g988, "OnuMode"),
+        "olt_vendor": hexstr(field_value(olt, "OltVendorId")),
+        "onu_serial": field_value(onu, "SerialNumber"),
+        "images": images,
+    })
+}
+
+/// Project one software image row (`cli.py:947-949`).
+fn software_image_row(image: &Value) -> Value {
+    let image = image.as_object();
+    json!({
+        "version": hexstr(field_value(image, "Version")),
+        "active": field_value(image, "IsActive"),
+        "committed": field_value(image, "IsCommitted"),
+    })
+}
+
+/// Project the LAN configuration (`cli.py:980-997`).
+fn lan_row(lan: Option<&Value>, pool: Option<&Value>, dhcp: Option<&Value>) -> Value {
+    let addresses = list(lan)
+        .into_iter()
+        .map(lan_address_row)
+        .collect::<Vec<Value>>();
+    let pool = object(pool);
+    let mut pool_row = Map::with_capacity(POOL_KEYS.len());
+    for key in POOL_KEYS {
+        pool_row.insert(key.to_owned(), field_value(pool, key));
+    }
+    json!({
+        "ipv4": addresses,
+        "dhcp_server": dhcp.cloned().unwrap_or(Value::Null),
+        "pool": Value::Object(pool_row),
+    })
+}
+
+/// Project one LAN IPv4 row (`cli.py:982`).
+fn lan_address_row(address: &Value) -> Value {
+    let address = address.as_object();
+    json!({
+        "IPAddress": field_value(address, "IPAddress"),
+        "SubnetMask": field_value(address, "SubnetMask"),
+        "AddressingType": field_value(address, "AddressingType"),
+    })
+}
+
+/// Project the DNS settings (`cli.py:1341-1355`).
+fn dns_row(dns: &Value) -> Value {
+    let client = object(dns.get("client"));
+    let servers = field(client, "servers")
+        .and_then(Value::as_array)
+        .map(|servers| servers.iter().map(dns_server_row).collect::<Vec<Value>>())
+        .unwrap_or_default();
+    let relay = dns.get("relay").map_or_else(Map::new, scalars);
+    json!({
+        "hostnames": field_value(client, "host_name"),
+        "local_domains": field_value(client, "local_domains"),
+        "servers": servers,
+        "relay": Value::Object(relay),
+    })
+}
+
+/// Project one DNS server row (`cli.py:1345-1347`).
+fn dns_server_row(server: &Value) -> Value {
+    let server = server.as_object();
+    json!({
+        "Alias": field_value(server, "alias"),
+        "Enable": field_value(server, "enable"),
+        "Status": field_value(server, "status"),
+        "DNSServer": field_value(server, "dns_server"),
+        "Type": field_value(server, "type"),
+    })
+}
+
+/// Project the voice services (`cli.py:1454-1466`).
+fn voice_row(voice: &Value) -> Value {
+    let mut lines = Vec::new();
+    let mut ports = Vec::new();
+    for service in list(Some(voice)) {
+        let service = service.as_object();
+        for profile in list(field(service, "voice_profiles")) {
+            let profile = profile.as_object();
+            for line in list(field(profile, "lines")) {
+                lines.push(voice_line_row(line));
+            }
+        }
+        for port in list(field(service, "phy_interfaces")) {
+            ports.push(voice_port_row(port));
+        }
+    }
+    json!({"lines": lines, "ports": ports})
+}
+
+/// Project one voice line, keeping only the present keys (`cli.py:1458`).
+fn voice_line_row(line: &Value) -> Value {
+    let mut row = Map::with_capacity(VOICE_LINE_FIELDS.len());
+    for (output, source) in VOICE_LINE_FIELDS {
+        if let Some(value) = line.get(source) {
+            row.insert(output.to_owned(), value.clone());
+        }
+    }
+    Value::Object(row)
+}
+
+/// Project one phone port (`cli.py:1462-1464`).
+fn voice_port_row(port: &Value) -> Value {
+    let port = port.as_object();
+    json!({
+        "Alias": field_value(port, "alias"),
+        "PhyInterfaceType": field_value(port, "phy_interface_type"),
+        "Status": field_value(port, "status"),
+        "Description": field_value(port, "description"),
+    })
+}
+
+/// Project the LED read (`cli.py:1480-1489`).
+fn leds_row(power_saving: Option<&Value>, mode: Option<&Value>) -> Value {
+    json!({
+        "power_saving": power_saving.cloned().unwrap_or(Value::Null),
+        "mode": mode.cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// Divide one millimetre-integer by 1000 and round it (`cli.py:566-567`).
+fn milli(value: Option<&Value>, digits: i32) -> Value {
+    let Some(value) = value.and_then(Value::as_f64) else {
+        return Value::Null;
+    };
+    rounded(value / 1000.0, digits)
+}
+
+/// Divide one micro-unit by `1e6` and round it (`cli.py:933`).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a real voltage in micro-volts is far inside f64's exact integer range"
+)]
+fn voltage(value: Option<&Value>) -> Value {
+    let Some(value) = value.and_then(Value::as_i64) else {
+        return Value::Null;
+    };
+    rounded(value as f64 / 1_000_000.0, 3)
+}
+
+/// Round one float to the given decimal places the way Python's `round`
+/// does.
+fn rounded(value: f64, digits: i32) -> Value {
+    let factor = 10_f64.powi(digits);
+    let rounded = (value * factor).round_ties_even() / factor;
+    serde_json::Number::from_f64(rounded).map_or(Value::Null, Value::Number)
+}
+
+/// Decode one hex-encoded ASCII string, or return the value unchanged
+/// (`cli.py:951-957`).
+fn hexstr(value: Value) -> Value {
+    let decoded = value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .and_then(decode_hex_ascii);
+    match decoded {
+        Some(text) => Value::String(text),
+        None => value,
+    }
+}
+
+/// Decode one even-length hexadecimal string into ASCII text.
+fn decode_hex_ascii(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let high = hex_digit(*bytes.get(index)?)?;
+        let low = hex_digit(*bytes.get(index + 1)?)?;
+        decoded.push((high << 4) | low);
+        index += 2;
+    }
+    let text = String::from_utf8(decoded).ok()?;
+    text.is_ascii().then(|| text.trim().to_owned())
+}
+
+/// Return the value of one hexadecimal digit.
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- host group
+
+/// Run `host show IDENT` (`cli.py:622-625`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error, or
+/// [`CliError::NotFound`] when no host matches the identifier.
+pub(crate) async fn run_host_show(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let hosts = session.hosts(false).await?;
+    let host = resolve_host(ident, &hosts)?;
+    let row = to_json_value(host, "host")?;
+    session.render(context, &row)
+}
+
+/// Resolve one host identifier in the oracle's order: uid, MAC, IP, display
+/// name, then host name, preferring an active host (`cli.py:601-614`).
+///
+/// # Errors
+///
+/// Return [`CliError::NotFound`] when no host matches.
+pub(crate) fn resolve_host<'a>(ident: &str, hosts: &'a [Device]) -> Result<&'a Device, CliError> {
+    let wanted = ident.trim();
+    let predicates: [fn(&Device, &str) -> bool; 5] = [
+        matches_uid,
+        matches_mac,
+        matches_ip,
+        matches_display_name,
+        matches_host_name,
+    ];
+    for predicate in predicates {
+        if let Some(host) = first_matching(hosts, |host| predicate(host, wanted)) {
+            return Ok(host);
+        }
+    }
+    Err(CliError::NotFound {
+        what: "host".to_owned(),
+        ident: ident.to_owned(),
+    })
+}
+
+/// Return whether one host's uid equals the identifier (`cli.py:602`).
+fn matches_uid(host: &Device, wanted: &str) -> bool {
+    !wanted.is_empty()
+        && wanted.chars().all(|character| character.is_ascii_digit())
+        && host.uid.is_some_and(|uid| uid.to_string() == wanted)
+}
+
+/// Return whether one host's normalized MAC equals the identifier
+/// (`cli.py:603`).
+fn matches_mac(host: &Device, wanted: &str) -> bool {
+    mac_norm(host.phys_address.as_deref().unwrap_or("")) == mac_norm(wanted)
+}
+
+/// Return whether one host's IP equals the identifier (`cli.py:604`).
+fn matches_ip(host: &Device, wanted: &str) -> bool {
+    host.ip_address.as_deref() == Some(wanted)
+}
+
+/// Return whether one host's display name equals the identifier
+/// (`cli.py:605`).
+fn matches_display_name(host: &Device, wanted: &str) -> bool {
+    python_str(Some(&host_name(host))).to_lowercase() == wanted.to_lowercase()
+}
+
+/// Return whether one host's `HostName` equals the identifier
+/// (`cli.py:606`).
+fn matches_host_name(host: &Device, wanted: &str) -> bool {
+    host.host_name
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase()
+        == wanted.to_lowercase()
+}
+
+/// Return the first active match, or the first match (`cli.py:611-613`).
+fn first_matching(hosts: &[Device], predicate: impl Fn(&Device) -> bool) -> Option<&Device> {
+    let mut fallback = None;
+    for host in hosts {
+        if !predicate(host) {
+            continue;
+        }
+        if host.active == Some(true) {
+            return Some(host);
+        }
+        fallback.get_or_insert(host);
+    }
+    fallback
+}
+
+/// Normalize one MAC address the way the oracle does (`cli.py:201-202`).
+fn mac_norm(mac: &str) -> String {
+    mac.trim().to_lowercase().replace('-', ":")
+}
+
+// ---------------------------------------------------------------- wifi group
+
+/// Run `wifi list` (`cli.py:714-717`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_list(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let rows = Value::Array(wifi_rows(&wifi_read(&mut session).await?));
+    session.render(context, &rows)
+}
+
+/// Run `wifi show IDENT` (`cli.py:721-724`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error, or
+/// [`CliError::NotFound`] when no network matches the identifier.
+pub(crate) async fn run_wifi_show(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let rows = wifi_rows(&wifi_read(&mut session).await?);
+    let row = resolve_wifi(ident, &rows)?;
+    session.render(context, &row)
+}
+
+/// Read the three Wi-Fi tables that the join needs (`cli.py:689-695`).
+///
+/// # Errors
+///
+/// Return the mapped API error; a session error also clears the cache.
+async fn wifi_read(session: &mut Session) -> Result<Vec<(String, Option<Value>)>, CliError> {
+    session
+        .read_many(
+            &[
+                ("ssids".to_owned(), WIFI_SSIDS_XPATH.to_owned()),
+                ("aps".to_owned(), WIFI_APS_XPATH.to_owned()),
+                ("radios".to_owned(), WIFI_RADIOS_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await
+}
+
+/// Run `wifi radios` (`cli.py:765-786`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_radios(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let radios = session.read_wire_one(WIFI_RADIOS_XPATH).await?;
+    let rows = Value::Array(wifi_radio_rows(&radios));
+    session.render(context, &rows)
+}
+
+/// Run `wifi clients [-a]` (`cli.py:816-849`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_clients(
+    context: &RunContext<'_>,
+    all: bool,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("aps".to_owned(), WIFI_APS_XPATH.to_owned()),
+                ("hosts".to_owned(), HOSTS_XPATH.to_owned()),
+                ("ssids".to_owned(), WIFI_SSIDS_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await?;
+    let rows = Value::Array(wifi_client_rows(&values, all));
+    session.render(context, &rows)
+}
+
+/// Run `wifi neighbors` (`cli.py:866-868`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_neighbors(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let payload = session.read_wire_one(WIFI_NEIGHBORS_XPATH).await?;
+    session.render(context, &payload)
+}
+
+/// Project the Wi-Fi join rows (`cli.py:666-699`).
+fn wifi_rows(values: &[(String, Option<Value>)]) -> Vec<Value> {
+    let radios: BTreeMap<String, &Value> = list(value(values, "radios"))
+        .into_iter()
+        .map(|radio| (python_str(field(radio.as_object(), "Alias")), radio))
+        .collect();
+    let aps: BTreeMap<String, &Value> = list(value(values, "aps"))
+        .into_iter()
+        .map(|ap| {
+            (
+                reference_tail(field(ap.as_object(), "SSIDReference").unwrap_or(&Value::Null)),
+                ap,
+            )
+        })
+        .collect();
+    list(value(values, "ssids"))
+        .into_iter()
+        .map(|ssid| wifi_join_row(ssid, &aps, &radios))
+        .collect()
+}
+
+/// Project one Wi-Fi network row (`cli.py:676-698`).
+fn wifi_join_row<'a>(
+    ssid: &'a Value,
+    aps: &BTreeMap<String, &'a Value>,
+    radios: &BTreeMap<String, &'a Value>,
+) -> Value {
+    let ssid_object = ssid.as_object();
+    let ap = aps
+        .get(&python_str(field(ssid_object, "Alias")))
+        .copied()
+        .and_then(Value::as_object);
+    let radio = radios
+        .get(&reference_tail(
+            field(ssid_object, "LowerLayers").unwrap_or(&Value::Null),
+        ))
+        .copied()
+        .and_then(Value::as_object);
+    let security = field(ap, "Security").and_then(Value::as_object);
+    let hidden = match field(ap, "SSIDAdvertisementEnabled") {
+        None => false,
+        Some(value) => !is_truthy(value),
+    };
+    let clients = ap.map_or(0, |ap| {
+        list(field(Some(ap), "AssociatedDevices"))
+            .into_iter()
+            .filter(|device| {
+                device
+                    .as_object()
+                    .and_then(|device| device.get("Active"))
+                    .is_some_and(is_truthy)
+            })
+            .count()
+    });
+    json!({
+        "alias": field_value(ssid_object, "Alias"),
+        "ap": field_value(ap, "Alias"),
+        "radio": field_value(radio, "Alias"),
+        "band": field_value(radio, "OperatingFrequencyBand"),
+        "ssid": field_value(ssid_object, "SSID"),
+        "enabled": field_value(ssid_object, "Enable"),
+        "status": field_value(ssid_object, "Status"),
+        "hidden": hidden,
+        "security": field_value(security, "ModeEnabled"),
+        "password": field_value(security, "KeyPassphrase"),
+        "channel": field_value(radio, "Channel"),
+        "bandwidth": field_value(radio, "OperatingChannelBandwidth"),
+        "clients": clients,
+        "bssid": field_value(ssid_object, "BSSID"),
+    })
+}
+
+/// Resolve one Wi-Fi network by alias, access-point alias or SSID name
+/// (`cli.py:701-706`).
+///
+/// # Errors
+///
+/// Return [`CliError::NotFound`] when no row matches.
+fn resolve_wifi(ident: &str, rows: &[Value]) -> Result<Value, CliError> {
+    let wanted = ident.to_lowercase();
+    let keys = ["alias", "ap", "ssid"];
+    for row in rows {
+        for key in keys {
+            if python_str(row.get(key)).to_lowercase() == wanted {
+                return Ok(row.clone());
+            }
+        }
+    }
+    Err(CliError::NotFound {
+        what: "wifi network".to_owned(),
+        ident: ident.to_owned(),
+    })
+}
+
+/// Project the radio rows, keeping only the present keys (`cli.py:769-785`).
+fn wifi_radio_rows(radios: &Value) -> Vec<Value> {
+    list(Some(radios))
+        .into_iter()
+        .map(|radio| {
+            let radio = radio.as_object();
+            let mut row = Map::with_capacity(RADIO_KEYS.len());
+            for key in RADIO_KEYS {
+                if let Some(value) = field(radio, key) {
+                    row.insert(key.to_owned(), value.clone());
+                }
+            }
+            Value::Object(row)
+        })
+        .collect()
+}
+
+/// Project the Wi-Fi client rows (`cli.py:824-848`).
+fn wifi_client_rows(values: &[(String, Option<Value>)], all: bool) -> Vec<Value> {
+    let hosts = list(value(values, "hosts"));
+    let names = host_names(&hosts);
+    let ips = host_ips(&hosts);
+    let ssids = ssid_names(values);
+    let mut rows = Vec::new();
+    for ap in list(value(values, "aps")) {
+        let ap_object = ap.as_object();
+        let ap_alias = field_value(ap_object, "Alias");
+        let ssid = ssid_for(ap_object, &ssids);
+        for device in list(field(ap_object, "AssociatedDevices")) {
+            let device_object = device.as_object();
+            if !(all || field(device_object, "Active").is_some_and(is_truthy)) {
+                continue;
+            }
+            let mac = mac_norm(
+                field(device_object, "MACAddress")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            );
+            let ip = match field(device_object, "IPAddress") {
+                Some(value) if is_truthy(value) => value.clone(),
+                _ => ips.get(&mac).cloned().unwrap_or(Value::Null),
+            };
+            let name = names
+                .get(&mac)
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new()));
+            rows.push(json!({
+                "name": name,
+                "mac": mac,
+                "ip": ip,
+                "ap": ap_alias.clone(),
+                "ssid": ssid.clone(),
+                "signal_dbm": field_value(device_object, "SignalStrength"),
+                "down_kbps": field_value(device_object, "LastDataDownlinkRate"),
+                "up_kbps": field_value(device_object, "LastDataUplinkRate"),
+                "std": field_value(device_object, "OperatingStandard"),
+                "active": field_value(device_object, "Active"),
+            }));
+        }
+    }
+    rows
+}
+
+/// Map each wire host's normalized MAC to its display name.
+fn host_names(hosts: &[&Value]) -> BTreeMap<String, Value> {
+    hosts
+        .iter()
+        .map(|host| (host_mac(host), wire_host_name(host)))
+        .collect()
+}
+
+/// Map each wire host's normalized MAC to its IP address.
+fn host_ips(hosts: &[&Value]) -> BTreeMap<String, Value> {
+    hosts
+        .iter()
+        .map(|host| {
+            (
+                host_mac(host),
+                host.get("IPAddress").cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect()
+}
+
+/// Map each SSID alias to its SSID name.
+fn ssid_names(values: &[(String, Option<Value>)]) -> BTreeMap<String, Value> {
+    list(value(values, "ssids"))
+        .into_iter()
+        .map(|ssid| {
+            (
+                python_str(field(ssid.as_object(), "Alias")),
+                field_value(ssid.as_object(), "SSID"),
+            )
+        })
+        .collect()
+}
+
+/// Return the SSID name of one access point.
+fn ssid_for(access_point: Option<&Map<String, Value>>, ssids: &BTreeMap<String, Value>) -> Value {
+    ssids
+        .get(&reference_tail(
+            field(access_point, "SSIDReference").unwrap_or(&Value::Null),
+        ))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Return the normalized MAC of one wire host.
+fn host_mac(host: &Value) -> String {
+    mac_norm(
+        host.get("PhysAddress")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )
+}
+
+/// Return the display name of one wire host (`cli.py:492-497`).
+fn wire_host_name(host: &Value) -> Value {
+    let object = host.as_object();
+    let friendly = field(object, "UserFriendlyName")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !friendly.is_empty() && !mac_like(friendly) {
+        return Value::String(friendly.to_owned());
+    }
+    for key in ["HostName", "UserHostName"] {
+        let candidate = field_value(object, key);
+        if is_truthy(&candidate) {
+            return candidate;
+        }
+    }
+    if !friendly.is_empty() {
+        return Value::String(friendly.to_owned());
+    }
+    Value::String(
+        field(object, "PhysAddress")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    )
+}
+
+// ---------------------------------------------------------------- dhcp group
+
+/// Run `dhcp leases [-a]` (`cli.py:1004-1028`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_dhcp_leases(
+    context: &RunContext<'_>,
+    all: bool,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("clients".to_owned(), format!("{POOL_XPATH}/Clients")),
+                ("hosts".to_owned(), HOSTS_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await?;
+    let rows = Value::Array(dhcp_lease_rows(&values, all));
+    session.render(context, &rows)
+}
+
+/// Run `dhcp reservations` (`cli.py:1034-1043`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_dhcp_reservations(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let addresses = session
+        .read_wire_one(&format!("{POOL_XPATH}/StaticAddresses"))
+        .await?;
+    let rows = Value::Array(dhcp_reservation_rows(&addresses));
+    session.render(context, &rows)
+}
+
+/// Project the lease rows, joining each client with its host
+/// (`cli.py:1009-1027`).
+fn dhcp_lease_rows(values: &[(String, Option<Value>)], all: bool) -> Vec<Value> {
+    let hosts: BTreeMap<String, &Value> = list(value(values, "hosts"))
+        .into_iter()
+        .map(|host| (host_mac(host), host))
+        .collect();
+    let mut rows = Vec::new();
+    for client in list(value(values, "clients")) {
+        let client_object = client.as_object();
+        let active = field_value(client_object, "Active");
+        if !(all || is_truthy(&active)) {
+            continue;
+        }
+        let address = field(client_object, "IPv4Addresses")
+            .and_then(Value::as_array)
+            .and_then(|addresses| addresses.first())
+            .unwrap_or(&Value::Null);
+        let mac = mac_norm(
+            field(client_object, "Chaddr")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let host = hosts.get(&mac).copied();
+        let name = host.map_or_else(|| Value::String(String::new()), wire_host_name);
+        rows.push(json!({
+            "name": name,
+            "ip": field_value(address.as_object(), "IPAddress"),
+            "mac": mac,
+            "lease_s": host
+                .and_then(|host| host.get("LeaseTimeRemaining"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            "active": active,
+        }));
+    }
+    rows
+}
+
+/// Project the static reservation rows (`cli.py:1037-1042`).
+fn dhcp_reservation_rows(addresses: &Value) -> Vec<Value> {
+    list(Some(addresses))
+        .into_iter()
+        .map(|address| {
+            let address = address.as_object();
+            json!({
+                "alias": field_value(address, "Alias"),
+                "mac": field_value(address, "Chaddr"),
+                "ip": field_value(address, "Yiaddr"),
+                "enabled": field_value(address, "Enable"),
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- port forwarding
+
+/// Run `portfw list [-a]` (`cli.py:1148-1158`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_portfw_list(
+    context: &RunContext<'_>,
+    all: bool,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let mappings = session.read_wire_one(PORT_MAPPINGS_XPATH).await?;
+    let rows = Value::Array(portfw_rows(&mappings, all));
+    session.render(context, &rows)
+}
+
+/// Project one port-mapping row (`cli.py:1123-1140`).
+fn pm_row(mapping: &Value) -> Value {
+    let mapping = mapping.as_object();
+    let start = field(mapping, "ExternalPort");
+    let end = field(mapping, "ExternalPortEndRange");
+    let mut ext_port = python_str(start);
+    if truthy(end) && !python_equal(end, start) {
+        ext_port.push('-');
+        ext_port.push_str(&python_str(end));
+    }
+    json!({
+        "uid": field_value(mapping, "uid"),
+        "alias": field_value(mapping, "Alias"),
+        "desc": field_value(mapping, "Description"),
+        "enabled": field_value(mapping, "Enable"),
+        "status": field_value(mapping, "Status"),
+        "proto": field_value(mapping, "Protocol"),
+        "ext_port": ext_port,
+        "int_port": field_value(mapping, "InternalPort"),
+        "ip": field_value(mapping, "InternalClient"),
+        "remote": or_null(field_value(mapping, "RemoteHost")),
+        "service": field_value(mapping, "Service"),
+        "creator": field_value(mapping, "Creator"),
+    })
+}
+
+/// Project the port-forwarding rows and apply the oracle's default filter
+/// (`cli.py:1152-1157`).
+fn portfw_rows(mappings: &Value, all: bool) -> Vec<Value> {
+    list(Some(mappings))
+        .into_iter()
+        .filter(|mapping| all || is_portfw_rule(mapping))
+        .map(pm_row)
+        .collect()
+}
+
+/// Return whether one mapping is a user rule rather than DMZ, `UPnP` or a
+/// hidden mapping (`cli.py:1155-1157`).
+fn is_portfw_rule(mapping: &Value) -> bool {
+    let object = mapping.as_object();
+    field(object, "Service").and_then(Value::as_str) != Some("DMZ")
+        && !matches!(
+            field(object, "Creator").and_then(Value::as_str),
+            Some("UPNP" | "HIDDEN")
+        )
+}
+
+// ---------------------------------------------------------------- dmz / firewall / ddns / upnp
+
+/// Run `dmz show` (`cli.py:1242-1252`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_dmz_show(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let dmz = session.read_wire_one(DMZ_XPATH).await?;
+    let row = dmz_row(&dmz);
+    session.render(context, &row)
+}
+
+/// Project the DMZ state (`cli.py:1246-1251`).
+fn dmz_row(dmz: &Value) -> Value {
+    let dmz = dmz.as_object();
+    json!({
+        "enabled": field_value(dmz, "Enable"),
+        "status": field_value(dmz, "Status"),
+        "ip": or_null(field_value(dmz, "InternalClient")),
+        "mac": or_null(field_value(dmz, "InternalMACAddress")),
+    })
+}
+
+/// Run `firewall show` (`cli.py:1283-1305`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_firewall_show(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let firewall = session.read_wire_one(FIREWALL_XPATH).await?;
+    let row = firewall_row(&firewall);
+    session.render(context, &row)
+}
+
+/// Project the firewall state (`cli.py:1288-1304`).
+fn firewall_row(firewall: &Value) -> Value {
+    let firewall = firewall.as_object();
+    let mut row = Map::with_capacity(FIREWALL_KEYS.len() + 2);
+    for key in FIREWALL_KEYS {
+        row.insert(key.to_owned(), field_value(firewall, key));
+    }
+    let levels = list(field(firewall, "Levels"))
+        .into_iter()
+        .map(|level| field_value(level.as_object(), "Name"))
+        .collect::<Vec<Value>>();
+    let interfaces = list(field(firewall, "Interfaces"))
+        .into_iter()
+        .map(|interface| {
+            let interface = interface.as_object();
+            json!({
+                "uid": field_value(interface, "uid"),
+                "iface": reference_tail(
+                    field(interface, "Interface").unwrap_or(&Value::Null)
+                ),
+                "RespondToPing4": field_value(interface, "RespondToPing4"),
+                "RespondToPing6": field_value(interface, "RespondToPing6"),
+                "EnableIpSourceCheck": field_value(interface, "EnableIpSourceCheck"),
+            })
+        })
+        .collect::<Vec<Value>>();
+    row.insert("levels".to_owned(), Value::Array(levels));
+    row.insert("interfaces".to_owned(), Value::Array(interfaces));
+    Value::Object(row)
+}
+
+/// Run `ddns show` (`cli.py:1360-1371`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_ddns_show(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let ddns = session.read_wire_one(DDNS_XPATH).await?;
+    let row = ddns_row(&ddns);
+    session.render(context, &row)
+}
+
+/// Project the dynamic DNS clients and providers (`cli.py:1365-1371`).
+fn ddns_row(ddns: &Value) -> Value {
+    let ddns = ddns.as_object();
+    let clients = list(field(ddns, "Clients"))
+        .into_iter()
+        .map(|client| {
+            let mut row = scalars(client);
+            let hostnames = list(field(client.as_object(), "Hostnames"))
+                .into_iter()
+                .map(|hostname| field_value(hostname.as_object(), "Name"))
+                .collect::<Vec<Value>>();
+            row.insert("hostnames".to_owned(), Value::Array(hostnames));
+            Value::Object(row)
+        })
+        .collect::<Vec<Value>>();
+    let services = list(field(ddns, "Services"))
+        .into_iter()
+        .map(|service| field_value(service.as_object(), "Name"))
+        .collect::<Vec<Value>>();
+    json!({"clients": clients, "services": services})
+}
+
+/// Run `upnp show` (`cli.py:1410-1422`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_upnp_show(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let values = session
+        .read_many(
+            &[
+                ("dev".to_owned(), UPNP_DEVICE_XPATH.to_owned()),
+                ("maps".to_owned(), PORT_MAPPINGS_XPATH.to_owned()),
+            ],
+            true,
+        )
+        .await?;
+    let row = upnp_row(&values);
+    session.render(context, &row)
+}
+
+/// Project the `UPnP` state and its mappings (`cli.py:1414-1421`).
+fn upnp_row(values: &[(String, Option<Value>)]) -> Value {
+    let device = object(value(values, "dev"));
+    let mappings = list(value(values, "maps"))
+        .into_iter()
+        .filter(|mapping| {
+            field(mapping.as_object(), "Creator").and_then(Value::as_str) == Some("UPNP")
+        })
+        .map(pm_row)
+        .collect::<Vec<Value>>();
+    json!({
+        "enabled": field_value(device, "Enable"),
+        "igd": field_value(device, "UPnPIGD"),
+        "mappings": mappings,
+    })
+}
+
+// ---------------------------------------------------------------- diagnostics / system
+
+/// Run `diag arp` (`cli.py:1584-1592`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_diag_arp(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let tables = session.read_wire_one(ARP_XPATH).await?;
+    let rows = Value::Array(arp_rows(&tables));
+    session.render(context, &rows)
+}
+
+/// Project the scalar ARP table rows (`cli.py:1587-1591`).
+fn arp_rows(tables: &Value) -> Vec<Value> {
+    list(Some(tables))
+        .into_iter()
+        .map(|table| Value::Object(scalars(table)))
+        .collect()
+}
+
+/// Run `diag speedtest-results` (`cli.py:1604-1608`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_diag_speedtest_results(
+    context: &RunContext<'_>,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let speed_test = session.read_one(SPEED_TEST_XPATH).await?;
+    session.render(context, &speed_test)
+}
+
+/// Run `system logs [--save PATH] [--tail N]` (`cli.py:1667-1691`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error, or a usage error
+/// when the `--save` file cannot be written.
+pub(crate) async fn run_system_logs(
+    context: &RunContext<'_>,
+    save: Option<&Path>,
+    tail: Option<i64>,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let text = session.logs().await?;
+    let text = apply_tail(&text, tail);
+    let Some(path) = save else {
+        return Ok(session.render_text(text.into_owned()));
+    };
+    let written = redact_log_text(&text);
+    let bytes = written.chars().count();
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_private_file(&target, &written))
+        .await
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))??;
+    let row = json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+        "bytes": bytes,
+    });
+    session.render(context, &row)
+}
+
+/// Keep the last `tail` lines, mirroring `text.splitlines()[-tail:]`
+/// (`cli.py:1682-1683`).
+///
+/// Without a tail the input is borrowed, so the common path copies nothing.
+fn apply_tail(text: &str, tail: Option<i64>) -> Cow<'_, str> {
+    let Some(tail) = tail.filter(|tail| *tail != 0) else {
+        return Cow::Borrowed(text);
+    };
+    let lines = text.lines().collect::<Vec<&str>>();
+    let start = if tail > 0 {
+        lines
+            .len()
+            .saturating_sub(usize::try_from(tail).unwrap_or(usize::MAX))
+    } else {
+        usize::try_from(tail.saturating_neg())
+            .unwrap_or(usize::MAX)
+            .min(lines.len())
+    };
+    Cow::Owned(lines.get(start..).unwrap_or_default().join("\n"))
+}
+
+/// Apply the pipeline's key-suffix redaction to raw log text
+/// (`DESIGN.md` §12.2).
+fn redact_log_text(text: &str) -> String {
+    let mut redacted = String::with_capacity(text.len());
+    for chunk in text.split_inclusive('\n') {
+        match chunk.strip_suffix('\n') {
+            Some(line) => {
+                redacted.push_str(&redact_log_line(line));
+                redacted.push('\n');
+            }
+            None => redacted.push_str(&redact_log_line(chunk)),
+        }
+    }
+    redacted
+}
+
+/// Redact every `key=value` token on one log line.
+///
+/// The scan walks the whole line, so a second secret after an ordinary
+/// `key=value` pair is still redacted, and spaces around the `=` are kept.
+fn redact_log_line(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut redacted = String::with_capacity(line.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let key_start = index;
+        let mut cursor = index;
+        while bytes.get(cursor).is_some_and(|byte| is_log_key_byte(*byte)) {
+            cursor += 1;
+        }
+        let key = line.get(key_start..cursor).unwrap_or_default();
+        let mut equals = cursor;
+        while bytes.get(equals) == Some(&b' ') {
+            equals += 1;
+        }
+        if !key.is_empty() && bytes.get(equals) == Some(&b'=') {
+            let mut value_start = equals + 1;
+            while bytes.get(value_start) == Some(&b' ') {
+                value_start += 1;
+            }
+            let mut value_end = value_start;
+            while bytes
+                .get(value_end)
+                .is_some_and(|byte| !byte.is_ascii_whitespace())
+            {
+                value_end += 1;
+            }
+            redacted.push_str(line.get(key_start..value_start).unwrap_or_default());
+            let value = line.get(value_start..value_end).unwrap_or_default();
+            if output::is_secret_key(key) && !output::is_write_only(value) {
+                redacted.push_str("***");
+            } else {
+                redacted.push_str(value);
+            }
+            index = value_end;
+            continue;
+        }
+        let character = line.get(index..).and_then(|rest| rest.chars().next());
+        let Some(character) = character else {
+            break;
+        };
+        redacted.push(character);
+        index += character.len_utf8();
+    }
+    redacted
+}
+
+/// Return whether one byte may appear in a log line key.
+fn is_log_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// Write one file with mode 0600, created private and never widened
+/// (`DESIGN.md` §12.2).
+///
+/// A pre-existing file keeps its inode, so the mode is set again after the
+/// open; the create mode alone would leave a 0644 file readable.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the file cannot be created or written.
+fn write_private_file(path: &Path, text: &str) -> Result<(), CliError> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options
+        .open(path)
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| CliError::Usage(format!("cannot write {}: {error}", path.display())))
+}
+
+/// Run `system accounts` (`cli.py:1692-1710`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_system_accounts(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let accounts = session.read_wire_one(ACCOUNTS_XPATH).await?;
+    let rows = Value::Array(accounts_rows(&accounts));
+    session.render(context, &rows)
+}
+
+/// Project the account profiles and their permission lists
+/// (`cli.py:1696-1710`).
+fn accounts_rows(accounts: &Value) -> Vec<Value> {
+    let accounts = accounts.as_object();
+    list(field(accounts, "Profiles"))
+        .into_iter()
+        .map(account_row)
+        .collect()
+}
+
+/// Project one account profile (`cli.py:1699-1709`).
+fn account_row(profile: &Value) -> Value {
+    let profile = profile.as_object();
+    let mut write = Vec::new();
+    let mut read_only = Vec::new();
+    for functionality in list(field(profile, "Functionalities")) {
+        let functionality = functionality.as_object();
+        let Some(name) = field(functionality, "Name").and_then(Value::as_str) else {
+            continue;
+        };
+        let write_enabled =
+            field(functionality, "WriteAccess").and_then(Value::as_str) == Some("ENABLED");
+        let read_enabled =
+            field(functionality, "ReadAccess").and_then(Value::as_str) == Some("ENABLED");
+        if write_enabled {
+            write.push(name.to_owned());
+        } else if read_enabled {
+            read_only.push(name.to_owned());
+        }
+    }
+    write.sort_unstable();
+    read_only.sort_unstable();
+    json!({
+        "name": field_value(profile, "Name"),
+        "write": write,
+        "read_only": read_only,
+    })
+}
+
+// ---------------------------------------------------------------- scalar helpers
+
+/// Render one JSON value the way Python's `str` does for the leaves that the
+/// oracle stringifies (`cli.py:1125-1128`).
+fn python_str(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "None".to_owned(),
+        Some(Value::Bool(true)) => "True".to_owned(),
+        Some(Value::Bool(false)) => "False".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Compare two optional values the way Python's `==` does for numbers
+/// (`cli.py:1126`).
+fn python_equal(left: Option<&Value>, right: Option<&Value>) -> bool {
+    let left = left.filter(|value| !value.is_null());
+    let right = right.filter(|value| !value.is_null());
+    match (left, right) {
+        (Some(Value::Number(a)), Some(Value::Number(b))) => a.as_f64() == b.as_f64(),
+        (Some(left), Some(right)) => left == right,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Return whether one optional value is truthy (`cli.py:1125`).
+fn truthy(value: Option<&Value>) -> bool {
+    value.is_some_and(is_truthy)
+}
+
+/// Return the value when it is truthy, or null (`cli.py:1137`).
+fn or_null(value: Value) -> Value {
+    if is_truthy(&value) {
+        value
+    } else {
+        Value::Null
+    }
+}
+
+// ------------------------------------------------------------ raw reads
+
+/// Set the description that stands in for a failed action without one.
+const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
+
+/// List the inherited options that `commands` omits (`cli.py:278-279`).
+///
+/// The oracle filters the five output options; the target also omits the
+/// root-global flags, because clap marks them global on every leaf.
+const INHERITED_OPTIONS: [&str; 16] = [
+    "host",
+    "user",
+    "password",
+    "config",
+    "env-file",
+    "ca-cert",
+    "insecure",
+    "output",
+    "fields",
+    "where",
+    "limit",
+    "show-secrets",
+    "dry-run",
+    "yes",
+    "timeout",
+    "no-cache",
+];
+
+/// Read several xpaths through the raw action primitive.
+impl Session {
+    /// Send one `getValue` action per xpath and return one outcome per xpath.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn request_actions(&mut self, xpaths: &[String]) -> Result<Vec<ActionOutcome>, CliError> {
+        let actions = xpaths
+            .iter()
+            .map(|xpath| Action::get_value(xpath))
+            .collect();
+        match self.client.execute_actions(actions).await {
+            Ok(outcomes) => Ok(outcomes),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+}
+
+/// Map one failed action to the oracle's typed router error
+/// (`saltrouter_cli/client.py:67-77`; `cli.py:218-220`).
+pub(crate) fn action_error(outcome: &ActionOutcome) -> ApiError {
+    let description = outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.clone())
+        .unwrap_or_else(|| MISSING_ACTION_DESCRIPTION.to_owned());
+    ApiError::Router(RouterError {
+        description,
+        code: outcome.error.as_ref().and_then(|error| error.code),
+        xpath: outcome.xpath.clone(),
+    })
+}
+
+/// Return the description of a failed action, or null when it has none.
+fn error_description(outcome: &ActionOutcome) -> Value {
+    outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.clone())
+        .map_or(Value::Null, Value::String)
+}
+
+/// Build the `{xpath: value}` map of the multi-xpath `get`
+/// (`cli.py:327-332`).
+pub(crate) fn multi_value(
+    xpaths: &[String],
+    outcomes: impl IntoIterator<Item = ActionOutcome>,
+) -> Value {
+    let mut map = Map::new();
+    for (requested, outcome) in xpaths.iter().zip(outcomes) {
+        let ActionOutcome {
+            xpath,
+            ok,
+            value,
+            error,
+            ..
+        } = outcome;
+        let key = xpath.unwrap_or_else(|| requested.clone());
+        let value = if ok {
+            value.map_or(Value::Null, unwrap_single)
+        } else {
+            json!({
+                "error": error
+                    .and_then(|error| error.description)
+                    .map_or(Value::Null, Value::String),
+            })
+        };
+        map.insert(key, value);
+    }
+    Value::Object(map)
+}
+
+/// Run `tree [XPATH] [-d N]` (`cli.py:335-342`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_tree(
+    context: &RunContext<'_>,
+    xpath: &str,
+    depth: i64,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let mut outcomes = session.request_actions(&[xpath.to_owned()]).await?;
+    let outcome = match outcomes.len() {
+        1 => outcomes.pop(),
+        _ => None,
+    };
+    let Some(outcome) = outcome else {
+        return Err(CliError::Api(ApiError::Protocol(
+            "expected one getValue outcome".to_owned(),
+        )));
+    };
+    let value = if outcome.ok {
+        outcome.value.map_or(Value::Null, unwrap_single)
+    } else {
+        return Err(CliError::Api(action_error(&outcome)));
+    };
+    let row = summarize(&value, depth);
+    session.render(context, &row)
+}
+
+/// Build the shape-only view of one subtree (`output.py:145-161`).
+///
+/// A scalar stays as it is. A container below the cut collapses to its count,
+/// so a caller never sees a value that it did not ask to expand.
+#[must_use]
+fn summarize(value: &Value, depth: i64) -> Value {
+    match value {
+        Value::Object(object) => {
+            if depth <= 0 {
+                return Value::String(format!("{{{} keys}}", object.len()));
+            }
+            Value::Object(
+                object
+                    .iter()
+                    .map(|(key, value)| (key.clone(), summarize(value, depth - 1)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => {
+            if depth <= 0 || items.is_empty() {
+                return Value::String(format!("[{} items]", items.len()));
+            }
+            list_summary(items, depth)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Build the summary of one non-empty list (`output.py:154-160`).
+fn list_summary(items: &[Value], depth: i64) -> Value {
+    let first = items.first().unwrap_or(&Value::Null);
+    let mut row = Map::new();
+    row.insert("_len".to_owned(), Value::from(items.len()));
+    let id_key = ["Alias", "Name", "uid"]
+        .into_iter()
+        .find(|key| first.get(*key).is_some());
+    if let Some(key) = id_key {
+        let ids = items
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|item| item.get(key).cloned().unwrap_or(Value::Null))
+            .take(MAX_IDS)
+            .collect();
+        row.insert("_ids".to_owned(), Value::Array(ids));
+    }
+    row.insert("_item".to_owned(), summarize(first, depth - 1));
+    Value::Object(row)
+}
+
+/// Run `describe XPATH...` (`cli.py:344-374`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_describe(
+    context: &RunContext<'_>,
+    xpaths: &[String],
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let outcomes = session.request_actions(xpaths).await?;
+    let rows: Vec<Value> = outcomes.into_iter().map(describe_row).collect();
+    let row = match rows.as_slice() {
+        [only] => only.clone(),
+        _ => Value::Array(rows),
+    };
+    session.render(context, &row)
+}
+
+/// Project one `describe` row (`cli.py:353-373`).
+#[must_use]
+fn describe_row(outcome: ActionOutcome) -> Value {
+    if !outcome.ok {
+        let error = error_description(&outcome);
+        let xpath = outcome.xpath.map_or(Value::Null, Value::String);
+        return json!({"xpath": xpath, "error": error});
+    }
+    let capability = outcome.capability.as_ref().and_then(Value::as_object);
+    let flags = capability
+        .and_then(|capability| capability.get("flags"))
+        .and_then(Value::as_object);
+    let restrictions = capability
+        .and_then(|capability| capability.get("restrictions"))
+        .and_then(Value::as_object);
+    let value = outcome.value.map_or(Value::Null, unwrap_single);
+    let value = if value.is_object() || value.is_array() {
+        Value::String("<node>".to_owned())
+    } else {
+        value
+    };
+    let xpath = outcome.xpath.map_or(Value::Null, Value::String);
+    let mut row = Map::new();
+    row.insert("xpath".to_owned(), xpath);
+    row.insert("value".to_owned(), value);
+    row.insert("type".to_owned(), describe_type(capability));
+    row.insert(
+        "writable".to_owned(),
+        Value::Bool(
+            truthy(flags.and_then(|flags| flags.get("config")))
+                && !truthy(flags.and_then(|flags| flags.get("read-only"))),
+        ),
+    );
+    row.insert("kind".to_owned(), describe_kind(flags));
+    if let Some(enumeration) = describe_enum(restrictions) {
+        row.insert("enum".to_owned(), enumeration);
+    }
+    for key in [
+        "min-value",
+        "max-value",
+        "min-length",
+        "max-length",
+        "pattern",
+    ] {
+        if let Some(value) = restrictions.and_then(|restrictions| restrictions.get(key)) {
+            row.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(default) = capability.and_then(|capability| capability.get("default-value")) {
+        row.insert("default".to_owned(), default.clone());
+    }
+    Value::Object(row)
+}
+
+/// Return the first `xmo:` type of one capability, stripped of its prefix.
+fn describe_type(capability: Option<&Map<String, Value>>) -> Value {
+    capability
+        .and_then(|capability| capability.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|name| name.strip_prefix("xmo:"))
+        .map_or(Value::Null, |name| Value::String(name.to_owned()))
+}
+
+/// Return the first present capability flag among the three kinds.
+fn describe_kind(flags: Option<&Map<String, Value>>) -> Value {
+    ["statistic", "key", "config"]
+        .into_iter()
+        .find(|name| truthy(flags.and_then(|flags| flags.get(*name))))
+        .map_or(Value::Null, |name| Value::String(name.to_owned()))
+}
+
+/// Return the enum names of one capability, or `None` when it has none.
+fn describe_enum(restrictions: Option<&Map<String, Value>>) -> Option<Value> {
+    let values = restrictions
+        .and_then(|restrictions| restrictions.get("enum-values"))
+        .and_then(Value::as_array)?;
+    if values.is_empty() {
+        return None;
+    }
+    Some(Value::Array(
+        values
+            .iter()
+            .map(|value| value.get("name").cloned().unwrap_or(Value::Null))
+            .collect(),
+    ))
+}
+
+/// Run `commands` (`cli.py:272-293`).
+///
+/// # Errors
+///
+/// Return the output pipeline error.
+pub(crate) fn run_commands(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let rows = command_rows_in(&Cli::command(), "");
+    finish(&Value::Array(rows), Vec::new(), context.options)
+}
+
+/// Walk one command node and return one row per leaf.
+fn command_rows_in(command: &clap::Command, prefix: &str) -> Vec<Value> {
+    if command.get_subcommands().next().is_none() {
+        return vec![command_row(command, prefix)];
+    }
+    command
+        .get_subcommands()
+        .flat_map(|child| {
+            let name = format!("{prefix} {}", child.get_name()).trim().to_owned();
+            command_rows_in(child, &name)
+        })
+        .collect()
+}
+
+/// Build one leaf row with its arguments, options and first help line.
+fn command_row(command: &clap::Command, prefix: &str) -> Value {
+    let mut args = Vec::new();
+    let mut opts = Vec::new();
+    for argument in command.get_arguments() {
+        if argument
+            .get_long()
+            .is_some_and(|long| INHERITED_OPTIONS.contains(&long))
+        {
+            continue;
+        }
+        if argument.is_positional() {
+            args.push(Value::String(positional_label(argument)));
+        } else {
+            opts.push(Value::String(option_label(argument)));
+        }
+    }
+    json!({
+        "cmd": prefix,
+        "args": args,
+        "opts": opts,
+        "help": help_line(command),
+    })
+}
+
+/// Return the oracle's label for one positional argument (`cli.py:285`).
+fn positional_label(argument: &clap::Arg) -> String {
+    let mut label = argument.get_id().as_str().to_uppercase();
+    if argument
+        .get_num_args()
+        .is_some_and(|range| range.max_values() > 1)
+    {
+        label.push_str("...");
+    }
+    if !argument.is_required_set() {
+        label.push('?');
+    }
+    label
+}
+
+/// Return the oracle's label for one option (`cli.py:287-293`).
+fn option_label(argument: &clap::Arg) -> String {
+    let mut label = match (argument.get_short(), argument.get_long()) {
+        (Some(short), Some(long)) => format!("-{short}/--{long}"),
+        (None, Some(long)) => format!("--{long}"),
+        (Some(short), None) => format!("-{short}"),
+        (None, None) => String::new(),
+    };
+    if argument.get_action().takes_values() {
+        label.push('=');
+        label.push_str(&option_value_name(argument));
+    }
+    label
+}
+
+/// Return the value name that one option shows after `=`.
+fn option_value_name(argument: &clap::Arg) -> String {
+    argument.get_value_names().map_or_else(
+        || argument.get_id().as_str().to_uppercase(),
+        |names| {
+            names.first().map_or_else(
+                || argument.get_id().as_str().to_uppercase(),
+                ToString::to_string,
+            )
+        },
+    )
+}
+
+/// Return the first line of one command's help text.
+fn help_line(command: &clap::Command) -> String {
+    command
+        .get_about()
+        .map(ToString::to_string)
+        .map(|text| text.lines().next().unwrap_or_default().trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Run `paths TERMS...`, which reports the unbundled catalog.
+///
+/// `gui_xpaths.json` is not bundled (`PARITY.md` §7.2 named exclusion), so the
+/// command exists but always returns the typed error instead of a panic or
+/// stub data (`DESIGN.md` §12.5).
+///
+/// # Errors
+///
+/// Always return [`ApiError::UnknownPath`] with "catalog unavailable"; the
+/// command exits 4 and never panics.
+pub(crate) fn run_paths(
+    _context: &RunContext<'_>,
+    _terms: &[String],
+) -> Result<RunOutput, CliError> {
+    Err(CliError::Api(ApiError::UnknownPath(
+        "catalog unavailable".to_owned(),
+    )))
+}
+
+#[cfg(test)]
+mod tests;

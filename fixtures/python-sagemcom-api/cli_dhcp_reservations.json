@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1034 dhcp_reservations",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "RES_1",
+                  "Chaddr": "AA:BB:CC:00:00:01",
+                  "Yiaddr": "192.0.2.50",
+                  "Enable": true
+                },
+                {
+                  "Alias": "RES_2",
+                  "Chaddr": "AA:BB:CC:00:00:02",
+                  "Yiaddr": "192.0.2.51",
+                  "Enable": false
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

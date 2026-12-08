@@ -216,18 +216,23 @@ cargo nextest run -P unit --locked --no-fail-fast
 that selects nothing (RS "test categories"). A typo in the profile filter therefore produces
 `count = 0` and a red job, not a green empty run.
 
-The gate runs the **unit** category only. The other suites are scheduled in §4.9.
+The `unit` gate job runs the **unit** category only. The coverage job also instruments the
+functional suite, because the CLI dispatch and handlers are `kind(test)` tests, so one merged
+report measures them without excluding code. The other suites are scheduled in §4.9.
 
 ### 4.5 `coverage` (90 % line **and** 90 % branch)
 
 ```sh
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' \
-  --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
   --output-path target/llvm-cov.json
 jq -e '.data[0].totals.lines.percent   >= 90
-   and .data[0].totals.branches.percent >= 90' target/llvm-cov.json
+   and .data[0].totals.branches.percent >= 90
+   and .data[0].totals.branches.count > 0' target/llvm-cov.json
 ```
 
 Rules:
@@ -237,7 +242,8 @@ Rules:
   in the PR until the owner approves it.
 - The non-zero test count from `unit` also governs coverage: `cargo llvm-cov nextest -P unit` with
   zero tests reports 100 % of nothing. The `unit` job's count assert is what makes the number mean
-  something; do not merge the two jobs into one without keeping the assert.
+  something; do not merge the two jobs into one without keeping the assert. The report must also
+  carry a non-zero `branches.count`, asserted above.
 - Branch coverage needs the dated nightly. Stable only is not acceptable: a line-only floor is the
   defect the 90/90 rule exists to prevent.
 - `cargo-llvm-cov 0.9.2` may not expose a branch fail-under flag; the `jq` assert above is the
@@ -900,12 +906,15 @@ cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/uni
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
 
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
   --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 
 cargo deny --locked --config deny.toml check
 cargo audit

@@ -1,0 +1,3219 @@
+// SPDX-License-Identifier: MIT
+
+//! Unit tests for the CLI read-leaf row builders.
+//!
+//! Each builder mirrors one oracle projection. A `get_many` leaf keeps the
+//! wire keys, because the client does not decamelize that path; a
+//! `get_value_by_xpath` leaf receives decamelized keys.
+
+use sagemcom_api::{
+    ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address, WanIpv6Prefix,
+    WanStats, WanStatus, WireError,
+};
+use serde_json::{Value, json};
+
+use super::{
+    accounts_rows, action_error, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
+    describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row, fiber_row,
+    firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value, pm_row,
+    portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
+    run_paths, scalars, status_row, summarize, to_json_value, unwrap_single, upnp_row, voice_row,
+    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, write_private_file,
+};
+use crate::cli::CliError;
+
+/// Build one `get_many` result from named values.
+fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), Some(value.clone())))
+        .collect()
+}
+
+// ---------------------------------------------------------------- hosts
+
+#[test]
+fn test_host_row_projects_the_oracle_fields() {
+    // Arrange
+    let host = Device {
+        uid: Some(1),
+        user_friendly_name: Some("laptop".to_owned()),
+        ip_address: Some("192.0.2.10".to_owned()),
+        phys_address: Some("AA:BB:CC:00:00:01".to_owned()),
+        active: Some(true),
+        interface_type: Some("Ethernet".to_owned()),
+        address_source: Some("DHCP".to_owned()),
+        user_device_type: Some(json!("COMPUTER")),
+        lease_time_remaining: Some(3600),
+        associated_device: Some(json!("Device/Hosts/Hosts/Host[AA:BB:CC:00:00:01]")),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "uid": 1,
+            "name": "laptop",
+            "ip": "192.0.2.10",
+            "mac": "AA:BB:CC:00:00:01",
+            "active": true,
+            "link": "Ethernet:AA:BB:CC:00:00:01",
+            "src": "DHCP",
+            "type": "COMPUTER",
+            "lease_s": 3600,
+        })
+    );
+}
+
+#[test]
+fn test_host_row_missing_name_falls_back_to_the_mac() {
+    // Arrange — every name leaf is absent (`cli.py:492-497`).
+    let host = Device {
+        phys_address: Some("AA:BB:CC:00:00:03".to_owned()),
+        active: Some(true),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(row.get("name"), Some(&json!("AA:BB:CC:00:00:03")));
+    assert_eq!(row.get("type"), Some(&Value::Null));
+    assert_eq!(row.get("link"), Some(&json!("")));
+}
+
+#[test]
+fn test_host_row_user_friendly_name_that_is_a_mac_falls_through() {
+    // Arrange — the oracle rejects a MAC as a friendly name (`cli.py:493-497`).
+    let host = Device {
+        user_friendly_name: Some("AA:BB:CC:00:00:09".to_owned()),
+        host_name: Some(json!("rpi")),
+        phys_address: Some("AA:BB:CC:00:00:09".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(row.get("name"), Some(&json!("rpi")));
+}
+
+#[test]
+fn test_host_row_link_without_an_associated_device_is_the_interface() {
+    // Arrange
+    let host = Device {
+        interface_type: Some("WiFi".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(row.get("link"), Some(&json!("WiFi")));
+}
+
+#[test]
+fn test_host_row_type_prefers_the_user_device_type() {
+    // Arrange
+    let host = Device {
+        user_device_type: Some(json!("TV")),
+        detected_device_type: Some("PRINTER".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&json!("TV")));
+}
+
+#[test]
+fn test_host_row_type_falls_back_to_the_detected_type() {
+    // Arrange
+    let host = Device {
+        detected_device_type: Some("PRINTER".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let row = host_row(&host);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&json!("PRINTER")));
+}
+
+// ---------------------------------------------------------------- status
+
+/// Build the five `get_many` values of the full `status` case.
+fn status_fixture() -> Vec<(String, Option<Value>)> {
+    named(&[
+        (
+            "info",
+            json!({
+                "ModelName": "FAST3896",
+                "SoftwareVersion": "sw1.2.3",
+                "SerialNumber": "SER-1",
+                "UpTime": 3600,
+                "RebootCount": 7,
+                "ProcessStatus": {"CPUUsage": 12},
+                "MemoryStatus": {"Total": 200, "Available": 50},
+                "TemperatureStatus": {"TemperatureSensors": [{"Value": 42}, {"Value": 44}]},
+            }),
+        ),
+        (
+            "wan",
+            json!({
+                "Status": "UP",
+                "IPv4Addresses": [
+                    {"IPAddress": "203.0.113.7", "IPGateway": "203.0.113.1", "Dns": "203.0.113.53"}
+                ],
+                "IPv6Prefixes": [
+                    {"Prefix": "2001:db8::/56"},
+                    {"Origin": "Static"},
+                    {"Prefix": ""}
+                ],
+            }),
+        ),
+        (
+            "optical",
+            json!({
+                "Status": "UP",
+                "OpticalSignalLevel": -19_800,
+                "TransmitOpticalLevel": 3_200,
+                "Alarm": "NO_ALARM",
+            }),
+        ),
+        (
+            "ssids",
+            json!([{"Alias": "RADIO2G4", "SSID": "home", "Enable": true, "Status": "UP"}]),
+        ),
+        ("hosts", json!([{"Active": true}, {"Active": false}, {}])),
+    ])
+}
+
+/// Build the expected row of the full `status` case.
+fn status_expected() -> Value {
+    json!({
+        "model": "FAST3896",
+        "fw": "sw1.2.3",
+        "serial": "SER-1",
+        "uptime_s": 3600,
+        "reboots": 7,
+        "cpu_pct": 12,
+        "mem_used_pct": 75.0,
+        "temp_c": 42,
+        "wan": {
+            "status": "UP",
+            "ipv4": "203.0.113.7",
+            "gw": "203.0.113.1",
+            "dns": "203.0.113.53",
+            "ipv6_prefix": ["2001:db8::/56"],
+        },
+        "fiber": {"status": "UP", "rx_dbm": -19.8, "tx_dbm": 3.2, "alarm": "NO_ALARM"},
+        "wifi": [{"alias": "RADIO2G4", "ssid": "home", "on": true, "status": "UP"}],
+        "hosts_active": 1,
+        "hosts_known": 3,
+    })
+}
+
+#[test]
+fn test_status_row_projects_the_oracle_fields() {
+    // Arrange
+    let values = status_fixture();
+
+    // Act
+    let row = status_row(&values);
+
+    // Assert
+    assert_eq!(row, status_expected());
+}
+
+#[test]
+fn test_status_row_absent_sections_keep_null_fields() {
+    // Arrange — every section is missing from the reply.
+    let values = vec![
+        ("info".to_owned(), None),
+        ("wan".to_owned(), None),
+        ("optical".to_owned(), None),
+        ("ssids".to_owned(), None),
+        ("hosts".to_owned(), None),
+    ];
+
+    // Act
+    let row = status_row(&values);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "model": null,
+            "fw": null,
+            "serial": null,
+            "uptime_s": null,
+            "reboots": null,
+            "cpu_pct": null,
+            "mem_used_pct": null,
+            "temp_c": null,
+            "wan": {"status": null, "ipv4": null, "gw": null, "dns": null, "ipv6_prefix": []},
+            "fiber": {"status": null, "rx_dbm": null, "tx_dbm": null, "alarm": null},
+            "wifi": [],
+            "hosts_active": 0,
+            "hosts_known": 0,
+        })
+    );
+}
+
+#[test]
+fn test_status_row_zero_total_memory_is_null() {
+    // Arrange — the oracle guards the division with a truthy total.
+    let values = named(&[(
+        "info",
+        json!({"MemoryStatus": {"Total": 0, "Available": 0}}),
+    )]);
+
+    // Act
+    let row = status_row(&values);
+
+    // Assert
+    assert_eq!(row.get("mem_used_pct"), Some(&Value::Null));
+}
+
+// ---------------------------------------------------------------- info
+
+#[test]
+fn test_info_row_projects_scalars_and_sections() {
+    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    let info = json!({
+        "model_name": "FAST3896",
+        "software_version": "sw1.2.3",
+        "memory_status": {"total": 200, "available": 50},
+        "process_status": {"cpu_usage": 12},
+        "temperature_status": {"temperature_sensors": [{"value": 42}]},
+        "logging": {"log_level": 4},
+    });
+
+    // Act
+    let row = info_row(&info, false);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "model_name": "FAST3896",
+            "software_version": "sw1.2.3",
+            "MemoryStatus": {"total": 200, "available": 50},
+            "CPUUsage": 12,
+            "Temperatures": [42],
+        })
+    );
+}
+
+#[test]
+fn test_info_row_without_processes_omits_the_process_table() {
+    // Arrange — the aggregate always carries `processes`.
+    let info = json!({
+        "process_status": {
+            "processes": [{"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"}]
+        },
+    });
+
+    // Act
+    let row = info_row(&info, false);
+
+    // Assert — the row carries no `Processes` key at all.
+    assert_eq!(
+        row,
+        json!({
+            "MemoryStatus": null,
+            "CPUUsage": null,
+            "Temperatures": [],
+        })
+    );
+}
+
+#[test]
+fn test_info_row_with_processes_adds_the_process_table() {
+    // Arrange
+    let info = json!({
+        "process_status": {
+            "cpu_usage": 12,
+            "processes": [
+                {"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"},
+                {"PID": 12},
+            ],
+        },
+    });
+
+    // Act
+    let row = info_row(&info, true);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "MemoryStatus": null,
+            "CPUUsage": 12,
+            "Temperatures": [],
+            "Processes": [
+                {"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"},
+                {"PID": 12, "Command": null, "Size": null, "CPUTime": null, "State": null},
+            ],
+        })
+    );
+}
+
+#[test]
+fn test_info_row_missing_sections_are_empty_or_null() {
+    // Arrange
+    let info = json!({"model_name": "FAST3896"});
+
+    // Act
+    let row = info_row(&info, true);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "model_name": "FAST3896",
+            "MemoryStatus": null,
+            "CPUUsage": null,
+            "Temperatures": [],
+            "Processes": [],
+        })
+    );
+}
+
+// ---------------------------------------------------------------- wan
+
+/// Build the full `WanStatus` of one WAN case.
+fn full_wan_status() -> WanStatus {
+    WanStatus {
+        status: "UP".to_owned(),
+        ifname: Some("ppp0".to_owned()),
+        last_change_secs: Some(88_255),
+        ipv4: vec![WanIpv4Address {
+            ip_address: Some("203.0.113.7".to_owned()),
+            subnet_mask: Some("255.255.255.0".to_owned()),
+            ip_gateway: Some("203.0.113.1".to_owned()),
+            dns: Some("203.0.113.53".to_owned()),
+            addressing_type: Some("DHCP".to_owned()),
+            status: Some("UP".to_owned()),
+        }],
+        ipv6: vec![WanIpv6Address {
+            ip_address: Some("2001:db8::7".to_owned()),
+            origin: Some("DHCPv6".to_owned()),
+            ip_address_status: Some("PREFERRED".to_owned()),
+        }],
+        ipv6_prefixes: vec![WanIpv6Prefix {
+            prefix: Some("2001:db8::/56".to_owned()),
+            origin: Some("Delegated".to_owned()),
+            prefix_status: Some("PREFERRED".to_owned()),
+        }],
+        stats: WanStats {
+            bytes_sent: Some(json!(10)),
+            bytes_received: Some(json!(20)),
+            errors_sent: Some(json!(0)),
+            errors_received: Some(json!(1)),
+            discard_packets_sent: Some(json!(2)),
+            discard_packets_received: Some(json!(3)),
+        },
+    }
+}
+
+/// Build the expected row of the full WAN case.
+fn wan_expected() -> Value {
+    json!({
+        "status": "UP",
+        "ifname": "ppp0",
+        "last_change_secs": 88_255,
+        "ipv4": [{
+            "IPAddress": "203.0.113.7",
+            "SubnetMask": "255.255.255.0",
+            "IPGateway": "203.0.113.1",
+            "Dns": "203.0.113.53",
+            "AddressingType": "DHCP",
+            "Status": "UP",
+        }],
+        "ipv6": [{
+            "IPAddress": "2001:db8::7",
+            "Origin": "DHCPv6",
+            "IPAddressStatus": "PREFERRED",
+        }],
+        "ipv6_prefixes": [{
+            "Prefix": "2001:db8::/56",
+            "Origin": "Delegated",
+            "PrefixStatus": "PREFERRED",
+        }],
+        "stats": {
+            "BytesSent": 10,
+            "BytesReceived": 20,
+            "ErrorsSent": 0,
+            "ErrorsReceived": 1,
+            "DiscardPacketsSent": 2,
+            "DiscardPacketsReceived": 3,
+        },
+    })
+}
+
+#[test]
+fn test_wan_row_projects_the_oracle_fields() {
+    // Arrange
+    let wan = full_wan_status();
+
+    // Act
+    let row = wan_row(&wan);
+
+    // Assert
+    assert_eq!(row, wan_expected());
+}
+
+#[test]
+fn test_wan_row_empty_lists_keep_empty_arrays_and_null_stats() {
+    // Arrange
+    let wan = WanStatus {
+        status: "Down".to_owned(),
+        ifname: None,
+        last_change_secs: None,
+        ipv4: Vec::new(),
+        ipv6: Vec::new(),
+        ipv6_prefixes: Vec::new(),
+        stats: WanStats::default(),
+    };
+
+    // Act
+    let row = wan_row(&wan);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "status": "Down",
+            "ifname": null,
+            "last_change_secs": null,
+            "ipv4": [],
+            "ipv6": [],
+            "ipv6_prefixes": [],
+            "stats": {
+                "BytesSent": null,
+                "BytesReceived": null,
+                "ErrorsSent": null,
+                "ErrorsReceived": null,
+                "DiscardPacketsSent": null,
+                "DiscardPacketsReceived": null,
+            },
+        })
+    );
+}
+
+// ---------------------------------------------------------------- fiber
+
+#[test]
+fn test_fiber_row_projects_the_oracle_fields() {
+    // Arrange — a `get_many` leaf keeps the wire keys.
+    let optical = json!({
+        "Status": "UP",
+        "Alarm": "NO_ALARM",
+        "OpticalSignalLevel": -19_800,
+        "TransmitOpticalLevel": 3_200,
+        "Temperature": 45_000,
+        "Voltage": 3_300_000,
+        "BIASCurrent": 6_500,
+        "OpticalVendorName": "ACME",
+        "OpticalPartNumber": "PN-1",
+        "LastChange": 120,
+    });
+    let g988 = json!({
+        "GponState": "OPERATION",
+        "OnuMode": "ONU",
+        "General": {"OltG": {"OltVendorId": "414c434c"}},
+        "EquipmentManagement": {
+            "OnuG": {"SerialNumber": "SN123"},
+            "SoftwareImages": [{"Version": "7631", "IsActive": true, "IsCommitted": true}],
+        },
+    });
+
+    // Act
+    let row = fiber_row(Some(&optical), Some(&g988));
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "status": "UP",
+            "alarm": "NO_ALARM",
+            "rx_dbm": -19.8,
+            "tx_dbm": 3.2,
+            "temp_c": 45.0,
+            "voltage_v": 3.3,
+            "bias_ma": 6.5,
+            "vendor": "ACME",
+            "part": "PN-1",
+            "last_change_s": 120,
+            "onu_state": "OPERATION",
+            "onu_mode": "ONU",
+            "olt_vendor": "ALCL",
+            "onu_serial": "SN123",
+            "images": [{"version": "v1", "active": true, "committed": true}],
+        })
+    );
+}
+
+#[test]
+fn test_fiber_row_absent_module_is_all_null() {
+    // Arrange — an absent optical module reads as an empty object.
+    let optical = json!({});
+    let g988 = json!({});
+
+    // Act
+    let row = fiber_row(Some(&optical), Some(&g988));
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "status": null,
+            "alarm": null,
+            "rx_dbm": null,
+            "tx_dbm": null,
+            "temp_c": null,
+            "voltage_v": null,
+            "bias_ma": null,
+            "vendor": null,
+            "part": null,
+            "last_change_s": null,
+            "onu_state": null,
+            "onu_mode": null,
+            "olt_vendor": null,
+            "onu_serial": null,
+            "images": [],
+        })
+    );
+}
+
+#[test]
+fn test_fiber_row_invalid_hex_returns_the_value() {
+    // Arrange
+    let optical = json!({});
+    let g988 = json!({
+        "General": {"OltG": {"OltVendorId": "zz"}},
+        "EquipmentManagement": {"SoftwareImages": [{"Version": "nothex"}]},
+    });
+
+    // Act
+    let row = fiber_row(Some(&optical), Some(&g988));
+
+    // Assert
+    assert_eq!(row.get("olt_vendor"), Some(&json!("zz")));
+    assert_eq!(row.pointer("/images/0/version"), Some(&json!("nothex")));
+}
+
+#[test]
+fn test_fiber_row_float_voltage_is_null() {
+    // Arrange — the oracle accepts an integer only.
+    let optical = json!({"Voltage": 3.3});
+
+    // Act
+    let row = fiber_row(Some(&optical), None);
+
+    // Assert
+    assert_eq!(row.get("voltage_v"), Some(&Value::Null));
+}
+
+// ---------------------------------------------------------------- lan
+
+#[test]
+fn test_lan_row_projects_the_oracle_fields() {
+    // Arrange
+    let lan = json!([{
+        "IPAddress": "192.168.1.1",
+        "SubnetMask": "255.255.255.0",
+        "AddressingType": "Static",
+    }]);
+    let pool = json!({
+        "Enable": true,
+        "Status": "Enabled",
+        "IPInterface": "Device/IP/Interfaces/Interface[IP_BR_LAN]",
+        "MinAddress": "192.168.1.10",
+        "MaxAddress": "192.168.1.200",
+        "SubnetMask": "255.255.255.0",
+        "IPRouters": "192.168.1.1",
+        "DNSServers": "192.168.1.1",
+        "DomainName": "lan",
+        "LeaseTime": 86400,
+    });
+    let dhcp = json!(true);
+
+    // Act
+    let row = lan_row(Some(&lan), Some(&pool), Some(&dhcp));
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "ipv4": [{
+                "IPAddress": "192.168.1.1",
+                "SubnetMask": "255.255.255.0",
+                "AddressingType": "Static",
+            }],
+            "dhcp_server": true,
+            "pool": {
+                "Enable": true,
+                "Status": "Enabled",
+                "IPInterface": "Device/IP/Interfaces/Interface[IP_BR_LAN]",
+                "MinAddress": "192.168.1.10",
+                "MaxAddress": "192.168.1.200",
+                "SubnetMask": "255.255.255.0",
+                "IPRouters": "192.168.1.1",
+                "DNSServers": "192.168.1.1",
+                "DomainName": "lan",
+                "LeaseTime": 86400,
+            },
+        })
+    );
+}
+
+#[test]
+fn test_lan_row_single_address_object_is_wrapped() {
+    // Arrange — `as_list` wraps one object into a one-row list.
+    let lan = json!({"IPAddress": "192.168.1.1", "SubnetMask": "255.255.255.0"});
+
+    // Act
+    let row = lan_row(Some(&lan), None, None);
+
+    // Assert
+    assert_eq!(
+        row.pointer("/ipv4/0/IPAddress"),
+        Some(&json!("192.168.1.1"))
+    );
+}
+
+#[test]
+fn test_lan_row_absent_sections_keep_null_fields() {
+    // Act
+    let row = lan_row(None, None, None);
+
+    // Assert
+    assert_eq!(row.get("ipv4"), Some(&json!([])));
+    assert_eq!(row.get("dhcp_server"), Some(&Value::Null));
+    assert_eq!(row.pointer("/pool/Enable"), Some(&Value::Null));
+    assert_eq!(row.pointer("/pool/LeaseTime"), Some(&Value::Null));
+}
+
+// ---------------------------------------------------------------- dns
+
+#[test]
+fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
+    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    let dns = json!({
+        "client": {
+            "host_name": "router",
+            "local_domains": "lan",
+            "servers": [{
+                "alias": "Cloudflare",
+                "enable": true,
+                "status": "Enabled",
+                "dns_server": "1.1.1.1",
+                "type": "Static",
+            }],
+        },
+        "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+    });
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "hostnames": "router",
+            "local_domains": "lan",
+            "servers": [{
+                "Alias": "Cloudflare",
+                "Enable": true,
+                "Status": "Enabled",
+                "DNSServer": "1.1.1.1",
+                "Type": "Static",
+            }],
+            "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+        })
+    );
+}
+
+#[test]
+fn test_dns_row_absent_sections_keep_empty_lists_and_object() {
+    // Arrange
+    let dns = json!({});
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"hostnames": null, "local_domains": null, "servers": [], "relay": {}})
+    );
+}
+
+// ---------------------------------------------------------------- voice
+
+#[test]
+fn test_voice_row_projects_lines_and_ports() {
+    // Arrange
+    let voice = json!([{
+        "voice_profiles": [{
+            "lines": [
+                {
+                    "uid": 1,
+                    "enable": true,
+                    "status": "Up",
+                    "directory_number": "+4155",
+                    "call_state": "Idle",
+                },
+                {"uid": 2, "status": "Down"},
+            ],
+        }],
+        "phy_interfaces": [{
+            "alias": "FXS1",
+            "phy_interface_type": "FXS",
+            "status": "Up",
+            "description": "Phone 1",
+        }],
+    }]);
+
+    // Act
+    let row = voice_row(&voice);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "lines": [
+                {
+                    "uid": 1,
+                    "Enable": true,
+                    "Status": "Up",
+                    "DirectoryNumber": "+4155",
+                    "CallState": "Idle",
+                },
+                {"uid": 2, "Status": "Down"},
+            ],
+            "ports": [{
+                "Alias": "FXS1",
+                "PhyInterfaceType": "FXS",
+                "Status": "Up",
+                "Description": "Phone 1",
+            }],
+        })
+    );
+}
+
+#[test]
+fn test_voice_row_without_profiles_is_empty() {
+    // Arrange
+    let voice = json!([{"phy_interfaces": []}]);
+
+    // Act
+    let row = voice_row(&voice);
+
+    // Assert
+    assert_eq!(row, json!({"lines": [], "ports": []}));
+}
+
+// ---------------------------------------------------------------- helpers
+
+#[test]
+fn test_scalars_drops_objects_and_arrays() {
+    // Arrange
+    let value = json!({"a": 1, "b": {"c": 2}, "d": [1], "e": null});
+
+    // Act
+    let row = scalars(&value);
+
+    // Assert
+    assert_eq!(Value::Object(row), json!({"a": 1, "e": null}));
+}
+
+#[test]
+fn test_scalars_non_object_is_empty() {
+    // Arrange
+    let value = json!([1, 2]);
+
+    // Act
+    let row = scalars(&value);
+
+    // Assert
+    assert_eq!(Value::Object(row), json!({}));
+}
+
+#[test]
+fn test_is_truthy_follows_python_truthiness() {
+    // Arrange
+    let empty_array = json!([]);
+    let empty_object = json!({});
+    let empty_string = json!("");
+    let zero = json!(0);
+
+    // Act and Assert
+    assert!(!is_truthy(&Value::Null));
+    assert!(!is_truthy(&json!(false)));
+    assert!(is_truthy(&json!(true)));
+    assert!(!is_truthy(&zero));
+    assert!(is_truthy(&json!(1)));
+    assert!(!is_truthy(&empty_string));
+    assert!(is_truthy(&json!("x")));
+    assert!(!is_truthy(&empty_array));
+    assert!(is_truthy(&json!([1])));
+    assert!(!is_truthy(&empty_object));
+    assert!(is_truthy(&json!({"a": 1})));
+}
+
+#[test]
+fn test_list_treats_null_and_absent_as_empty() {
+    // Arrange
+    let single = json!({"a": 1});
+
+    // Act and Assert
+    assert_eq!(list(None), Vec::<&Value>::new());
+    assert_eq!(list(Some(&Value::Null)), Vec::<&Value>::new());
+    assert_eq!(list(Some(&single)).len(), 1);
+}
+
+#[test]
+fn test_reference_tail_requires_a_bracketed_suffix() {
+    // Act and Assert
+    assert_eq!(
+        reference_tail(&json!("Device/Hosts/Hosts/Host[AA:BB:CC]")),
+        "AA:BB:CC"
+    );
+    assert_eq!(reference_tail(&json!("Device/Hosts/Hosts")), "");
+    assert_eq!(reference_tail(&json!(7)), "");
+    assert_eq!(reference_tail(&json!("X[Alias=\"a b\"]")), "a b");
+    assert_eq!(reference_tail(&json!("X[tail]extra")), "");
+}
+
+#[test]
+fn test_unwrap_single_unwraps_one_key() {
+    // Arrange
+    let value = json!({"DNS": {"enable": true}});
+
+    // Act
+    let unwrapped = unwrap_single(value);
+
+    // Assert
+    assert_eq!(unwrapped, json!({"enable": true}));
+}
+
+#[test]
+fn test_unwrap_single_keeps_a_multi_key_object() {
+    // Arrange
+    let value = json!({"a": 1, "b": 2});
+
+    // Act
+    let unwrapped = unwrap_single(value.clone());
+
+    // Assert
+    assert_eq!(unwrapped, value);
+}
+
+#[test]
+fn test_unwrap_single_keeps_a_list() {
+    // Arrange
+    let value = json!([1, 2]);
+
+    // Act
+    let unwrapped = unwrap_single(value.clone());
+
+    // Assert
+    assert_eq!(unwrapped, value);
+}
+
+// ---------------------------------------------------------------- leds
+
+#[test]
+fn test_leds_row_projects_power_saving_and_mode() {
+    // Arrange
+    let power_saving = json!(false);
+    let mode = json!("Auto");
+
+    // Act
+    let row = leds_row(Some(&power_saving), Some(&mode));
+
+    // Assert
+    assert_eq!(row, json!({"power_saving": false, "mode": "Auto"}));
+}
+
+#[test]
+fn test_leds_row_absent_values_are_null() {
+    // Act
+    let row = leds_row(None, None);
+
+    // Assert
+    assert_eq!(row, json!({"power_saving": null, "mode": null}));
+}
+
+// ---------------------------------------------------------------- host resolver
+
+/// Build one host with the identity fields that the resolver reads.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fixture names the four identity fields under test"
+)]
+fn resolver_host(uid: i64, phys_address: &str, ip_address: &str, active: bool) -> Device {
+    Device {
+        uid: Some(uid),
+        phys_address: Some(phys_address.to_owned()),
+        ip_address: Some(ip_address.to_owned()),
+        active: Some(active),
+        ..Device::default()
+    }
+}
+
+#[test]
+fn test_resolve_host_uid_matches_a_digit_identifier() {
+    // Arrange
+    let hosts = vec![
+        resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true),
+        resolver_host(2, "AA:BB:CC:00:00:02", "192.0.2.11", true),
+    ];
+
+    // Act
+    let resolved = resolve_host("2", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[1]));
+}
+
+#[test]
+fn test_resolve_host_strips_surrounding_whitespace() {
+    // Arrange
+    let hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+
+    // Act
+    let resolved = resolve_host("  1  ", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[0]));
+}
+
+#[test]
+fn test_resolve_host_non_digit_identifier_skips_the_uid_match() {
+    // Arrange — `1a` is not a uid, so no predicate matches.
+    let hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+
+    // Act
+    let resolved = resolve_host("1a", &hosts);
+
+    // Assert
+    assert!(matches!(resolved, Err(CliError::NotFound { .. })));
+}
+
+#[test]
+fn test_resolve_host_mac_is_case_insensitive_and_accepts_dashes() {
+    // Arrange — `mac_norm` lower-cases and replaces `-` with `:` (`cli.py:201`).
+    let hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+
+    // Act
+    let resolved = resolve_host("aa-bb-cc-00-00-01", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[0]));
+}
+
+#[test]
+fn test_resolve_host_ip_matches() {
+    // Arrange
+    let hosts = vec![
+        resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true),
+        resolver_host(2, "AA:BB:CC:00:00:02", "192.0.2.11", true),
+    ];
+
+    // Act
+    let resolved = resolve_host("192.0.2.11", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[1]));
+}
+
+#[test]
+fn test_resolve_host_friendly_name_is_case_insensitive() {
+    // Arrange — the display name is the friendly name (`cli.py:492-497`).
+    let mut hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+    hosts[0].user_friendly_name = Some("Laptop".to_owned());
+    hosts[0].host_name = Some(json!("printer"));
+    let expected = hosts.clone();
+
+    // Act
+    let resolved = resolve_host("laptop", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&expected[0]));
+}
+
+#[test]
+fn test_resolve_host_host_name_matches_when_it_differs_from_the_display_name() {
+    // Arrange — only the fifth predicate reads `HostName` (`cli.py:610`).
+    let mut hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+    hosts[0].user_friendly_name = Some("laptop".to_owned());
+    hosts[0].host_name = Some(json!("printer"));
+    let expected = hosts.clone();
+
+    // Act
+    let resolved = resolve_host("printer", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&expected[0]));
+}
+
+#[test]
+fn test_resolve_host_prefers_the_active_host() {
+    // Arrange — the oracle sorts a match with the active host first (`cli.py:611-613`).
+    let hosts = vec![
+        resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", false),
+        resolver_host(2, "AA:BB:CC:00:00:02", "192.0.2.10", true),
+    ];
+
+    // Act
+    let resolved = resolve_host("192.0.2.10", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[1]));
+}
+
+#[test]
+fn test_resolve_host_precedence_prefers_the_uid_match() {
+    // Arrange — `7` matches uid 7 and, separately, a friendly name on uid 9.
+    let mut hosts = vec![
+        resolver_host(7, "AA:BB:CC:00:00:07", "192.0.2.7", true),
+        resolver_host(9, "AA:BB:CC:00:00:09", "192.0.2.9", true),
+    ];
+    hosts[0].user_friendly_name = Some("seven".to_owned());
+    hosts[1].user_friendly_name = Some("7".to_owned());
+
+    // Act
+    let resolved = resolve_host("7", &hosts);
+
+    // Assert
+    assert_eq!(resolved, Ok(&hosts[0]));
+}
+
+#[test]
+fn test_resolve_host_miss_returns_not_found() {
+    // Arrange
+    let hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+
+    // Act
+    let error = resolve_host("nobody", &hosts).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::NotFound {
+            what: "host".to_owned(),
+            ident: "nobody".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_resolve_host_miss_exits_seven() {
+    // Arrange
+    let hosts = vec![resolver_host(1, "AA:BB:CC:00:00:01", "192.0.2.10", true)];
+
+    // Act
+    let code = resolve_host("nobody", &hosts)
+        .err()
+        .map(|error| error.exit_code());
+
+    // Assert
+    assert_eq!(code, Some(7));
+}
+
+// ---------------------------------------------------------------- wifi
+
+/// Build the SSID table of the full Wi-Fi join.
+fn wifi_ssid_values() -> Value {
+    json!([
+        {
+            "Alias": "WL_PRIV_5G",
+            "SSID": "home-5g",
+            "Enable": true,
+            "Status": "UP",
+            "LowerLayers": "Device/WiFi/Radios/Radio[RADIO5G]",
+            "BSSID": "AA:BB:CC:DD:EE:01",
+        },
+        {
+            "Alias": "WL_GUEST",
+            "SSID": "guest",
+            "Enable": false,
+            "Status": "Down",
+            "LowerLayers": "Device/WiFi/Radios/Radio[RADIO2G4]",
+        },
+    ])
+}
+
+/// Build the access-point table of the full Wi-Fi join.
+fn wifi_ap_values() -> Value {
+    json!([
+        {
+            "Alias": "PRIV1",
+            "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]",
+            "SSIDAdvertisementEnabled": false,
+            "Security": {"ModeEnabled": "WPA2_PERSONAL", "KeyPassphrase": "pass"},
+            "AssociatedDevices": [{"Active": true}, {"Active": false}, {"Active": true}],
+        },
+        {
+            "Alias": "GUEST1",
+            "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_GUEST\"]",
+            "Security": {"ModeEnabled": "NONE", "KeyPassphrase": ""},
+            "AssociatedDevices": [],
+        },
+    ])
+}
+
+/// Build the radio table of the full Wi-Fi join.
+fn wifi_radio_values() -> Value {
+    json!([
+        {
+            "Alias": "RADIO5G",
+            "OperatingFrequencyBand": "5GHz",
+            "Channel": 36,
+            "OperatingChannelBandwidth": "80MHz",
+        },
+        {
+            "Alias": "RADIO2G4",
+            "OperatingFrequencyBand": "2.4GHz",
+            "Channel": 6,
+            "OperatingChannelBandwidth": "20MHz",
+        },
+    ])
+}
+
+/// Build the `get_many` values of the full Wi-Fi join.
+fn wifi_values() -> Vec<(String, Option<Value>)> {
+    named(&[
+        ("ssids", wifi_ssid_values()),
+        ("aps", wifi_ap_values()),
+        ("radios", wifi_radio_values()),
+    ])
+}
+
+#[test]
+fn test_wifi_rows_projects_the_oracle_fields() {
+    // Arrange
+    let values = wifi_values();
+
+    // Act
+    let rows = wifi_rows(&values);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {
+                "alias": "WL_PRIV_5G",
+                "ap": "PRIV1",
+                "radio": "RADIO5G",
+                "band": "5GHz",
+                "ssid": "home-5g",
+                "enabled": true,
+                "status": "UP",
+                "hidden": true,
+                "security": "WPA2_PERSONAL",
+                "password": "pass",
+                "channel": 36,
+                "bandwidth": "80MHz",
+                "clients": 2,
+                "bssid": "AA:BB:CC:DD:EE:01",
+            },
+            {
+                "alias": "WL_GUEST",
+                "ap": "GUEST1",
+                "radio": "RADIO2G4",
+                "band": "2.4GHz",
+                "ssid": "guest",
+                "enabled": false,
+                "status": "Down",
+                "hidden": false,
+                "security": "NONE",
+                "password": "",
+                "channel": 6,
+                "bandwidth": "20MHz",
+                "clients": 0,
+                "bssid": null,
+            },
+        ])
+    );
+}
+
+#[test]
+fn test_wifi_rows_missing_radio_leaves_the_radio_fields_null() {
+    // Arrange — `RADIO_ABSENT` is not in the radio table, so no radio is invented.
+    let values = named(&[
+        (
+            "ssids",
+            json!([{
+                "Alias": "A",
+                "SSID": "x",
+                "LowerLayers": "Device/WiFi/Radios/Radio[RADIO_ABSENT]",
+            }]),
+        ),
+        (
+            "aps",
+            json!([{
+                "Alias": "P",
+                "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"A\"]",
+                "SSIDAdvertisementEnabled": true,
+                "AssociatedDevices": [],
+            }]),
+        ),
+        ("radios", json!([])),
+    ]);
+
+    // Act
+    let rows = wifi_rows(&values);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([{
+            "alias": "A",
+            "ap": "P",
+            "radio": null,
+            "band": null,
+            "ssid": "x",
+            "enabled": null,
+            "status": null,
+            "hidden": false,
+            "security": null,
+            "password": null,
+            "channel": null,
+            "bandwidth": null,
+            "clients": 0,
+            "bssid": null,
+        }])
+    );
+}
+
+#[test]
+fn test_wifi_rows_absent_advertisement_flag_is_not_hidden() {
+    // Arrange — the oracle default is `True`, so an absent flag is visible.
+    let values = named(&[
+        ("ssids", json!([{"Alias": "A"}])),
+        ("aps", json!([{"Alias": "P", "SSIDReference": "SSID[A]"}])),
+        ("radios", json!([])),
+    ]);
+
+    // Act
+    let rows = wifi_rows(&values);
+
+    // Assert
+    assert_eq!(rows[0].get("hidden"), Some(&json!(false)));
+}
+
+#[test]
+fn test_wifi_rows_false_advertisement_flag_is_hidden() {
+    // Arrange
+    let values = named(&[
+        ("ssids", json!([{"Alias": "A"}])),
+        (
+            "aps",
+            json!([{"Alias": "P", "SSIDReference": "SSID[A]", "SSIDAdvertisementEnabled": false}]),
+        ),
+        ("radios", json!([])),
+    ]);
+
+    // Act
+    let rows = wifi_rows(&values);
+
+    // Assert
+    assert_eq!(rows[0].get("hidden"), Some(&json!(true)));
+}
+
+#[test]
+fn test_resolve_wifi_matches_the_alias_case_insensitively() {
+    // Arrange
+    let rows = wifi_rows(&wifi_values());
+
+    // Act
+    let resolved = resolve_wifi("wl_priv_5g", &rows);
+
+    // Assert
+    assert_eq!(resolved, Ok(rows[0].clone()));
+}
+
+#[test]
+fn test_resolve_wifi_matches_the_access_point_alias() {
+    // Arrange
+    let rows = wifi_rows(&wifi_values());
+
+    // Act
+    let resolved = resolve_wifi("guest1", &rows);
+
+    // Assert
+    assert_eq!(resolved, Ok(rows[1].clone()));
+}
+
+#[test]
+fn test_resolve_wifi_matches_the_ssid_name() {
+    // Arrange
+    let rows = wifi_rows(&wifi_values());
+
+    // Act
+    let resolved = resolve_wifi("HOME-5G", &rows);
+
+    // Assert
+    assert_eq!(resolved, Ok(rows[0].clone()));
+}
+
+#[test]
+fn test_resolve_wifi_miss_returns_not_found() {
+    // Arrange
+    let rows = wifi_rows(&wifi_values());
+
+    // Act
+    let error = resolve_wifi("nope", &rows).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::NotFound {
+            what: "wifi network".to_owned(),
+            ident: "nope".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_wifi_radio_rows_keeps_only_present_keys() {
+    // Arrange
+    let radios = json!([
+        {"Alias": "RADIO5G", "Enable": true, "Channel": 36, "PossibleChannels": "1-165"},
+        {"Status": "Down"},
+    ]);
+
+    // Act
+    let rows = wifi_radio_rows(&radios);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {"Alias": "RADIO5G", "Enable": true, "Channel": 36, "PossibleChannels": "1-165"},
+            {"Status": "Down"},
+        ])
+    );
+}
+
+/// Build the `get_many` values of the full Wi-Fi client join.
+fn wifi_client_values() -> Vec<(String, Option<Value>)> {
+    named(&[
+        (
+            "aps",
+            json!([{
+                "Alias": "PRIV1",
+                "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]",
+                "AssociatedDevices": [
+                    {
+                        "MACAddress": "AA:BB:CC:00:00:01",
+                        "IPAddress": "192.0.2.10",
+                        "Active": true,
+                        "SignalStrength": -55,
+                        "LastDataDownlinkRate": 866_000,
+                        "LastDataUplinkRate": 433_000,
+                        "OperatingStandard": "802.11ax",
+                    },
+                    {"MACAddress": "AA:BB:CC:00:00:02", "Active": false, "SignalStrength": -70},
+                ],
+            }]),
+        ),
+        (
+            "hosts",
+            json!([
+                {
+                    "PhysAddress": "AA:BB:CC:00:00:01",
+                    "UserFriendlyName": "laptop",
+                    "IPAddress": "192.0.2.10",
+                },
+                {
+                    "PhysAddress": "AA:BB:CC:00:00:02",
+                    "HostName": "printer",
+                    "IPAddress": "192.0.2.11",
+                },
+            ]),
+        ),
+        ("ssids", json!([{"Alias": "WL_PRIV_5G", "SSID": "home-5g"}])),
+    ])
+}
+
+#[test]
+fn test_wifi_client_rows_default_keeps_only_active_associations() {
+    // Arrange
+    let values = wifi_client_values();
+
+    // Act
+    let rows = wifi_client_rows(&values, false);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([{
+            "name": "laptop",
+            "mac": "aa:bb:cc:00:00:01",
+            "ip": "192.0.2.10",
+            "ap": "PRIV1",
+            "ssid": "home-5g",
+            "signal_dbm": -55,
+            "down_kbps": 866_000,
+            "up_kbps": 433_000,
+            "std": "802.11ax",
+            "active": true,
+        }])
+    );
+}
+
+#[test]
+fn test_wifi_client_rows_all_includes_inactive_and_uses_the_host_ip() {
+    // Arrange
+    let values = wifi_client_values();
+
+    // Act
+    let rows = wifi_client_rows(&values, true);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {
+                "name": "laptop",
+                "mac": "aa:bb:cc:00:00:01",
+                "ip": "192.0.2.10",
+                "ap": "PRIV1",
+                "ssid": "home-5g",
+                "signal_dbm": -55,
+                "down_kbps": 866_000,
+                "up_kbps": 433_000,
+                "std": "802.11ax",
+                "active": true,
+            },
+            {
+                "name": "printer",
+                "mac": "aa:bb:cc:00:00:02",
+                "ip": "192.0.2.11",
+                "ap": "PRIV1",
+                "ssid": "home-5g",
+                "signal_dbm": -70,
+                "down_kbps": null,
+                "up_kbps": null,
+                "std": null,
+                "active": false,
+            },
+        ])
+    );
+}
+
+#[test]
+fn test_wifi_client_rows_unknown_host_has_an_empty_name_and_null_ip() {
+    // Arrange
+    let values = named(&[
+        (
+            "aps",
+            json!([{
+                "Alias": "P",
+                "AssociatedDevices": [{"MACAddress": "AA:BB:CC:00:00:03", "Active": true}],
+            }]),
+        ),
+        ("hosts", json!([])),
+        ("ssids", json!([])),
+    ]);
+
+    // Act
+    let rows = wifi_client_rows(&values, false);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([{
+            "name": "",
+            "mac": "aa:bb:cc:00:00:03",
+            "ip": null,
+            "ap": "P",
+            "ssid": null,
+            "signal_dbm": null,
+            "down_kbps": null,
+            "up_kbps": null,
+            "std": null,
+            "active": true,
+        }])
+    );
+}
+
+// ---------------------------------------------------------------- dhcp
+
+/// Build the `get_many` values of the full DHCP lease join.
+fn dhcp_lease_values() -> Vec<(String, Option<Value>)> {
+    named(&[
+        (
+            "clients",
+            json!([
+                {
+                    "Chaddr": "AA:BB:CC:00:00:01",
+                    "Active": true,
+                    "IPv4Addresses": [{"IPAddress": "192.0.2.10"}],
+                },
+                {
+                    "Chaddr": "AA:BB:CC:00:00:02",
+                    "Active": false,
+                    "IPv4Addresses": [{"IPAddress": "192.0.2.11"}],
+                },
+                {"Chaddr": "AA:BB:CC:00:00:03", "Active": true},
+            ]),
+        ),
+        (
+            "hosts",
+            json!([
+                {
+                    "PhysAddress": "AA:BB:CC:00:00:01",
+                    "UserFriendlyName": "laptop",
+                    "LeaseTimeRemaining": 3600,
+                },
+                {
+                    "PhysAddress": "AA:BB:CC:00:00:02",
+                    "HostName": "printer",
+                    "LeaseTimeRemaining": 0,
+                },
+            ]),
+        ),
+    ])
+}
+
+#[test]
+fn test_dhcp_lease_rows_default_keeps_only_active_leases() {
+    // Arrange
+    let values = dhcp_lease_values();
+
+    // Act
+    let rows = dhcp_lease_rows(&values, false);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {
+                "name": "laptop",
+                "ip": "192.0.2.10",
+                "mac": "aa:bb:cc:00:00:01",
+                "lease_s": 3600,
+                "active": true,
+            },
+            {
+                "name": "",
+                "ip": null,
+                "mac": "aa:bb:cc:00:00:03",
+                "lease_s": null,
+                "active": true,
+            },
+        ])
+    );
+}
+
+#[test]
+fn test_dhcp_lease_rows_all_includes_inactive_leases() {
+    // Arrange
+    let values = dhcp_lease_values();
+
+    // Act
+    let rows = dhcp_lease_rows(&values, true);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {
+                "name": "laptop",
+                "ip": "192.0.2.10",
+                "mac": "aa:bb:cc:00:00:01",
+                "lease_s": 3600,
+                "active": true,
+            },
+            {
+                "name": "printer",
+                "ip": "192.0.2.11",
+                "mac": "aa:bb:cc:00:00:02",
+                "lease_s": 0,
+                "active": false,
+            },
+            {
+                "name": "",
+                "ip": null,
+                "mac": "aa:bb:cc:00:00:03",
+                "lease_s": null,
+                "active": true,
+            },
+        ])
+    );
+}
+
+#[test]
+fn test_dhcp_reservation_rows_projects_the_oracle_fields() {
+    // Arrange
+    let addresses = json!([
+        {"Alias": "RES_1", "Chaddr": "AA:BB:CC:00:00:01", "Yiaddr": "192.0.2.50", "Enable": true},
+        {"Alias": "RES_2", "Chaddr": "AA:BB:CC:00:00:02", "Yiaddr": "192.0.2.51", "Enable": false},
+    ]);
+
+    // Act
+    let rows = dhcp_reservation_rows(&addresses);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {"alias": "RES_1", "mac": "AA:BB:CC:00:00:01", "ip": "192.0.2.50", "enabled": true},
+            {"alias": "RES_2", "mac": "AA:BB:CC:00:00:02", "ip": "192.0.2.51", "enabled": false},
+        ])
+    );
+}
+
+// ---------------------------------------------------------------- port forwarding
+
+#[test]
+fn test_pm_row_projects_the_oracle_fields() {
+    // Arrange — a port range is rendered as `start-end` (`cli.py:1125-1128`).
+    let mapping = json!({
+        "uid": 1,
+        "Alias": "PORTFW_RULE_1",
+        "Description": "web",
+        "Enable": true,
+        "Status": "Enabled",
+        "Protocol": "TCP",
+        "ExternalPort": 5000,
+        "ExternalPortEndRange": 5010,
+        "InternalPort": 5000,
+        "InternalClient": "192.0.2.30",
+        "RemoteHost": "198.51.100.9",
+        "Service": "web",
+        "Creator": "WebUI",
+    });
+
+    // Act
+    let row = pm_row(&mapping);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "uid": 1,
+            "alias": "PORTFW_RULE_1",
+            "desc": "web",
+            "enabled": true,
+            "status": "Enabled",
+            "proto": "TCP",
+            "ext_port": "5000-5010",
+            "int_port": 5000,
+            "ip": "192.0.2.30",
+            "remote": "198.51.100.9",
+            "service": "web",
+            "creator": "WebUI",
+        })
+    );
+}
+
+#[test]
+fn test_pm_row_range_equal_to_the_start_is_one_port() {
+    // Arrange
+    let mapping = json!({"uid": 1, "ExternalPort": 443, "ExternalPortEndRange": 443});
+
+    // Act
+    let row = pm_row(&mapping);
+
+    // Assert
+    assert_eq!(row.get("ext_port"), Some(&json!("443")));
+}
+
+#[test]
+fn test_pm_row_missing_external_port_is_the_python_none_string() {
+    // Arrange — `str(None)` is `"None"` in the oracle (`cli.py:1125`).
+    let mapping = json!({"uid": 1});
+
+    // Act
+    let row = pm_row(&mapping);
+
+    // Assert
+    assert_eq!(row.get("ext_port"), Some(&json!("None")));
+}
+
+#[test]
+fn test_pm_row_empty_remote_host_is_null() {
+    // Arrange
+    let mapping = json!({"uid": 1, "RemoteHost": ""});
+
+    // Act
+    let row = pm_row(&mapping);
+
+    // Assert
+    assert_eq!(row.get("remote"), Some(&Value::Null));
+}
+
+/// Build the port-mapping table of the filtering cases.
+fn portfw_mappings() -> Value {
+    json!([
+        {
+            "uid": 1,
+            "Alias": "PORTFW_RULE_1",
+            "Service": "web",
+            "Creator": "WebUI",
+            "ExternalPort": 443,
+            "ExternalPortEndRange": 443,
+        },
+        {"uid": 2, "Alias": "DMZ", "Service": "DMZ", "Creator": "WebUI", "ExternalPort": 0},
+        {"uid": 3, "Alias": "UPNP_1", "Service": "x", "Creator": "UPNP", "ExternalPort": 5000},
+        {"uid": 4, "Alias": "HIDDEN_1", "Creator": "HIDDEN", "ExternalPort": 7000},
+    ])
+}
+
+#[test]
+fn test_portfw_rows_default_filters_dmz_upnp_and_hidden() {
+    // Arrange
+    let mappings = portfw_mappings();
+
+    // Act
+    let rows = portfw_rows(&mappings, false);
+
+    // Assert
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("alias"), Some(&json!("PORTFW_RULE_1")));
+}
+
+#[test]
+fn test_portfw_rows_all_keeps_every_mapping() {
+    // Arrange
+    let mappings = portfw_mappings();
+
+    // Act
+    let rows = portfw_rows(&mappings, true);
+
+    // Assert
+    assert_eq!(rows.len(), 4);
+}
+
+// ---------------------------------------------------------------- dmz / firewall / ddns / upnp
+
+#[test]
+fn test_dmz_row_projects_the_oracle_fields() {
+    // Arrange
+    let dmz = json!({
+        "Enable": true,
+        "Status": "Enabled",
+        "InternalClient": "192.0.2.20",
+        "InternalMACAddress": "AA:BB:CC:00:00:20",
+    });
+
+    // Act
+    let row = dmz_row(&dmz);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "enabled": true,
+            "status": "Enabled",
+            "ip": "192.0.2.20",
+            "mac": "AA:BB:CC:00:00:20",
+        })
+    );
+}
+
+#[test]
+fn test_dmz_row_empty_fields_are_null() {
+    // Arrange — the oracle applies `or None` to both addresses (`cli.py:1249-1250`).
+    let dmz = json!({"InternalClient": "", "InternalMACAddress": ""});
+
+    // Act
+    let row = dmz_row(&dmz);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"enabled": null, "status": null, "ip": null, "mac": null})
+    );
+}
+
+#[test]
+fn test_firewall_row_projects_the_oracle_fields() {
+    // Arrange
+    let firewall = json!({
+        "Enable": true,
+        "Config": "MEDIUM",
+        "AdvancedLevel": "LOW",
+        "Type": "IPv4",
+        "PortScanDetection": true,
+        "BlockFragmentedIPPackets": false,
+        "Levels": [{"Name": "LOW"}, {"Name": "MEDIUM"}],
+        "Interfaces": [{
+            "uid": 1,
+            "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]",
+            "RespondToPing4": false,
+            "RespondToPing6": true,
+            "EnableIpSourceCheck": true,
+        }],
+    });
+
+    // Act
+    let row = firewall_row(&firewall);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "Enable": true,
+            "Config": "MEDIUM",
+            "AdvancedLevel": "LOW",
+            "Type": "IPv4",
+            "PortScanDetection": true,
+            "BlockFragmentedIPPackets": false,
+            "levels": ["LOW", "MEDIUM"],
+            "interfaces": [{
+                "uid": 1,
+                "iface": "IP_DATA",
+                "RespondToPing4": false,
+                "RespondToPing6": true,
+                "EnableIpSourceCheck": true,
+            }],
+        })
+    );
+}
+
+#[test]
+fn test_firewall_row_missing_lists_are_empty() {
+    // Arrange
+    let firewall = json!({"Enable": false});
+
+    // Act
+    let row = firewall_row(&firewall);
+
+    // Assert
+    assert_eq!(row.get("levels"), Some(&json!([])));
+    assert_eq!(row.get("interfaces"), Some(&json!([])));
+    assert_eq!(row.get("Config"), Some(&Value::Null));
+}
+
+#[test]
+fn test_ddns_row_projects_clients_and_services() {
+    // Arrange
+    let ddns = json!({
+        "Clients": [{
+            "uid": 1,
+            "Enable": true,
+            "Username": "user",
+            "Password": "",
+            "LastUpdateStatus": "OK",
+            "Hostnames": [{"Name": "home.example"}, {"Name": "x.example"}],
+        }],
+        "Services": [{"Name": "dyndns"}, {"Name": "noip"}],
+    });
+
+    // Act
+    let row = ddns_row(&ddns);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "clients": [{
+                "uid": 1,
+                "Enable": true,
+                "Username": "user",
+                "Password": "",
+                "LastUpdateStatus": "OK",
+                "hostnames": ["home.example", "x.example"],
+            }],
+            "services": ["dyndns", "noip"],
+        })
+    );
+}
+
+#[test]
+fn test_ddns_row_absent_sections_are_empty() {
+    // Arrange
+    let ddns = json!({});
+
+    // Act
+    let row = ddns_row(&ddns);
+
+    // Assert
+    assert_eq!(row, json!({"clients": [], "services": []}));
+}
+
+#[test]
+fn test_upnp_row_projects_device_and_upnp_mappings() {
+    // Arrange
+    let values = named(&[
+        ("dev", json!({"Enable": true, "UPnPIGD": true})),
+        (
+            "maps",
+            json!([
+                {
+                    "uid": 10,
+                    "Alias": "UPNP_1",
+                    "Creator": "UPNP",
+                    "Service": "x",
+                    "ExternalPort": 5000,
+                    "ExternalPortEndRange": 5010,
+                    "InternalPort": 5000,
+                    "InternalClient": "192.0.2.30",
+                },
+                {"uid": 11, "Alias": "PORTFW_RULE_1", "Creator": "WebUI", "ExternalPort": 443},
+            ]),
+        ),
+    ]);
+
+    // Act
+    let row = upnp_row(&values);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "enabled": true,
+            "igd": true,
+            "mappings": [{
+                "uid": 10,
+                "alias": "UPNP_1",
+                "desc": null,
+                "enabled": null,
+                "status": null,
+                "proto": null,
+                "ext_port": "5000-5010",
+                "int_port": 5000,
+                "ip": "192.0.2.30",
+                "remote": null,
+                "service": "x",
+                "creator": "UPNP",
+            }],
+        })
+    );
+}
+
+#[test]
+fn test_upnp_row_absent_device_keeps_nulls_and_no_mappings() {
+    // Arrange
+    let values = named(&[("dev", json!({})), ("maps", json!([]))]);
+
+    // Act
+    let row = upnp_row(&values);
+
+    // Assert
+    assert_eq!(row, json!({"enabled": null, "igd": null, "mappings": []}));
+}
+
+// ---------------------------------------------------------------- diag / system
+
+#[test]
+fn test_arp_rows_project_the_scalar_table_fields() {
+    // Arrange — `scalars` drops the nested values (`cli.py:1588-1591`).
+    let tables = json!([{
+        "Alias": "Br0",
+        "IPAddress": "192.0.2.10",
+        "PhysAddress": "AA:BB:CC:00:00:01",
+        "Nested": {"x": 1},
+        "List": [1],
+    }]);
+
+    // Act
+    let rows = arp_rows(&tables);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([{
+            "Alias": "Br0",
+            "IPAddress": "192.0.2.10",
+            "PhysAddress": "AA:BB:CC:00:00:01",
+        }])
+    );
+}
+
+#[test]
+fn test_accounts_rows_split_write_and_read_only_functionalities() {
+    // Arrange
+    let accounts = json!({
+        "Profiles": [
+            {
+                "Name": "admin",
+                "Functionalities": [
+                    {"Name": "WAN", "WriteAccess": "ENABLED", "ReadAccess": "ENABLED"},
+                    {"Name": "LAN", "WriteAccess": "DISABLED", "ReadAccess": "ENABLED"},
+                    {"Name": "VOICE", "WriteAccess": "DISABLED", "ReadAccess": "DISABLED"},
+                ],
+            },
+            {
+                "Name": "guest",
+                "Functionalities": [
+                    {"Name": "LAN", "ReadAccess": "ENABLED", "WriteAccess": "DISABLED"},
+                ],
+            },
+        ],
+    });
+
+    // Act
+    let rows = accounts_rows(&accounts);
+
+    // Assert
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            {"name": "admin", "write": ["WAN"], "read_only": ["LAN"]},
+            {"name": "guest", "write": [], "read_only": ["LAN"]},
+        ])
+    );
+}
+
+#[test]
+fn test_accounts_rows_sorts_the_functionality_names() {
+    // Arrange
+    let accounts = json!({
+        "Profiles": [{
+            "Name": "admin",
+            "Functionalities": [
+                {"Name": "WAN", "WriteAccess": "ENABLED"},
+                {"Name": "LAN", "WriteAccess": "ENABLED"},
+                {"Name": "DNS", "ReadAccess": "ENABLED"},
+                {"Name": "FIREWALL", "ReadAccess": "ENABLED"},
+            ],
+        }],
+    });
+
+    // Act
+    let rows = accounts_rows(&accounts);
+
+    // Assert
+    assert_eq!(
+        rows[0],
+        json!({
+            "name": "admin",
+            "write": ["LAN", "WAN"],
+            "read_only": ["DNS", "FIREWALL"],
+        })
+    );
+}
+
+#[test]
+fn test_apply_tail_without_a_limit_returns_the_whole_text() {
+    // Arrange
+    let text = "a\nb\nc\n";
+
+    // Act
+    let result = apply_tail(text, None);
+
+    // Assert
+    assert_eq!(result, "a\nb\nc\n");
+}
+
+#[test]
+fn test_apply_tail_zero_returns_the_whole_text() {
+    // Arrange — the oracle guards with `if tail` (`cli.py:1683`).
+    let text = "a\nb\nc\n";
+
+    // Act
+    let result = apply_tail(text, Some(0));
+
+    // Assert
+    assert_eq!(result, "a\nb\nc\n");
+}
+
+#[test]
+fn test_apply_tail_positive_keeps_the_last_lines() {
+    // Arrange
+    let text = "a\nb\nc\n";
+
+    // Act
+    let result = apply_tail(text, Some(2));
+
+    // Assert
+    assert_eq!(result, "b\nc");
+}
+
+#[test]
+fn test_apply_tail_larger_than_the_text_returns_the_whole_text() {
+    // Arrange
+    let text = "a\nb\nc\n";
+
+    // Act
+    let result = apply_tail(text, Some(10));
+
+    // Assert
+    assert_eq!(result, "a\nb\nc");
+}
+
+#[test]
+fn test_apply_tail_negative_drops_the_first_lines() {
+    // Arrange — Python's `[-(-n):]` drops the first `n` lines.
+    let text = "a\nb\nc\n";
+
+    // Act
+    let result = apply_tail(text, Some(-1));
+
+    // Assert
+    assert_eq!(result, "b\nc");
+}
+
+#[test]
+fn test_redact_log_text_redacts_a_secret_key_value() {
+    // Arrange — the line reuses the pipeline's key-suffix redaction.
+    let text = "boot ok\npassword=x\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "boot ok\npassword=***\n");
+}
+
+#[test]
+fn test_redact_log_text_keeps_a_line_without_a_secret_key() {
+    // Arrange
+    let text = "user=admin\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "user=admin\n");
+}
+
+#[test]
+fn test_redact_log_text_redacts_a_second_secret_on_the_line() {
+    // Arrange — only the first `key=value` used to be inspected.
+    let text = "user=admin password=s3cret\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "user=admin password=***\n");
+}
+
+#[test]
+fn test_redact_log_text_redacts_with_spaces_around_the_equals() {
+    // Arrange — `password = x` must match the key just like `password=x`.
+    let text = "password = s3cret\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "password = ***\n");
+}
+
+#[test]
+fn test_redact_log_text_keeps_a_line_with_two_non_secret_keys() {
+    // Arrange
+    let text = "user=admin host=192.0.2.1\n";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "user=admin host=192.0.2.1\n");
+}
+
+#[test]
+fn test_to_json_value_serializes_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!({"uid": 1, "name": "laptop"});
+
+    // Act
+    let result = to_json_value(&value, "host")?;
+
+    // Assert
+    assert_eq!(result, json!({"uid": 1, "name": "laptop"}));
+    Ok(())
+}
+
+#[test]
+fn test_to_json_value_failure_is_a_protocol_error() {
+    // Arrange — this value fails serialization by contract.
+    struct FailingValue;
+
+    impl serde::Serialize for FailingValue {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(<S::Error as serde::ser::Error>::custom("boom"))
+        }
+    }
+
+    // Act
+    let error = to_json_value(&FailingValue, "host");
+
+    // Assert
+    assert!(matches!(
+        error,
+        Err(CliError::Api(ApiError::Protocol(message)))
+            if message.starts_with("cannot serialize host")
+    ));
+}
+
+#[test]
+fn test_write_private_file_narrows_an_existing_file_to_0600()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a pre-existing file keeps its inode, so the open mode is not enough.
+    use std::os::unix::fs::PermissionsExt;
+
+    let path =
+        std::env::temp_dir().join(format!("sagemcom-cli-private-{}.log", std::process::id()));
+    std::fs::write(&path, "old")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    write_private_file(&path, "new")?;
+
+    // Assert
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, "new");
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+#[test]
+fn test_redact_log_text_keeps_the_write_only_sentinel() {
+    // Arrange — the redaction pass exempts the sentinel (`DESIGN.md` §12.2).
+    let text = "password=_XMO_WRITE_ONLY_";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "password=_XMO_WRITE_ONLY_");
+}
+
+#[test]
+fn test_redact_log_text_preserves_a_missing_trailing_newline() {
+    // Arrange
+    let text = "password=x";
+
+    // Act
+    let result = redact_log_text(text);
+
+    // Assert
+    assert_eq!(result, "password=***");
+}
+
+#[test]
+fn test_python_str_renders_none_and_booleans() {
+    // Act and Assert
+    assert_eq!(python_str(None), "None");
+    assert_eq!(python_str(Some(&Value::Null)), "None");
+    assert_eq!(python_str(Some(&json!(true))), "True");
+    assert_eq!(python_str(Some(&json!(false))), "False");
+}
+
+#[test]
+fn test_python_str_renders_numbers_and_strings() {
+    // Act and Assert
+    assert_eq!(python_str(Some(&json!(443))), "443");
+    assert_eq!(python_str(Some(&json!(1.5))), "1.5");
+    assert_eq!(python_str(Some(&json!("x"))), "x");
+}
+
+// ------------------------------------------------------- raw reads (RT76)
+
+/// Build one successful `getValue` outcome without a capability.
+fn ok_outcome(xpath: &str, value: Value) -> ActionOutcome {
+    ActionOutcome {
+        method: "getValue".to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: true,
+        value: Some(value),
+        parameters: None,
+        capability: None,
+        error: None,
+    }
+}
+
+/// Build one successful `getValue` outcome with a capability.
+fn ok_outcome_with_capability(xpath: &str, value: Value, capability: Value) -> ActionOutcome {
+    ActionOutcome {
+        capability: Some(capability),
+        ..ok_outcome(xpath, value)
+    }
+}
+
+/// Build one failed `getValue` outcome.
+fn failed_outcome(xpath: &str, description: Option<&str>) -> ActionOutcome {
+    ActionOutcome {
+        method: "getValue".to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: false,
+        value: None,
+        parameters: None,
+        capability: None,
+        error: Some(WireError {
+            code: Some(16_777_221),
+            description: description.map(str::to_owned),
+        }),
+    }
+}
+
+#[test]
+fn test_summarize_dict_below_depth_is_the_key_count() {
+    // Arrange
+    let value = json!({"a": 1, "b": 2});
+
+    // Act
+    let summary = summarize(&value, 0);
+
+    // Assert
+    assert_eq!(summary, json!("{2 keys}"));
+}
+
+#[test]
+fn test_summarize_dict_expands_one_level() {
+    // Arrange
+    let value = json!({"a": {"b": 1}});
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"a": "{1 keys}"}));
+}
+
+#[test]
+fn test_summarize_list_below_depth_is_the_item_count() {
+    // Arrange
+    let value = json!([1, 2, 3]);
+
+    // Act
+    let summary = summarize(&value, 0);
+
+    // Assert
+    assert_eq!(summary, json!("[3 items]"));
+}
+
+#[test]
+fn test_summarize_empty_list_is_the_item_count_at_any_depth() {
+    // Arrange
+    let value = json!([]);
+
+    // Act
+    let summary = summarize(&value, 5);
+
+    // Assert
+    assert_eq!(summary, json!("[0 items]"));
+}
+
+#[test]
+fn test_summarize_list_with_alias_keeps_len_ids_and_item() {
+    // Arrange
+    let value = json!([{"Alias": "a", "Status": "UP"}, {"Alias": "b"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(
+        summary,
+        json!({"_len": 2, "_ids": ["a", "b"], "_item": "{2 keys}"})
+    );
+}
+
+#[test]
+fn test_summarize_list_prefers_alias_over_name_and_uid() {
+    // Arrange
+    let value = json!([{"uid": 7, "Name": "n", "Alias": "a"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!(["a"])));
+}
+
+#[test]
+fn test_summarize_list_uses_name_without_alias() {
+    // Arrange
+    let value = json!([{"uid": 7, "Name": "n"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!(["n"])));
+}
+
+#[test]
+fn test_summarize_list_uses_uid_without_alias_or_name() {
+    // Arrange
+    let value = json!([{"uid": 7}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!([7])));
+}
+
+#[test]
+fn test_summarize_list_without_id_keys_omits_ids() {
+    // Arrange
+    let value = json!([{"IPAddress": "192.0.2.10"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"_len": 1, "_item": "{1 keys}"}));
+}
+
+#[test]
+fn test_summarize_list_of_scalars_keeps_the_scalar_item() {
+    // Arrange
+    let value = json!([1, 2]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"_len": 2, "_item": 1}));
+}
+
+#[test]
+fn test_summarize_list_keeps_only_the_first_fifty_ids() {
+    // Arrange
+    let items: Vec<Value> = (0..51).map(|uid| json!({"uid": uid})).collect();
+    let value = Value::Array(items);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(
+        summary.get("_ids").and_then(Value::as_array).map(Vec::len),
+        Some(50)
+    );
+}
+
+#[test]
+fn test_summarize_later_item_without_the_id_key_is_null() {
+    // Arrange
+    let value = json!([{"uid": 1}, {"Alias": "b"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!([1, Value::Null])));
+}
+
+#[test]
+fn test_summarize_scalar_is_unchanged() {
+    // Arrange
+    let value = json!("UP");
+
+    // Act
+    let summary = summarize(&value, 3);
+
+    // Assert
+    assert_eq!(summary, json!("UP"));
+}
+
+#[test]
+fn test_describe_row_projects_the_oracle_fields() {
+    // Arrange
+    let capability = json!({
+        "name": "Config",
+        "type": "interface:Firewall:Config xmo:int32 xmo:number xmo:value",
+        "flags": {"config": true},
+        "default-value": "LOW",
+        "restrictions": {
+            "enum-values": [{"name": "LOW", "value": "low"}, {"name": "HIGH", "value": "high"}],
+            "min-value": 0,
+            "max-value": 4,
+            "min-length": 1,
+            "max-length": 8,
+            "pattern": "^[A-Z]+$"
+        }
+    });
+    let outcome = ok_outcome_with_capability("Device/Firewall/Config", json!("LOW"), capability);
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "xpath": "Device/Firewall/Config",
+            "value": "LOW",
+            "type": "int32",
+            "writable": true,
+            "kind": "config",
+            "enum": ["LOW", "HIGH"],
+            "min-value": 0,
+            "max-value": 4,
+            "min-length": 1,
+            "max-length": 8,
+            "pattern": "^[A-Z]+$",
+            "default": "LOW"
+        })
+    );
+}
+
+#[test]
+fn test_describe_row_container_value_is_a_node() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/Firewall",
+        json!({"Enable": true, "Config": "LOW"}),
+        json!({"type": "xmo:boolean"}),
+    );
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("value"), Some(&json!("<node>")));
+}
+
+#[test]
+fn test_describe_row_single_key_object_is_unwrapped() {
+    // Arrange — `_parse_action` strips the wrapper before `describe` sees it.
+    let outcome = ok_outcome("Device/Firewall/Enable", json!({"Enable": true}));
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("value"), Some(&json!(true)));
+}
+
+#[test]
+fn test_describe_row_type_takes_the_first_xmo_entry() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"type": "interface:X xmo:boolean xmo:value"}),
+    );
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&json!("boolean")));
+}
+
+#[test]
+fn test_describe_row_without_capability_has_nulls() {
+    // Arrange
+    let outcome = ok_outcome("Device/X", json!("UP"));
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&Value::Null));
+    assert_eq!(row.get("writable"), Some(&json!(false)));
+    assert_eq!(row.get("kind"), Some(&Value::Null));
+}
+
+#[test]
+fn test_describe_row_read_only_flag_beats_config() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"flags": {"config": true, "read-only": true}}),
+    );
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("writable"), Some(&json!(false)));
+}
+
+#[test]
+fn test_describe_row_kind_prefers_statistic() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!(1),
+        json!({"flags": {"statistic": true, "key": true, "config": true}}),
+    );
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("kind"), Some(&json!("statistic")));
+}
+
+#[test]
+fn test_describe_row_kind_falls_back_to_key() {
+    // Arrange
+    let outcome = ok_outcome_with_capability("Device/X", json!(1), json!({"flags": {"key": true}}));
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("kind"), Some(&json!("key")));
+}
+
+#[test]
+fn test_describe_row_without_restrictions_omits_the_optional_keys() {
+    // Arrange
+    let outcome =
+        ok_outcome_with_capability("Device/X", json!("UP"), json!({"type": "xmo:string"}));
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("enum"), None);
+    assert_eq!(row.get("min-value"), None);
+    assert_eq!(row.get("default"), None);
+}
+
+#[test]
+fn test_describe_row_empty_enum_is_omitted() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"restrictions": {"enum-values": []}}),
+    );
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row.get("enum"), None);
+}
+
+#[test]
+fn test_describe_row_failure_is_the_xpath_and_the_description() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", Some("XMO_UNKNOWN_PATH_ERR"));
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"xpath": "Device/X", "error": "XMO_UNKNOWN_PATH_ERR"})
+    );
+}
+
+#[test]
+fn test_describe_row_failure_without_a_description_is_null() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", None);
+
+    // Act
+    let row = describe_row(outcome);
+
+    // Assert
+    assert_eq!(row, json!({"xpath": "Device/X", "error": Value::Null}));
+}
+
+#[test]
+fn test_multi_value_maps_each_xpath_to_its_value() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned(), "Device/B".to_owned()];
+    let outcomes = [
+        ok_outcome("Device/A", json!(100)),
+        ok_outcome("Device/B", json!("SER-1")),
+    ];
+
+    // Act
+    let value = multi_value(&xpaths, outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": 100, "Device/B": "SER-1"}));
+}
+
+#[test]
+fn test_multi_value_failure_becomes_an_error_object() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned(), "Device/B".to_owned()];
+    let outcomes = [
+        ok_outcome("Device/A", json!(100)),
+        failed_outcome("Device/B", Some("XMO_UNKNOWN_PATH_ERR")),
+    ];
+
+    // Act
+    let value = multi_value(&xpaths, outcomes);
+
+    // Assert
+    assert_eq!(
+        value,
+        json!({"Device/A": 100, "Device/B": {"error": "XMO_UNKNOWN_PATH_ERR"}})
+    );
+}
+
+#[test]
+fn test_multi_value_unwraps_a_single_key_object() {
+    // Arrange
+    let xpaths = ["Device/DeviceInfo".to_owned()];
+    let outcomes = [ok_outcome(
+        "Device/DeviceInfo",
+        json!({"DeviceInfo": {"UpTime": 1}}),
+    )];
+
+    // Act
+    let value = multi_value(&xpaths, outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/DeviceInfo": {"UpTime": 1}}));
+}
+
+#[test]
+fn test_multi_value_absent_value_is_null() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned()];
+    let mut outcome = ok_outcome("Device/A", Value::Null);
+    outcome.value = None;
+
+    // Act
+    let value = multi_value(&xpaths, [outcome]);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": Value::Null}));
+}
+
+#[test]
+fn test_multi_value_failure_without_description_is_null() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned()];
+    let outcomes = [failed_outcome("Device/A", None)];
+
+    // Act
+    let value = multi_value(&xpaths, outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": {"error": Value::Null}}));
+}
+
+// -------------------------------------------- registration and parity (RT78)
+
+/// Set the ten group subcommands (`cli.py:617-1710`).
+const GROUP_NAMES: [&str; 10] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+];
+
+/// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
+const READ_LEAVES: [&str; 33] = [
+    "get",
+    "tree",
+    "describe",
+    "commands",
+    "paths",
+    "status",
+    "info",
+    "hosts",
+    "wan",
+    "fiber",
+    "lan",
+    "dns",
+    "time",
+    "voice",
+    "usb",
+    "leds",
+    "host show",
+    "wifi list",
+    "wifi show",
+    "wifi radios",
+    "wifi clients",
+    "wifi neighbors",
+    "dhcp leases",
+    "dhcp reservations",
+    "portfw list",
+    "dmz show",
+    "firewall show",
+    "ddns show",
+    "upnp show",
+    "diag arp",
+    "diag speedtest-results",
+    "system logs",
+    "system accounts",
+];
+
+/// Set the 35 write leaves that RE8 owns and that stay unregistered
+/// (`PARITY.md` §4.2, §4.3).
+const WRITE_LEAVES: [&str; 35] = [
+    "set",
+    "add",
+    "delete",
+    "rpc",
+    "batch",
+    "host rename",
+    "host set-type",
+    "host forget",
+    "wifi set",
+    "wifi radio-set",
+    "wifi wps",
+    "wifi scan",
+    "dhcp reserve",
+    "dhcp unreserve",
+    "dhcp set",
+    "portfw add",
+    "portfw rm",
+    "portfw enable",
+    "portfw disable",
+    "dmz set",
+    "dmz off",
+    "firewall level",
+    "firewall ping",
+    "ddns set",
+    "upnp on",
+    "upnp off",
+    "diag ping",
+    "diag traceroute",
+    "diag nslookup",
+    "diag arping",
+    "diag dhcp-servers",
+    "diag speedtest",
+    "system reboot",
+    "system factory-reset",
+    "system password",
+];
+
+/// Map every read leaf to the functional test that proves it.
+const READ_LEAF_TESTS: [(&str, &str); 33] = [
+    ("get", "test_cli_get_single_xpath"),
+    ("tree", "test_cli_tree_default_depth"),
+    ("describe", "test_cli_describe_single"),
+    ("commands", "test_cli_commands_lists_every_group"),
+    ("paths", "test_cli_paths_catalog_unavailable_exit_four"),
+    ("status", "test_cli_status"),
+    ("info", "test_cli_info"),
+    ("hosts", "test_cli_hosts"),
+    ("wan", "test_cli_wan"),
+    ("fiber", "test_cli_fiber"),
+    ("lan", "test_cli_lan"),
+    ("dns", "test_cli_dns"),
+    ("time", "test_cli_time"),
+    ("voice", "test_cli_voice"),
+    ("usb", "test_cli_usb"),
+    ("leds", "test_cli_leds_read_sends_no_write"),
+    ("host show", "test_cli_host_show"),
+    ("wifi list", "test_cli_wifi_list"),
+    ("wifi show", "test_cli_wifi_show"),
+    ("wifi radios", "test_cli_wifi_radios"),
+    ("wifi clients", "test_cli_wifi_clients"),
+    ("wifi neighbors", "test_cli_wifi_neighbors"),
+    ("dhcp leases", "test_cli_dhcp_leases"),
+    ("dhcp reservations", "test_cli_dhcp_reservations"),
+    ("portfw list", "test_cli_portfw_list"),
+    ("dmz show", "test_cli_dmz_show"),
+    ("firewall show", "test_cli_firewall_show"),
+    ("ddns show", "test_cli_ddns_show"),
+    ("upnp show", "test_cli_upnp_show"),
+    ("diag arp", "test_cli_diag_arp"),
+    ("diag speedtest-results", "test_cli_diag_speedtest_results"),
+    ("system logs", "test_cli_system_logs"),
+    ("system accounts", "test_cli_system_accounts"),
+];
+
+/// Set the functional test source, checked for every named test.
+const FUNCTIONAL_SOURCE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/functional/main.rs"
+));
+
+/// Return one row for every leaf of the clap command tree.
+fn all_leaf_rows() -> Vec<Value> {
+    use clap::CommandFactory;
+
+    command_rows_in(&crate::cli::Cli::command(), "")
+}
+
+/// Return the `cmd` of every leaf row, sorted.
+fn leaf_paths() -> Vec<String> {
+    let mut paths: Vec<String> = all_leaf_rows()
+        .iter()
+        .filter_map(|row| row.get("cmd").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Return one leaf row by its command path.
+fn leaf_row(path: &str) -> Value {
+    all_leaf_rows()
+        .into_iter()
+        .find(|row| row.get("cmd").and_then(Value::as_str) == Some(path))
+        .unwrap_or(Value::Null)
+}
+
+/// Return the group names that the clap root registers.
+fn root_group_names() -> Vec<String> {
+    use clap::CommandFactory;
+
+    crate::cli::Cli::command()
+        .get_subcommands()
+        .map(|subcommand| subcommand.get_name().to_owned())
+        .filter(|name| GROUP_NAMES.contains(&name.as_str()))
+        .collect()
+}
+
+#[test]
+fn test_clap_tree_registers_ten_groups() {
+    // Arrange
+    let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut groups = root_group_names();
+    groups.sort();
+
+    // Assert
+    assert_eq!(groups, expected);
+}
+
+#[test]
+fn test_commands_leaf_rows_lists_every_read_leaf() {
+    // Arrange
+    let mut expected = READ_LEAVES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut registered: Vec<String> = READ_LEAVES
+        .iter()
+        .map(|leaf| (*leaf).to_owned())
+        .filter(|leaf| leaf_paths().contains(leaf))
+        .collect();
+    registered.sort();
+
+    // Assert
+    assert_eq!(registered, expected);
+}
+
+#[test]
+fn test_commands_leaf_rows_excludes_every_write_leaf() {
+    // Arrange
+    let paths = leaf_paths();
+
+    // Act
+    let writes: Vec<&str> = WRITE_LEAVES
+        .iter()
+        .copied()
+        .filter(|leaf| paths.iter().any(|path| path == leaf))
+        .collect();
+
+    // Assert
+    assert_eq!(writes, Vec::<&str>::new());
+}
+
+#[test]
+fn test_commands_leaf_rows_have_no_unexpected_leaf() {
+    // Arrange
+    let allowed: Vec<String> = READ_LEAVES
+        .iter()
+        .copied()
+        .chain(["login", "logout"])
+        .map(str::to_owned)
+        .collect();
+
+    // Act
+    let unexpected: Vec<String> = leaf_paths()
+        .into_iter()
+        .filter(|path| !allowed.contains(path))
+        .collect();
+
+    // Assert
+    assert_eq!(unexpected, Vec::<String>::new());
+}
+
+#[test]
+fn test_commands_leaf_row_lists_the_arguments_and_options() {
+    // Arrange
+    let get = leaf_row("get");
+    let tree = leaf_row("tree");
+    let describe = leaf_row("describe");
+    let host_show = leaf_row("host show");
+
+    // Act and Assert
+    assert_eq!(get.get("args"), Some(&json!(["XPATHS..."])));
+    assert_eq!(get.get("opts"), Some(&json!([])));
+    assert_eq!(tree.get("args"), Some(&json!(["XPATH?"])));
+    assert_eq!(tree.get("opts"), Some(&json!(["-d/--depth=N"])));
+    assert_eq!(describe.get("args"), Some(&json!(["XPATHS..."])));
+    assert_eq!(host_show.get("args"), Some(&json!(["IDENT"])));
+}
+
+#[test]
+fn test_commands_leaf_row_lists_flags_and_value_options() {
+    // Arrange
+    let wifi_clients = leaf_row("wifi clients");
+    let system_logs = leaf_row("system logs");
+
+    // Act
+    let client_opts = wifi_clients
+        .get("opts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let log_opts = system_logs
+        .get("opts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    // Assert
+    assert!(client_opts.contains(&json!("-a/--all")));
+    assert!(log_opts.contains(&json!("--save=PATH")));
+    assert!(log_opts.contains(&json!("--tail=N")));
+}
+
+#[test]
+fn test_commands_leaf_row_has_the_first_help_line() {
+    // Arrange
+    let get = leaf_row("get");
+
+    // Act
+    let help = get.get("help").and_then(Value::as_str).unwrap_or_default();
+
+    // Assert
+    assert_eq!(help, "Return the values at one or more XPath expressions.");
+}
+
+#[test]
+fn test_read_leaf_table_covers_every_read_leaf() {
+    // Arrange
+    let mut expected = READ_LEAVES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut mapped: Vec<String> = READ_LEAF_TESTS
+        .iter()
+        .map(|(leaf, _)| (*leaf).to_owned())
+        .collect();
+    mapped.sort();
+
+    // Assert
+    assert_eq!(mapped, expected);
+}
+
+#[test]
+fn test_read_leaf_table_names_an_existing_functional_test() {
+    // Arrange
+    let missing: Vec<&str> = READ_LEAF_TESTS
+        .iter()
+        .map(|(_, test)| *test)
+        .filter(|test| !FUNCTIONAL_SOURCE.contains(&format!("fn {test}(")))
+        .collect();
+
+    // Act and Assert
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
+fn test_paths_returns_the_typed_catalog_unavailable_error() {
+    // Arrange — the catalog asset is a named exclusion (`PARITY.md` §7.2).
+    let global = crate::cli::GlobalArgs::default();
+    let resolved = crate::config::ResolvedConfig {
+        config: crate::config::Config {
+            host: String::new(),
+            user: String::new(),
+        },
+        password: None,
+        output_format: None,
+        ca_cert: None,
+        insecure: false,
+    };
+    let options = crate::output::OutputOptions {
+        format: crate::cli::Format::Json,
+        fields: Vec::new(),
+        where_: Vec::new(),
+        limit: None,
+        show_secrets: false,
+    };
+    let context = crate::cli::RunContext {
+        global: &global,
+        resolved: &resolved,
+        options: &options,
+    };
+
+    // Act
+    let Err(error) = run_paths(&context, &["__no_such_term__".to_owned()]) else {
+        panic!("paths never returns a row");
+    };
+
+    // Assert
+    assert_eq!(error.exit_code(), 4);
+    assert_eq!(
+        error,
+        CliError::Api(ApiError::UnknownPath("catalog unavailable".to_owned()))
+    );
+}
+
+#[test]
+fn test_action_error_with_a_description_is_a_router_error() {
+    // Arrange
+    let outcome = failed_outcome("Device/NoSuchLeaf", Some("XMO_UNKNOWN_PATH_ERR"));
+
+    // Act
+    let error = action_error(&outcome);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Router(RouterError {
+            description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/NoSuchLeaf".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn test_action_error_without_a_description_uses_the_fallback() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", None);
+
+    // Act
+    let error = action_error(&outcome);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Router(RouterError {
+            description: "action failed without a description".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/X".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn test_command_row_omits_an_inherited_option() {
+    // Arrange — the root-global flags are not leaf options.
+    let command = clap::Command::new("x")
+        .arg(clap::Arg::new("host").long("host"))
+        .arg(
+            clap::Arg::new("raw")
+                .long("raw")
+                .action(clap::ArgAction::SetTrue),
+        );
+
+    // Act
+    let row = command_row(&command, "x");
+
+    // Assert
+    assert_eq!(row.get("opts"), Some(&json!(["--raw"])));
+}

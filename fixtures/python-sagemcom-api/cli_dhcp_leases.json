@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1004 dhcp_leases",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/Clients",
+            "parameters": {
+              "value": [
+                {
+                  "Chaddr": "AA:BB:CC:00:00:01",
+                  "Active": true,
+                  "IPv4Addresses": [{"IPAddress": "192.0.2.10"}]
+                },
+                {
+                  "Chaddr": "AA:BB:CC:00:00:02",
+                  "Active": false,
+                  "IPv4Addresses": [{"IPAddress": "192.0.2.11"}]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {
+              "value": [
+                {
+                  "PhysAddress": "AA:BB:CC:00:00:01",
+                  "UserFriendlyName": "laptop",
+                  "LeaseTimeRemaining": 3600
+                },
+                {
+                  "PhysAddress": "AA:BB:CC:00:00:02",
+                  "HostName": "printer",
+                  "LeaseTimeRemaining": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

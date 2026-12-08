@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:714 wifi_list (_wifi_rows :666-699)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/SSIDs",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "WL_PRIV_5G",
+                  "SSID": "home-5g",
+                  "Enable": true,
+                  "Status": "UP",
+                  "LowerLayers": "Device/WiFi/Radios/Radio[RADIO5G]",
+                  "BSSID": "AA:BB:CC:DD:EE:01"
+                },
+                {
+                  "Alias": "WL_GUEST",
+                  "SSID": "guest",
+                  "Enable": false,
+                  "Status": "Down",
+                  "LowerLayers": "Device/WiFi/Radios/Radio[RADIO2G4]"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/AccessPoints",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "PRIV1",
+                  "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]",
+                  "SSIDAdvertisementEnabled": false,
+                  "Security": {"ModeEnabled": "WPA2_PERSONAL", "KeyPassphrase": ""},
+                  "AssociatedDevices": [{"Active": true}, {"Active": false}, {"Active": true}]
+                },
+                {
+                  "Alias": "GUEST1",
+                  "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_GUEST\"]",
+                  "Security": {"ModeEnabled": "NONE", "KeyPassphrase": ""},
+                  "AssociatedDevices": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 2,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/Radios",
+            "parameters": {
+              "value": [
+                {
+                  "Alias": "RADIO5G",
+                  "OperatingFrequencyBand": "5GHz",
+                  "Channel": 36,
+                  "OperatingChannelBandwidth": "80MHz"
+                },
+                {
+                  "Alias": "RADIO2G4",
+                  "OperatingFrequencyBand": "2.4GHz",
+                  "Channel": 6,
+                  "OperatingChannelBandwidth": "20MHz"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

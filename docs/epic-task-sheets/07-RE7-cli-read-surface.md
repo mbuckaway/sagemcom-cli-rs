@@ -7,7 +7,7 @@
 | Milestone | `M4` |
 | Size | L (13 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re7-cli-read-surface` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE7, §4 RE7, §4.0 (`RFR-41`–`RFR-59`, `RFR-51`–`RFR-52`); `PARITY.md` §4.1–§4.3; `DESIGN.md` §12.1, §12.5 |
 
@@ -21,8 +21,9 @@ action.
 Exact ownership: `crates/sagemcom-cli/src/commands.rs` read leaves (flat and grouped), `get`/`tree`/
 `describe`/`commands`/`paths`, and the read-side test suites.
 
-Non-goals: no write leaf (RE8), no `paths` catalog bundling until RT05's decision clears it, no
-duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
+Non-goals: no write leaf (RE8), including `diag dhcp-servers` (`DhcpServerList`, RE8 RT86); no
+`paths` catalog bundling until RT05's decision clears it, no duplicate WAN parse (must reuse
+`get_wan_status`), no daemon command (RE9).
 
 ## 2 Prerequisites & entry criteria
 
@@ -148,8 +149,9 @@ duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
 
 ### RT75 — `diag` read leaves and `system logs/accounts` [PORT]
 
-- **Build:** `diag arp`, `diag dhcp-servers` (read form), `diag speedtest-results` and
-  `system logs/accounts`; `logs --save` writes the downloaded text.
+- **Build:** `diag arp`, `diag speedtest-results` and `system logs/accounts`; `logs --save` writes
+  the downloaded text. `diag dhcp-servers` is a write (`run_write([action("DhcpServerList", "Device",
+  {})])`, `cli.py:1576-1581`), owned by RE8 RT86.
 - **Dev-steps:**
   - Red: one test per leaf, including `--tail` and `--save`.
   - Green: implement the reads.
@@ -300,12 +302,15 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
   --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
 cargo audit --locked
 cargo machete
@@ -357,44 +362,38 @@ No deployment. Artifacts land: flat reads (`commands.rs`), group reads, `get`/`t
 
 `RE7.P1` Exit:
 
-- [ ] The 11 leaves have named functional tests.
-- [ ] `wan` reuses `get_wan_status`.
-- [ ] No command sends a write action.
+- [x] The 11 leaves have named functional tests.
+- [x] `wan` reuses `get_wan_status`.
+- [x] No command sends a write action.
 
 `RE7.P2` Exit:
 
-- [ ] Every read leaf in §4.3 has a test.
-- [ ] The host-resolution precedence test passes.
-- [ ] A write leaf is not registered until its RE8 task lands; no stub command exists.
+- [x] Every read leaf in §4.3 has a test.
+- [x] The host-resolution precedence test passes.
+- [x] A write leaf is not registered until its RE8 task lands; no stub command exists.
 
 `RE7.P3` Exit:
 
-- [ ] All five commands have tests.
-- [ ] If the catalog is not bundled, the exclusion is recorded in `PARITY.md` §7.2 and the command
+- [x] All five commands have tests.
+- [x] If the catalog is not bundled, the exclusion is recorded in `PARITY.md` §7.2 and the command
       exits with a typed error, never a panic.
 
-Status line: `2026-12-06 — RE7 pending; depends on RE3, RE4, RE6; 61 leaves need synthesized cases.`
+Status line: `2026-12-08 — RE7 tasks RT67–RT79 green; 818 unit / 110 functional / 1 doc test; 98.01 % lines / 93.49 % branches (unit+functional merged); 49 fixtures; PR pending.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: paths catalog decision — RT05 may clear the asset or make it a named exclusion; the command
-  must exist either way — options: bundle with include_bytes!, or typed "catalog unavailable" —
-  evidence: PARITY.md §7.2, DESIGN.md §12.5.` Fallback: the typed error path; record the exclusion
-  and keep the command.
-- `OPEN: describe/tree default depths — DESIGN.md §12.5 says the defaults must be enumerated in
-  source-inventory.md before implementation; the inventory lists the commands but not the numeric
-  defaults — options: read them from cli.py at the pin, or ask the owner — evidence: cli.py:319-374,
-  DESIGN.md §12.5.` Fallback: transcribe from the pinned CLI and cite the line in the test; record
-  the decision.
+- `Closed — paths catalog decision — RT05 assessed gui_xpaths.json (368,674 bytes, 3,419 entries) as not bundleable — evidence: PARITY.md §7.2, DESIGN.md §12.5.` Decision: do not bundle; `paths` is a named exclusion and returns the typed `UnknownPath("catalog unavailable")` router error (exit 4). The command exists and `test_cli_paths_catalog_unavailable_exit_four` pins it.
+- `Closed — describe/tree defaults — DESIGN.md §12.5 required the numeric defaults before implementation; the inventory lists the commands but not the numeric defaults — evidence: cli.py:319-374, DESIGN.md §12.5.` Decision: transcribed from the pin — `tree` defaults to xpath `Device` and depth `1` (`cli.py:335-342`); `describe`'s field list is `xpath`, `value`, `type`, `writable`, `kind`, `enum`, `min-value`/`max-value`, `min-length`/`max-length`, `pattern`, `default` (`cli.py:344-374`). Both are cited by the functional tests.
+- Scope — `diag dhcp-servers` is a write (`run_write([action("DhcpServerList", "Device", {})])`, `cli.py:1576-1581`), owned by RE8 RT86; it is not one of the 17 read leaves.
 
 **Risks**
 
 - `R-10` 61 untested leaves drift — mitigation: every synthesized case cites its source function and
   is reviewed; no fixture from memory.
 - `R-3` catalog provenance blocks bundling — mitigation: typed error; named exclusion.
-- `R-8` false green — mitigation: a row flips only with its green test here; synthesized rows stay
-  semantic.
+- `R-8` false green — mitigation: a row flips only with its green test here; every synthesized
+  fixture carries `oracle: false`.
 - `R-6` WanStatus leaks into `wan` — mitigation: RT69 calls the typed method; the unknown-leaf rule
   is RE4's.

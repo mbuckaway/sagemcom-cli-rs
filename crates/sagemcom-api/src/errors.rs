@@ -47,41 +47,63 @@ pub(crate) const XMO_SESSION_LOGOUT_CODE: i64 = 16_777_221;
 /// Set the numeric bad-request-id code (`saltrouter_cli/client.py:38`).
 pub(crate) const XMO_REQUEST_ID_CODE: i64 = 16_777_233;
 
+/// Report one router failure with the oracle's `XmoError` fields.
+///
+/// The oracle emits the raw description plus the numeric `code` and the
+/// `xpath` when the reply carries them (`saltrouter_cli/client.py:67-77`;
+/// `cli.py:218-220`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterError {
+    /// Set the raw router description, such as `XMO_UNKNOWN_PATH_ERR`.
+    pub description: String,
+    /// Set the numeric XMO code; absent when the reply carries none.
+    pub code: Option<i64>,
+    /// Set the xpath that the failing action addressed; absent for a
+    /// request-level error or an action without an xpath.
+    pub xpath: Option<String>,
+}
+
+impl std::fmt::Display for RouterError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.description)
+    }
+}
+
 /// Report one API failure with a typed variant.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
     /// Report a failed authentication.
-    #[error("authentication failed: {0}")]
+    #[error("{0}")]
     Authentication(String),
     /// Report an access restriction on the current user.
-    #[error("access restricted: {0}")]
+    #[error("{0}")]
     AccessRestriction(String),
     /// Report a parameter that cannot be written.
-    #[error("non-writable parameter: {0}")]
+    #[error("{0}")]
     NonWritableParameter(String),
     /// Report a path that does not exist.
-    #[error("unknown path: {0}")]
+    #[error("{0}")]
     UnknownPath(String),
     /// Report that the maximum session count is reached.
     #[error("maximum session count reached")]
     MaximumSessionCount,
     /// Report that the router locked logins after too many attempts.
-    #[error("login retry required: {0}")]
+    #[error("{0}")]
     LoginRetry(String),
     /// Report that the router invalidated the session.
-    #[error("invalid session: {0}")]
+    #[error("{0}")]
     InvalidSession(String),
     /// Report a missing or rejected session.
-    #[error("unauthorized: {0}")]
+    #[error("{0}")]
     Unauthorized(String),
     /// Report that the host does not expose the legacy API.
-    #[error("unsupported host: {0}")]
+    #[error("{0}")]
     UnsupportedHost(String),
     /// Report a request the host rejected.
-    #[error("bad request: {0}")]
+    #[error("{0}")]
     BadRequest(String),
     /// Report an unrecognised reply or status.
-    #[error("unknown: {0}")]
+    #[error("{0}")]
     Unknown(String),
     /// Report a failed connection.
     #[error("connection failed: {0}")]
@@ -96,8 +118,11 @@ pub enum ApiError {
     #[error("tls error: {0}")]
     Tls(String),
     /// Report a reply the client could not decode or understand.
-    #[error("protocol error: {0}")]
+    #[error("{0}")]
     Protocol(String),
+    /// Report a router reply error with its code and xpath (`cli.py:218-220`).
+    #[error("{0}")]
+    Router(RouterError),
     /// Report a legacy-only method called while REST is active (`client.py:587-592`).
     #[error("not supported in REST mode: {0}")]
     NotSupportedInRest(String),
