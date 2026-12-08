@@ -3,16 +3,17 @@
 //! Define the command-line interface root, its shared flags and `get`.
 
 use std::fmt;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use sagemcom_api::{
-    ApiError, ApiMode, BoxFuture, Client, ClientConfig, EncryptionMethod, RandNonceSource,
-    ReqwestTransport, TransportError,
+    ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
+    SessionState, TransportError,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::cache::{self, CacheIdentity, CachedSession, SessionCache};
 use crate::config::{self, ConfigFlags, HiddenPassword, LayeredSources, ResolvedConfig};
 use crate::output::{self, OutputOptions};
 
@@ -84,6 +85,12 @@ pub enum Command {
         #[arg(help = "Set the XPath expression to read.")]
         xpath: String,
     },
+    /// Verify the credentials and open a session.
+    #[command(about = "Verify the credentials and open a session.")]
+    Login,
+    /// Close the cached session.
+    #[command(about = "Close the cached session.")]
+    Logout,
     /// Manage the host settings.
     Host {
         /// Select one host command.
@@ -398,37 +405,45 @@ pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
     let Cli { global, command } = cli;
     let resolved = resolve_config(&global)?;
     let options = output_options(&global, &resolved)?;
-    run_resolved(&resolved, command, &options, move |config, xpath| {
-        login_and_read(global, config, xpath)
-    })
-    .await
+    let context = RunContext {
+        global: &global,
+        resolved: &resolved,
+        options: &options,
+    };
+    execute(&context, command).await
 }
 
-/// Run one command through the output pipeline with a caller-supplied fetch.
+/// Hold the settings that every command shares.
+struct RunContext<'a> {
+    /// Hold the global flags.
+    global: &'a GlobalArgs,
+    /// Hold the resolved settings.
+    resolved: &'a ResolvedConfig,
+    /// Hold the output options.
+    options: &'a OutputOptions,
+}
+
+/// Run one command with the resolved settings.
 ///
 /// # Errors
 ///
-/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
-/// is available, the error that the fetch operation returns, or the pipeline
-/// error.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the four arguments are the seam's resolved config, command, output options and fetch"
-)]
-async fn run_resolved<F>(
-    resolved: &ResolvedConfig,
-    command: Command,
-    options: &OutputOptions,
-    fetch: F,
-) -> Result<RunOutput, CliError>
-where
-    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
-{
-    let value = run_with(resolved, command, fetch).await?;
-    Ok(RunOutput {
-        text: output::emit(&value, options)?,
-        warnings: Vec::new(),
-    })
+/// Return the error of the command handler.
+async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput, CliError> {
+    match command {
+        Command::Get { xpath } => run_get(context, &xpath).await,
+        Command::Login => run_login(context).await,
+        Command::Logout => run_logout(context).await,
+        Command::Host { command } => match command {},
+        Command::Wifi { command } => match command {},
+        Command::Dhcp { command } => match command {},
+        Command::Portfw { command } => match command {},
+        Command::Dmz { command } => match command {},
+        Command::Upnp { command } => match command {},
+        Command::Firewall { command } => match command {},
+        Command::Ddns { command } => match command {},
+        Command::Diag { command } => match command {},
+        Command::System { command } => match command {},
+    }
 }
 
 /// Build the output options from the global flags and the resolved config.
@@ -459,63 +474,211 @@ fn split_fields(fields: Option<&str>) -> Vec<String> {
     })
 }
 
-/// Run one command with a caller-supplied fetch operation.
-///
-/// # Errors
-///
-/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
-/// is available, or the error that the fetch operation returns.
-async fn run_with<F>(
-    resolved: &ResolvedConfig,
-    command: Command,
-    fetch: F,
-) -> Result<Value, CliError>
-where
-    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
-{
-    match command {
-        Command::Get { xpath } => execute_get(resolved, xpath, fetch).await,
-        Command::Host { command } => match command {},
-        Command::Wifi { command } => match command {},
-        Command::Dhcp { command } => match command {},
-        Command::Portfw { command } => match command {},
-        Command::Dmz { command } => match command {},
-        Command::Upnp { command } => match command {},
-        Command::Firewall { command } => match command {},
-        Command::Ddns { command } => match command {},
-        Command::Diag { command } => match command {},
-        Command::System { command } => match command {},
-    }
+/// Hold one built client and the session cache that it uses.
+#[derive(Debug)]
+struct BuiltClient {
+    /// Hold the client for one command.
+    client: Client<ReqwestTransport>,
+    /// Hold the session cache, or `None` when the cache is disabled.
+    cache: Option<SessionCache>,
+    /// Hold the warning that a disabled cache produced.
+    warning: Option<String>,
 }
 
-/// Build one client configuration and hand it to the fetch operation.
+/// Build the modem client from the resolved settings and the session cache.
 ///
 /// # Errors
 ///
 /// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
-/// is available, or the error that the fetch operation returns.
-async fn execute_get<F>(
+/// is available, or [`CliError::Usage`] when the transport cannot be built.
+fn build_client(global: &GlobalArgs, resolved: &ResolvedConfig) -> Result<BuiltClient, CliError> {
+    build_client_with_cache_dir(global, resolved, cache::default_cache_dir().as_deref())
+}
+
+/// Build the modem client with an explicit cache directory.
+///
+/// The directory is a parameter so a unit test supplies one without changing
+/// the process environment. A `None` directory disables the cache silently.
+///
+/// # Errors
+///
+/// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
+/// is available, or [`CliError::Usage`] when the transport cannot be built.
+fn build_client_with_cache_dir(
+    global: &GlobalArgs,
     resolved: &ResolvedConfig,
-    xpath: String,
-    fetch: F,
-) -> Result<Value, CliError>
-where
-    F: FnOnce(ClientConfig, String) -> BoxFuture<'static, Result<Value, CliError>>,
-{
+    cache_dir: Option<&Path>,
+) -> Result<BuiltClient, CliError> {
     let Some(password) = resolved.password.as_deref() else {
         return Err(CliError::Api(ApiError::Authentication(
             NO_PASSWORD.to_owned(),
         )));
     };
-    let config = ClientConfig {
+    let transport = build_transport(
+        resolved.ca_cert.as_deref(),
+        resolved.insecure,
+        global.duration(),
+    )?;
+    let mut client = Client::new(
+        transport,
+        client_config(resolved, password),
+        RandNonceSource,
+    );
+    let (cache, warning) = if global.no_cache {
+        (None, None)
+    } else if let Some(dir) = cache_dir {
+        let identity = CacheIdentity {
+            base_url: client.base_url(),
+            user: resolved.config.user.clone(),
+            password: password.to_owned(),
+        };
+        cache::open(dir, &identity)
+    } else {
+        (None, None)
+    };
+    if let Some(cached) = cache.as_ref().and_then(SessionCache::load) {
+        client.restore_session(cached.state);
+    }
+    Ok(BuiltClient {
+        client,
+        cache,
+        warning,
+    })
+}
+
+/// Return the client configuration for one resolved run.
+fn client_config(resolved: &ResolvedConfig, password: &str) -> ClientConfig {
+    ClientConfig {
         host: resolved.config.host.clone(),
         user: resolved.config.user.clone(),
         password: password.to_owned(),
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Legacy,
+    }
+}
+
+/// Log in, save the session and render the login result.
+///
+/// # Errors
+///
+/// Return the client-build or login error, or the pipeline error.
+async fn run_login(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let BuiltClient {
+        mut client,
+        cache,
+        warning,
+    } = build_client(context.global, context.resolved)?;
+    client.login().await?;
+    let state = client.session_state();
+    save_session(cache.as_ref(), state.clone());
+    let value = json!({
+        "ok": true,
+        "host": client.base_url(),
+        "user": context.resolved.config.user.clone(),
+        "session_id": state.session_id,
+    });
+    finish(&value, warning, context.options)
+}
+
+/// Log out, clear the cache and render the logout result.
+///
+/// # Errors
+///
+/// Return the client-build or logout error, or the pipeline error.
+async fn run_logout(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let BuiltClient {
+        mut client,
+        cache,
+        warning,
+    } = build_client(context.global, context.resolved)?;
+    if client.is_logged_in() {
+        client.logout().await?;
+    }
+    if let Some(cache) = cache.as_ref() {
+        cache.clear();
+    }
+    finish(&json!({"ok": true}), warning, context.options)
+}
+
+/// Read one node value, reusing the cached session when it is valid.
+///
+/// A session error clears the cache so the next run logs in again.
+///
+/// # Errors
+///
+/// Return the client-build error, the read error, or the pipeline error.
+async fn run_get(context: &RunContext<'_>, xpath: &str) -> Result<RunOutput, CliError> {
+    let BuiltClient {
+        mut client,
+        cache,
+        warning,
+    } = build_client(context.global, context.resolved)?;
+    match read_value(&mut client, xpath).await {
+        Ok(value) => {
+            save_session(cache.as_ref(), client.session_state());
+            finish(&value, warning, context.options)
+        }
+        Err(error) => {
+            if clears_cache(&error)
+                && let Some(cache) = cache.as_ref()
+            {
+                cache.clear();
+            }
+            Err(CliError::Api(error))
+        }
+    }
+}
+
+/// Read one value, logging in first when no session is present.
+async fn read_value(client: &mut Client<ReqwestTransport>, xpath: &str) -> Result<Value, ApiError> {
+    if !client.is_logged_in() {
+        client.login().await?;
+    }
+    client.get_value_by_xpath(xpath).await
+}
+
+/// Save the session to the cache and ignore a write failure.
+fn save_session(cache: Option<&SessionCache>, state: SessionState) {
+    let Some(cache) = cache else {
+        return;
     };
-    fetch(config, xpath).await
+    let session = CachedSession {
+        state,
+        created: now_secs(),
+    };
+    let _ = cache.save(&session);
+}
+
+/// Return whether an error means the cached session is unusable.
+fn clears_cache(error: &ApiError) -> bool {
+    matches!(
+        error,
+        ApiError::Authentication(_) | ApiError::InvalidSession(_)
+    )
+}
+
+/// Render one command result and attach the cache warning.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the output pipeline cannot render.
+fn finish(
+    value: &Value,
+    warning: Option<String>,
+    options: &OutputOptions,
+) -> Result<RunOutput, CliError> {
+    Ok(RunOutput {
+        text: output::emit(value, options)?,
+        warnings: warning.into_iter().collect(),
+    })
+}
+
+/// Return the current time in seconds since the Unix epoch.
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
 /// Resolve the settings from the global flags and the process environment.
@@ -531,35 +694,28 @@ fn resolve_config(global: &GlobalArgs) -> Result<ResolvedConfig, CliError> {
     )
 }
 
-/// Log in through the real transport and read one node value.
-fn login_and_read(
-    global: GlobalArgs,
-    config: ClientConfig,
-    xpath: String,
-) -> BoxFuture<'static, Result<Value, CliError>> {
-    Box::pin(async move {
-        let transport = build_transport(&global)?;
-        let mut client = Client::new(transport, config, RandNonceSource);
-        client.login().await?;
-        Ok(client.get_value_by_xpath(&xpath).await?)
-    })
-}
-
-/// Build the HTTP transport from the global TLS flags.
+/// Build the HTTP transport from the resolved TLS settings and the timeout.
+///
+/// Apply the certificate authority, the insecure flag and the resolved timeout
+/// on every build.
 ///
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when the transport cannot be built, which
 /// includes an unreadable `--ca-cert` path and an invalid PEM.
-pub fn build_transport(args: &GlobalArgs) -> Result<ReqwestTransport, CliError> {
+pub fn build_transport(
+    ca_cert: Option<&Path>,
+    insecure: bool,
+    timeout: Duration,
+) -> Result<ReqwestTransport, CliError> {
     let mut transport = ReqwestTransport::new().map_err(CliError::from)?;
-    if let Some(path) = args.ca_cert.as_deref() {
+    if let Some(path) = ca_cert {
         transport = transport.with_ca_cert(path).map_err(CliError::from)?;
     }
-    if args.insecure {
+    if insecure {
         transport = transport.with_insecure(true);
     }
-    Ok(transport)
+    Ok(transport.with_timeout(timeout))
 }
 
 impl From<TransportError> for CliError {

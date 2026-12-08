@@ -49,6 +49,12 @@ const LOGIN_AUTH_ERROR: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/login_auth_error.json"
 ));
 
+/// Hold the committed `login_invalid_session` fixture.
+const LOGIN_INVALID_SESSION: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/login_invalid_session.json"
+));
+
 /// Hold the synthesized `logOut` success reply.
 ///
 /// The pin has no closed `logOut` fixture, so the harness answers the legacy
@@ -63,6 +69,8 @@ pub enum Fixture {
     LoginSuccess,
     /// Answer a `logIn` action with the committed `login_auth_error` fixture.
     LoginAuthError,
+    /// Answer a read with the committed `login_invalid_session` fixture.
+    LoginInvalidSession,
     /// Answer a `logOut` action with the synthesized success reply.
     LoggedOut,
     /// Answer a `getValue` action with the committed `xpath_value` fixture.
@@ -78,6 +86,7 @@ impl Fixture {
         match self {
             Self::LoginSuccess => LOGIN_SUCCESS,
             Self::LoginAuthError => LOGIN_AUTH_ERROR,
+            Self::LoginInvalidSession => LOGIN_INVALID_SESSION,
             Self::LoggedOut => LOGGED_OUT,
             Self::XpathValue => XPATH_VALUE,
             Self::XpathValueObject => XPATH_VALUE_OBJECT,
@@ -129,6 +138,8 @@ struct Shared {
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
     auth_check: Arc<Mutex<Option<AuthCheck>>>,
+    /// Set whether the next `getValue` answers with an invalid session.
+    invalid_session_once: Arc<Mutex<bool>>,
 }
 
 /// Hold the credential that the fake modem checks on every request.
@@ -245,6 +256,14 @@ impl FakeModem {
         *lock(&self.shared.get_reply) = Some(fixture);
     }
 
+    /// Answer the next `getValue` with the invalid-session fixture.
+    ///
+    /// The reply is one-shot, so the re-login and the retried read reach the
+    /// normal `getValue` reply.
+    pub fn set_invalid_session_once(&mut self) {
+        *lock(&self.shared.invalid_session_once) = true;
+    }
+
     /// Require every request to carry the auth key of this credential.
     ///
     /// A request whose `auth-key` does not match the SHA512 formula is
@@ -292,7 +311,11 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
         record_request(&shared, record);
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let get_reply = *lock(&shared.get_reply);
+    let get_reply = if take_invalid_session(&shared, &record.method) {
+        Some(Fixture::LoginInvalidSession)
+    } else {
+        *lock(&shared.get_reply)
+    };
     let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply), get_reply) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
@@ -342,6 +365,16 @@ fn parse_request(body: &[u8]) -> Option<RecordedRequest> {
 /// Append one decoded request to the recording.
 fn record_request(shared: &Shared, record: RecordedRequest) {
     lock(&shared.recorded).push(record);
+}
+
+/// Return whether this request is the armed invalid-session read, and disarm it.
+fn take_invalid_session(shared: &Shared, method: &str) -> bool {
+    let mut armed = lock(&shared.invalid_session_once);
+    let take = *armed && method == "getValue";
+    if take {
+        *armed = false;
+    }
+    take
 }
 
 /// Select the reply fixture for one action method.
