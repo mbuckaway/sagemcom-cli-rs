@@ -251,7 +251,7 @@ No deployment. Artifacts land: config and secret (`config.rs`), probes (`probes.
 - [x] `POST /v1/check` can call it without a modem (RT110).
 
 Status line: `2026-12-06 — RE10 pending; pure decision only, no actuator.`
-Status line: `2026-12-08 — RE10 tasks RT95–RT100 green; 1144 unit / 258 functional / 1 doc test; Kani harness nightly-only; PR pending.`
+Status line: `2026-12-08 — RE10 tasks RT95–RT100 green; 1152 unit / 260 functional / 1 doc test; 97.81 % lines / 94.23 % branches (unit+functional merged); Kani harness nightly-only; PR pending.`
 
 ## 12 Open questions & risks
 

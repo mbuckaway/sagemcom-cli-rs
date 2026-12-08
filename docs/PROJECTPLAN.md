@@ -459,9 +459,9 @@ recorded.
 probes honour `probe_timeout_secs`.
 **Exit:** every §6.1 row has a unit test; every probe has a unit/integration test with no live
 network; a missing password exits 3.
-**Status (2026-12-08):** green — 13/13 §6.1 rows `match` with named `-P unit` tests; 1144 unit /
-258 functional / 1 doc test; the delivered boundary is `init` plus the startup prelude (config path,
-validation, secret) — no loop, no actuator, no reboot call.
+**Status (2026-12-08):** green — 13/13 §6.1 rows `match` with named `-P unit` tests; 1152 unit /
+260 functional / 1 doc test; 97.81 % lines / 94.23 % branches; the delivered boundary is `init` plus
+the startup prelude (config path, validation, secret) — no loop, no actuator, no reboot call.
 
 ### RE10.P2 — Ladder decision
 
@@ -474,8 +474,9 @@ alone; sites fail only when all fail; one failure per cycle; success resets.
 it without a modem (RT110).
 **Status (2026-12-08):** green — 5/5 §6.2 rows `match` (`ladder::tests::*` unit, `probes::test_*`
 integration); `decide` is pure and clock-free over `LadderInput`; the daemon matrix stands at 18
-`match` / 22 `unverified` of 40. The boundary stops at the pure function: no loop, no actuator, no
-reboot call — RE11 owns the runtime.
+`match` / 22 `unverified` of 40; 1152 unit / 260 functional / 1 doc test; 97.81 % lines /
+94.23 % branches. The boundary stops at the pure function: no loop, no actuator, no reboot call —
+RE11 owns the runtime.
 
 ### RE11.P1 — Cycle loop and lifecycle
 
