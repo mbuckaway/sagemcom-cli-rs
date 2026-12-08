@@ -5,6 +5,7 @@ rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 
 [lib]
 name = "sagemcom_daemon"
@@ -17,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+dotenvy = { workspace = true }
 if-addrs = "=0.16.0"
 reqwest = { workspace = true }
 secrecy = "=0.10.3"

@@ -64,7 +64,7 @@ fn config_validate_never_panics() {
     config.modem.port = kani::any();
     config.modem.user = user;
     config.probes.sites = vec![site];
-    let _ = config.validate();
+    let _outcome = config.validate();
 }
 
 #[kani::proof]

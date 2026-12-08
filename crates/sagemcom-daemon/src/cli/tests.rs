@@ -307,6 +307,7 @@ fn test_cli_startup_reads_env_file() -> Result<(), Box<dyn Error>> {
     let path = write_config(dir.path(), &valid_body(dir.path()))?;
     let env_file = dir.path().join(".env");
     fs::write(&env_file, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600))?;
     let cli = Cli::try_parse_from([
         "sagemcom-daemon",
         "--config",
@@ -320,6 +321,31 @@ fn test_cli_startup_reads_env_file() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert_eq!(status, ExitStatus::Success);
+    Ok(())
+}
+
+#[test]
+fn test_cli_startup_loose_env_file_exits_three() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = write_config(dir.path(), &valid_body(dir.path()))?;
+    let env_file = dir.path().join(".env");
+    fs::write(&env_file, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&env_file, fs::Permissions::from_mode(0o644))?;
+    let cli = Cli::try_parse_from([
+        "sagemcom-daemon",
+        "--config",
+        path.to_str().expect("the temporary path is UTF-8"),
+        "--env-file",
+        env_file.to_str().expect("the temporary path is UTF-8"),
+    ])?;
+
+    // Act
+    let (status, _, stderr) = run_with(&cli, &no_env)?;
+
+    // Assert
+    assert_eq!(status, ExitStatus::Authentication, "stderr: {stderr}");
+    assert!(stderr.contains("chmod 600"), "stderr: {stderr}");
     Ok(())
 }
 

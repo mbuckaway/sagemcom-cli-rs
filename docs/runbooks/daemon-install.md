@@ -49,7 +49,7 @@ the modem.
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
 | Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
 | Secret | `~/.config/sagemcom/.env` (0600) | `~/.config/sagemcom/.env` (0600) |
-| Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600) |
+| Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600), else `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
 | Service file | `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
 | Logs | `~/Library/Logs/sagemcom-daemon.log` / `.err.log` (0600) | journald (`journalctl --user -u sagemcom-daemon`) |
 
@@ -304,7 +304,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
 | Daemon never reboots a dead modem | link gate is down (no non-link-local address) | The skip is correct; fix the local link. Check `daemon status` for the last step result |
-| `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | Log in normally, or set `control.socket_path` explicitly |
+| `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | The daemon falls back to `~/.local/state/sagemcom/daemon.sock`; log in normally or set `control.socket_path` explicitly |
 | Service stops at logout | user-level service | `loginctl enable-linger "$USER"` (Linux); macOS has no exact equivalent without a root agent |
 | `apt-get remove` left a failing unit | `sagemcom-daemon uninstall` was skipped | Remove `~/.config/systemd/user/sagemcom-daemon.service` and run `systemctl --user daemon-reload` |
 | Password visible in `ps` | password passed on a command line | The CLI never accepts the password on argv; use `.env` or the environment. If you saw one, rotate it |

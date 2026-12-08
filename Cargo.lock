@@ -1155,6 +1155,7 @@ name = "sagemcom-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dotenvy",
  "if-addrs",
  "reqwest",
  "secrecy",

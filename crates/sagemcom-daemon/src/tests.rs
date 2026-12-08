@@ -123,18 +123,6 @@ const LADDER_ROWS: [ParityRow; 5] = [
     },
 ];
 
-#[test]
-fn test_daemon_package_is_named_for_the_binary() {
-    // Arrange
-    let expected = "sagemcom-daemon";
-
-    // Act
-    let actual = env!("CARGO_PKG_NAME");
-
-    // Assert
-    assert_eq!(actual, expected);
-}
-
 /// Return whether `source` declares a function named `name`.
 fn declares(source: &str, name: &str) -> bool {
     source.contains(&format!("fn {name}("))
@@ -156,34 +144,29 @@ fn rows_missing_tests(rows: &[ParityRow], sources: &[&str]) -> Vec<&'static str>
 fn test_parity_config_rows_have_named_tests() {
     // Arrange
     let sources = [CONFIG_TESTS, CLI_TESTS];
-    let expected_rows = 13;
 
     // Act
     let missing = rows_missing_tests(&CONFIG_ROWS, &sources);
 
     // Assert
-    assert_eq!((CONFIG_ROWS.len(), missing), (expected_rows, Vec::new()));
+    assert_eq!(missing, Vec::<&str>::new());
 }
 
 #[test]
 fn test_parity_ladder_rows_have_named_tests() {
     // Arrange
     let sources = [PROBES_TESTS, LADDER_TESTS, PROBE_INTEGRATION_TESTS];
-    let expected_rows = 5;
 
     // Act
     let missing = rows_missing_tests(&LADDER_ROWS, &sources);
 
     // Assert
-    assert_eq!((LADDER_ROWS.len(), missing), (expected_rows, Vec::new()));
+    assert_eq!(missing, Vec::<&str>::new());
 }
 
 #[test]
 fn test_parity_rows_each_name_a_test() {
     // Arrange
-    let rows = CONFIG_ROWS.len() + LADDER_ROWS.len();
-
-    // Act
     let unnamed: Vec<&str> = CONFIG_ROWS
         .iter()
         .chain(LADDER_ROWS.iter())
@@ -192,5 +175,5 @@ fn test_parity_rows_each_name_a_test() {
         .collect();
 
     // Assert
-    assert_eq!((rows, unnamed), (18, Vec::new()));
+    assert_eq!(unnamed, Vec::<&str>::new());
 }

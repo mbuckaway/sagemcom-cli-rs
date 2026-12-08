@@ -27,6 +27,13 @@ fn invalid(field: &'static str, message: &str) -> ConfigError {
     }
 }
 
+/// Write one env file and give it the 0600 mode that the loader requires.
+fn write_private_env(path: &Path, body: &str) -> Result<(), Box<dyn Error>> {
+    fs::write(path, body)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
 /// Create a private directory under `dir` for the control socket.
 fn private_dir(dir: &Path) -> PathBuf {
     let path = dir.join("private");
@@ -589,6 +596,60 @@ fn test_config_sites_accepts_http_path() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn test_config_sites_cap_rejects_too_many() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://example.com".to_owned(); 17];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("probes.sites", "must hold at most 16 entries"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_cap_accepts_sixteen() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://example.com".to_owned(); 16];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_length_rejects_too_long() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec![format!("https://example.com/{}", "a".repeat(2_048))];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "each URL must be at most 2048 characters"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
 fn test_config_socket_parent_rejects_world_accessible() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
@@ -954,11 +1015,54 @@ fn test_config_default_socket_path_linux_uses_xdg() {
 
 #[test]
 fn test_config_default_socket_path_linux_without_xdg() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_socket_path(Platform::Linux, &env);
+
+    // Assert
+    assert_eq!(
+        result,
+        PathBuf::from("/home/ada/.local/state/sagemcom/daemon.sock")
+    );
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg_or_home() {
     // Act
     let result = default_socket_path(Platform::Linux, &no_env);
 
     // Assert
     assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg_validates() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let home = TempDir::new()?;
+    let home_text = home
+        .path()
+        .to_str()
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let env = move |name: &str| match name {
+        "HOME" => Some(home_text.clone()),
+        _ => None,
+    };
+    let mut config = DaemonConfig::default();
+    config.modem.host = "192.168.1.1".to_owned();
+    config.control.socket_path = default_socket_path(Platform::Linux, &env);
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
 }
 
 #[test]
@@ -1044,7 +1148,7 @@ fn test_config_secret_reads_env_file() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    write_private_env(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1059,7 +1163,7 @@ fn test_config_secret_reads_pw_from_env_file() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PW=second-file\n")?;
+    write_private_env(&path, "SAGEMCOM_PW=second-file\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1074,7 +1178,7 @@ fn test_config_secret_skips_empty_file_value() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PASSWORD=\nSAGEMCOM_PW=second-file\n")?;
+    write_private_env(&path, "SAGEMCOM_PASSWORD=\nSAGEMCOM_PW=second-file\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1089,7 +1193,7 @@ fn test_config_secret_parses_quotes_and_comments() -> Result<(), Box<dyn Error>>
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(
+    write_private_env(
         &path,
         "# a comment\r\n\r\nSAGEMCOM_PASSWORD=\"s3cr3t value\"\r\n",
     )?;
@@ -1107,7 +1211,7 @@ fn test_config_secret_parses_single_quotes() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PASSWORD='single value'\n")?;
+    write_private_env(&path, "SAGEMCOM_PASSWORD='single value'\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1122,7 +1226,7 @@ fn test_config_secret_skips_line_without_equals() -> Result<(), Box<dyn Error>> 
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PASSWORD\nSAGEMCOM_PW=good\n")?;
+    write_private_env(&path, "SAGEMCOM_PASSWORD\nSAGEMCOM_PW=good\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1137,7 +1241,7 @@ fn test_config_secret_skips_empty_key() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "=value\nSAGEMCOM_PASSWORD=good\n")?;
+    write_private_env(&path, "=value\nSAGEMCOM_PASSWORD=good\n")?;
 
     // Act
     let secret = load_secret(&no_env, Some(&path))?;
@@ -1152,7 +1256,7 @@ fn test_config_secret_env_wins_over_file() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join(".env");
-    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    write_private_env(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
     let env = |name: &str| match name {
         "SAGEMCOM_PASSWORD" => Some("from-env".to_owned()),
         _ => None,
@@ -1190,6 +1294,56 @@ fn test_config_secret_explicit_env_file_directory_is_an_error() -> Result<(), Bo
 
     // Assert
     assert!(matches!(result, Err(SecretError::ReadEnvFile { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_env_file_rejects_group_or_other_access() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    let result = load_secret(&no_env, Some(&path));
+
+    // Assert
+    assert_eq!(
+        result.expect_err("the loose env file is rejected"),
+        SecretError::LooseEnvFile { path }
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_default_env_file_rejects_group_or_other_access() -> Result<(), Box<dyn Error>>
+{
+    // Arrange
+    let home = TempDir::new()?;
+    let config_dir = home.path().join(".config/sagemcom");
+    fs::create_dir_all(&config_dir)?;
+    let path = config_dir.join(".env");
+    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+    let home_text = home
+        .path()
+        .to_str()
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let env = move |name: &str| match name {
+        "HOME" => Some(home_text.clone()),
+        _ => None,
+    };
+
+    // Act
+    let result = load_secret(&env, None);
+
+    // Assert
+    assert_eq!(
+        result.expect_err("the loose env file is rejected"),
+        SecretError::LooseEnvFile { path }
+    );
     Ok(())
 }
 

@@ -90,6 +90,12 @@ pub enum ProbeError {
         /// Set the operating-system message.
         message: String,
     },
+    /// Report that the shared HTTP client cannot be built.
+    #[error("cannot build the probe HTTP client: {message}")]
+    Client {
+        /// Set the builder message.
+        message: String,
+    },
 }
 
 /// Return whether any record satisfies the link predicate.
@@ -219,24 +225,34 @@ const fn response_ok(status: u16) -> bool {
 /// An empty list is `false`. A site that times out, refuses the connection or
 /// returns an error status does not fail the step when another site succeeds
 /// (`DESIGN.md` §10.5).
-#[must_use]
-pub async fn sites_ok(sites: &[String], timeout: Duration) -> bool {
+///
+/// # Errors
+///
+/// Return [`ProbeError::Client`] when the shared HTTP client cannot be built.
+/// That is a probe failure, not a site result, so the caller must not count it
+/// as an unreachable site.
+pub async fn sites_ok(sites: &[String], timeout: Duration) -> Result<bool, ProbeError> {
     if sites.is_empty() {
-        return false;
+        return Ok(false);
     }
-    let Some(client) = probe_client(timeout) else {
-        return false;
-    };
+    let client = probe_client(timeout)?;
     let mut probes = JoinSet::new();
     for site in sites {
         probes.spawn(probe_site(client.clone(), site.clone(), timeout));
     }
     while let Some(joined) = probes.join_next().await {
-        if joined.is_ok_and(|ok| ok) {
-            return true;
+        match joined {
+            Ok(true) => return Ok(true),
+            // The site answered with a failing status or a transport error;
+            // another site may still succeed, so keep draining the set.
+            Ok(false) => {}
+            // A JoinError means the probe task panicked or was aborted. That is
+            // a task death, not a site result, so it must not be folded into a
+            // failed-site count (there is no logging framework yet).
+            Err(_error) => {}
         }
     }
-    false
+    Ok(false)
 }
 
 /// Return whether one site answers below 400 before the timeout.
@@ -252,20 +268,31 @@ async fn probe_site(client: Client, site: String, timeout: Duration) -> bool {
 /// Return the one HTTP client that every site probe reuses.
 ///
 /// The first caller fixes the connect timeout; each request then carries its
-/// own overall timeout. A client that cannot be built makes the step fail.
-fn probe_client(timeout: Duration) -> Option<Client> {
-    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
-    CLIENT.get_or_init(|| build_client(timeout)).clone()
+/// own overall timeout. Only a successful build is memoized, so a transient
+/// build failure is retried on the next cycle instead of turning every later
+/// cycle into an "all sites down" result. A build failure is returned
+/// separately from a site result, so the caller cannot reach the reboot
+/// threshold because of a client problem.
+fn probe_client(timeout: Duration) -> Result<Client, ProbeError> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = build_client(timeout)?;
+    let _stored = CLIENT.set(client.clone());
+    Ok(client)
 }
 
 /// Build the shared site client with a bounded connect and read.
-fn build_client(timeout: Duration) -> Option<Client> {
+fn build_client(timeout: Duration) -> Result<Client, ProbeError> {
     Client::builder()
         .connect_timeout(timeout)
         .timeout(timeout)
         .user_agent(PROBE_USER_AGENT)
         .build()
-        .ok()
+        .map_err(|error| ProbeError::Client {
+            message: error.to_string(),
+        })
 }
 
 #[cfg(test)]

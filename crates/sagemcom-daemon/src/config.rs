@@ -43,10 +43,16 @@ pub const DEFAULT_SITES: [&str; 3] = [
     "https://example.com",
 ];
 
+/// Set the maximum number of probe sites one configuration may list.
+const MAX_SITES: usize = 16;
+/// Set the maximum length of one probe site URL.
+const MAX_SITE_URL_LEN: usize = 2_048;
+
 /// Set the socket path used when the platform gives no private directory.
 ///
-/// The runbook tells the operator to set `control.socket_path` when
-/// `XDG_RUNTIME_DIR` is unset, because a world-writable parent is rejected.
+/// The runbook tells the operator to set `control.socket_path` when neither
+/// `XDG_RUNTIME_DIR` nor `HOME` is set, because a world-writable parent is
+/// rejected.
 const FALLBACK_SOCKET_PATH: &str = "/tmp/sagemcom-daemon.sock";
 
 const FIELD_INTERVAL: &str = "daemon.interval_secs";
@@ -174,6 +180,12 @@ pub enum SecretError {
     /// Report that no environment variable or env file holds a password.
     #[error("no password found; set SAGEMCOM_PASSWORD or SAGEMCOM_PW, or add one to a .env file")]
     Missing,
+    /// Report an env file that grants group or other access.
+    #[error("the env file {path} is readable by group or other; run `chmod 600 {path}`")]
+    LooseEnvFile {
+        /// Set the env file path.
+        path: PathBuf,
+    },
     /// Report an env file that cannot be read.
     #[error("cannot read the env file {path}: {message}")]
     ReadEnvFile {
@@ -269,10 +281,22 @@ pub fn default_socket_path(platform: Platform, env: &dyn Fn(&str) -> Option<Stri
         Platform::Linux => env("XDG_RUNTIME_DIR")
             .filter(|directory| !directory.is_empty())
             .map_or_else(
-                || PathBuf::from(FALLBACK_SOCKET_PATH),
+                || linux_fallback_socket_path(env),
                 |directory| Path::new(&directory).join("sagemcom-daemon.sock"),
             ),
     }
+}
+
+/// Return the private socket path used when Linux has no `XDG_RUNTIME_DIR`.
+///
+/// `$HOME/.local/state/sagemcom/daemon.sock` has a parent that the daemon can
+/// create with mode 0700, so the default passes the socket validation. The
+/// `/tmp` path is reached only when the environment supplies no home either.
+fn linux_fallback_socket_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    home_path(env).map_or_else(
+        || PathBuf::from(FALLBACK_SOCKET_PATH),
+        |home| home.join(".local/state/sagemcom/daemon.sock"),
+    )
 }
 
 /// Return the config path from `$XDG_CONFIG_HOME`, or from `$HOME`.
@@ -370,7 +394,19 @@ impl ProbesSection {
         if self.sites.is_empty() {
             return Err(invalid(FIELD_SITES, "must not be empty"));
         }
-        if let Some(site) = self.sites.iter().find(|site| !is_absolute_http_url(site)) {
+        if self.sites.len() > MAX_SITES {
+            return Err(invalid(
+                FIELD_SITES,
+                format!("must hold at most {MAX_SITES} entries"),
+            ));
+        }
+        if self.sites.iter().any(|site| site.len() > MAX_SITE_URL_LEN) {
+            return Err(invalid(
+                FIELD_SITES,
+                format!("each URL must be at most {MAX_SITE_URL_LEN} characters"),
+            ));
+        }
+        if let Some(site) = self.sites.iter().find(|site| !is_probe_url(site)) {
             return Err(invalid(
                 FIELD_SITES,
                 format!("{site} is not an absolute http or https URL"),
@@ -432,16 +468,12 @@ fn interface_exists(name: &str) -> bool {
         .is_ok_and(|interfaces| interfaces.iter().any(|interface| interface.name == name))
 }
 
-/// Return whether `value` is an absolute `http` or `https` URL.
-fn is_absolute_http_url(value: &str) -> bool {
-    let Some(rest) = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.is_empty() && !authority.chars().any(char::is_whitespace)
+/// Return whether `value` is an absolute `http` or `https` URL with a host.
+fn is_probe_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some_and(|host| !host.is_empty())
+    })
 }
 
 /// Return an error unless the socket parent is absent or private.
@@ -512,9 +544,10 @@ pub fn load_config(path: &Path) -> Result<LoadedConfig, ConfigError> {
 ///
 /// # Errors
 ///
-/// Return [`SecretError::Missing`] when no source holds a password, and
-/// [`SecretError::ReadEnvFile`] when an env file cannot be read. A missing
-/// default env file is not an error.
+/// Return [`SecretError::Missing`] when no source holds a password,
+/// [`SecretError::LooseEnvFile`] when the env file grants group or other
+/// access, and [`SecretError::ReadEnvFile`] when an env file cannot be read. A
+/// missing default env file is not an error.
 pub fn load_secret(
     env: &dyn Fn(&str) -> Option<String>,
     env_file: Option<&Path>,
@@ -531,11 +564,16 @@ pub fn load_secret(
         };
         path
     };
+    require_private_env_file(&path)?;
     match fs::read_to_string(&path) {
-        Ok(text) => first_file_secret(&parse_env(&text)).map_or_else(
-            || Err(SecretError::Missing),
-            |value| Ok(SecretString::from(value)),
-        ),
+        Ok(text) => {
+            let values: HashMap<String, String> =
+                dotenvy::from_read_iter(text.as_bytes()).flatten().collect();
+            first_file_secret(&values).map_or_else(
+                || Err(SecretError::Missing),
+                |value| Ok(SecretString::from(value)),
+            )
+        }
         Err(error) if error.kind() == ErrorKind::NotFound && !explicit => Err(SecretError::Missing),
         Err(error) => Err(SecretError::ReadEnvFile {
             path,
@@ -558,44 +596,32 @@ fn first_file_secret(values: &HashMap<String, String>) -> Option<String> {
         .find_map(|key| values.get(*key).filter(|value| !value.is_empty()).cloned())
 }
 
-/// Read a minimal `KEY=VALUE` file into a map.
+/// Return an error when the env file grants group or other access.
 ///
-/// Blank lines and lines that start with `#` are skipped, as are lines without
-/// an `=`. One pair of matching single or double quotes is removed from a value.
-fn parse_env(text: &str) -> HashMap<String, String> {
-    let mut values = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+/// A missing file is accepted so the caller can report a missing secret. A
+/// path that is not a regular file is left to the read, which reports the
+/// directory or other error. The check matches the cache-key rule: one loose
+/// file could expose the password to another local user.
+fn require_private_env_file(path: &Path) -> Result<(), SecretError> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(SecretError::ReadEnvFile {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            });
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        values.insert(key.to_owned(), unquote(value.trim()));
+    };
+    if !metadata.is_file() {
+        return Ok(());
     }
-    values
-}
-
-/// Remove one pair of matching single or double quotes.
-fn unquote(value: &str) -> String {
-    if let Some(inner) = value
-        .strip_prefix('"')
-        .and_then(|text| text.strip_suffix('"'))
-    {
-        return inner.to_owned();
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(SecretError::LooseEnvFile {
+            path: path.to_path_buf(),
+        });
     }
-    if let Some(inner) = value
-        .strip_prefix('\'')
-        .and_then(|text| text.strip_suffix('\''))
-    {
-        return inner.to_owned();
-    }
-    value.to_owned()
+    Ok(())
 }
 
 /// Write a commented template with the defaults and an empty `modem.host`.
@@ -667,7 +693,7 @@ fn sites_list(sites: &[String]) -> String {
 /// Set the comment header of the written template.
 const TEMPLATE_HEADER: &str = "# sagemcom-daemon configuration. Edit modem.host before you start the daemon.\n\
 # The password is not stored here. Set SAGEMCOM_PASSWORD or SAGEMCOM_PW, or add it to\n\
-# ~/.config/sagemcom/.env, or pass --env-file.\n";
+# ~/.config/sagemcom/.env (mode 0600), or pass --env-file.\n";
 
 /// Render the commented template for one configuration.
 fn template(config: &DaemonConfig) -> String {

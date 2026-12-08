@@ -8,7 +8,8 @@ use std::time::Duration;
 use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Ifv6Addr, Interface};
 
 use super::{
-    InterfaceFlags, InterfaceRecord, LinkStatus, group, link_up, response_ok, select_link,
+    InterfaceFlags, InterfaceRecord, LinkStatus, group, link_up, local_link, response_ok,
+    select_link,
 };
 use crate::config::AUTO_INTERFACE;
 
@@ -342,6 +343,15 @@ fn test_local_link_explicit_missing_returns_down() {
 }
 
 #[test]
+fn test_local_link_adapter_with_unknown_interface_returns_down() {
+    // Act — the real if-addrs adapter cannot find this interface on any host.
+    let status = local_link("definitely-not-an-interface0").expect("the host lists its interfaces");
+
+    // Assert
+    assert_eq!(status, LinkStatus::Down);
+}
+
+#[test]
 fn test_interfaces_grouped_by_name_merge_addresses() {
     // Arrange
     let interfaces = [
@@ -405,7 +415,9 @@ async fn test_sites_ok_empty_sites_returns_false() {
     let sites: Vec<String> = Vec::new();
 
     // Act
-    let ok = super::sites_ok(&sites, Duration::from_millis(10)).await;
+    let ok = super::sites_ok(&sites, Duration::from_millis(10))
+        .await
+        .expect("the empty list builds no client");
 
     // Assert
     assert!(!ok);
