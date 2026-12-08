@@ -17,7 +17,7 @@ use crate::errors::{
 };
 use crate::models::{self, Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus};
 use crate::retry::{self, RetryPolicy, TokioClock};
-use crate::session::{ApiMode, Session};
+use crate::session::{ApiMode, Session, SessionState};
 use crate::transport::{
     COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport, parse_json_lenient,
 };
@@ -144,6 +144,40 @@ impl<T: Transport> Client<T> {
     #[must_use]
     pub fn active_api_mode(&self) -> ApiMode {
         self.session.mode()
+    }
+
+    /// Return the legacy session fields that the CLI cache persists.
+    #[must_use]
+    pub fn session_state(&self) -> SessionState {
+        SessionState {
+            session_id: self.session.id(),
+            nonce: self.session.nonce().to_owned(),
+            request_id: self.session.request_id(),
+        }
+    }
+
+    /// Restore a session saved by [`Self::session_state`].
+    ///
+    /// The restored session uses the legacy API, because the cache stores only
+    /// the legacy session id, the server nonce and the request counter.
+    pub fn restore_session(&mut self, state: SessionState) {
+        self.session.set_mode(ApiMode::Legacy);
+        self.session.restore(state);
+    }
+
+    /// Return whether a session id is present.
+    #[must_use]
+    pub fn is_logged_in(&self) -> bool {
+        self.session.id() != 0
+    }
+
+    /// Return the base URL with the oracle's default scheme.
+    ///
+    /// A host that starts with `http://` or `https://` is used as given; a bare
+    /// host gains the `http://` scheme (`client.py:94`).
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        base_url(&self.config.host)
     }
 
     /// Log in with the configured API family (`client.py:555-573`).
@@ -368,8 +402,10 @@ impl<T: Transport> Client<T> {
 
     /// Log out with the active API family (`client.py:575-585`).
     ///
-    /// REST posts `/api/v1/logout`; legacy sends the `logOut` action. The
-    /// session clears only after the request succeeds.
+    /// REST posts `/api/v1/logout`; legacy sends the `logOut` action. A legacy
+    /// session that is not logged in returns `Ok(())` without sending a
+    /// request (`client.py:237-243`). The session clears only after a request
+    /// succeeds.
     ///
     /// # Errors
     ///
@@ -378,6 +414,9 @@ impl<T: Transport> Client<T> {
     pub async fn logout(&mut self) -> Result<(), ApiError> {
         if self.session.mode() == ApiMode::Rest {
             return self.rest_logout().await;
+        }
+        if !self.is_logged_in() {
+            return Ok(());
         }
         self.send(
             vec![WireAction::log_out()],

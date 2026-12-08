@@ -413,7 +413,7 @@ async fn test_transport_returns_non_success_status()
 async fn test_transport_maps_timeout() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Arrange
     let (address, server) = start_stalling_server().await?;
-    let transport = ReqwestTransport::new()?.with_timeout_for_test(Duration::from_millis(50));
+    let transport = ReqwestTransport::new()?.with_timeout(Duration::from_millis(50));
     let request = HttpRequest {
         method: Method::POST,
         url: url_for(address, "/cgi/json-req"),

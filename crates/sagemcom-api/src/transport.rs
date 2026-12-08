@@ -200,10 +200,9 @@ impl ReqwestTransport {
         self.settings.insecure
     }
 
-    /// Override the timeout for a unit test.
-    #[cfg(test)]
+    /// Override the total request timeout and rebuild the client.
     #[must_use]
-    pub(crate) fn with_timeout_for_test(mut self, timeout: Duration) -> Self {
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.settings.timeout = timeout;
         self.client = self.build_client();
         self
