@@ -18,17 +18,18 @@ use super::{
     WifiSetOptions, WriteGate, accounts_rows, action_error, action_method, apply_tail, arp_rows,
     command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
     dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
-    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row, fiber_row,
-    find_reservation, firewall_interface_uid, firewall_ping_action, firewall_row, host_row,
-    host_uid, hosts_read_options, info_row, interface_reference, interface_uid_xpath,
-    is_destructive, is_ipv4_literal, is_truthy, lan_row, leds_row, list, mac_for_reservation,
-    multi_value, next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range,
-    parse_value, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
-    radio_set_actions, raw_host_rows, redact_log_text, reference_tail, reservation_xpath,
-    reserve_action, resolve_host, resolve_wifi, run_paths, scalars, static_addresses_xpath,
-    status_row, summarize, unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row,
-    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts,
-    write_gate, write_payload, write_private_file,
+    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row,
+    factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    firewall_ping_action, firewall_row, host_row, host_uid, hosts_read_options, info_row,
+    interface_reference, interface_uid_xpath, is_destructive, is_ipv4_literal, is_truthy, lan_row,
+    leds_row, leds_set_action, list, mac_for_reservation, multi_value, next_portfw_number,
+    outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value, password_action,
+    pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
+    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, reference_tail,
+    reservation_xpath, reserve_action, resolve_host, resolve_wifi, run_paths, scalars,
+    static_addresses_xpath, status_row, summarize, unwrap_single, upnp_off_actions,
+    upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows,
+    wifi_set_actions, wire_hosts, write_gate, write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 
@@ -3009,13 +3010,13 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
     ("system accounts", "test_cli_system_accounts"),
 ];
 
-/// Set the three write leaves that a later RE8 task registers.
-const UNREGISTERED_WRITE_LEAVES: [&str; 3] =
-    ["system reboot", "system factory-reset", "system password"];
+/// Set the write leaves that are not registered yet; RE8.P3 registers them
+/// all, so the table is empty.
+const UNREGISTERED_WRITE_LEAVES: [&str; 0] = [];
 
 /// Map every registered write leaf to the functional test that proves it
 /// (`PARITY.md` §4.2, §4.3).
-const WRITE_LEAF_TESTS: [(&str, &str); 32] = [
+const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
     ("set", "test_cli_set_str_emits_a_string_set_value"),
     ("add", "test_cli_add_emits_an_add_child_action"),
     (
@@ -3092,6 +3093,18 @@ const WRITE_LEAF_TESTS: [(&str, &str); 32] = [
     (
         "diag speedtest",
         "test_cli_diag_speedtest_sends_the_speed_test_rpc",
+    ),
+    (
+        "system reboot",
+        "test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing",
+    ),
+    (
+        "system factory-reset",
+        "test_cli_system_factory_reset_with_yes_sends_one_reinitialize",
+    ),
+    (
+        "system password",
+        "test_cli_system_password_with_yes_sends_one_change_clear_password",
     ),
 ];
 
@@ -3697,6 +3710,7 @@ fn test_write_gate_dry_run_previews_before_the_yes_check() {
         dry_run: true,
         yes: false,
         what: "delete".to_owned(),
+        requires_confirmation: false,
     };
 
     // Act
@@ -3723,6 +3737,7 @@ fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
         dry_run: false,
         yes: false,
         what: "delete".to_owned(),
+        requires_confirmation: false,
     };
 
     // Act
@@ -3754,6 +3769,7 @@ fn test_write_gate_destructive_action_with_yes_passes() {
         dry_run: false,
         yes: true,
         what: "reboot".to_owned(),
+        requires_confirmation: false,
     };
 
     // Act
@@ -3771,6 +3787,7 @@ fn test_write_gate_non_destructive_action_without_yes_passes() {
         dry_run: false,
         yes: false,
         what: "set".to_owned(),
+        requires_confirmation: false,
     };
 
     // Act
@@ -3791,6 +3808,7 @@ fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error(
         dry_run: false,
         yes: false,
         what: "batch".to_owned(),
+        requires_confirmation: false,
     };
 
     // Act
@@ -5156,5 +5174,245 @@ fn test_portfw_uid_actions_disable_clears_the_flag() {
             "Device/NAT/PortMappings/PortMapping[@uid=\"2\"]/Enable",
             json!(false)
         )]
+    );
+}
+
+// ---------------------------------------------------------------- RE8.P3 system writes
+
+#[test]
+fn test_leds_set_action_on_clears_power_saving() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `on` means the LEDs are lit, so power saving is false
+    // (`cli.py:1493`).
+    let action = leds_set_action(false);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Managers/Led/LedPowerSaving",
+            "parameters": {"value": false},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_leds_set_action_off_sets_power_saving() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `off` dims the LEDs, so power saving is true (`cli.py:1493`).
+    let action = leds_set_action(true);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Managers/Led/LedPowerSaving",
+            "parameters": {"value": true},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_without_mode_sends_empty_parameters()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = factory_reset_action(None);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_string(&action)?,
+        r#"{"method":"reinitialize","xpath":"Device","parameters":{}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_with_mode_sends_restore_mode() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange and Act
+    let action = factory_reset_action(Some("Services"));
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "reinitialize",
+            "xpath": "Device",
+            "parameters": {"RestoreMode": "Services"},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_with_blank_mode_sends_empty_parameters()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle treats an empty mode as absent (`cli.py:1636`).
+    let action = factory_reset_action(Some(""));
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "reinitialize",
+            "xpath": "Device",
+            "parameters": {},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_with_old_password_sends_both() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = password_action("admin", Some("old-pass"), "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "changeClearPassword",
+            "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+            "parameters": {
+                "OldPassword": "old-pass",
+                "NewPassword": "new-pass",
+            },
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_without_old_password_sends_null_old()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a run with no configured password keeps the oracle's `None`
+    // (`cli.py:1651-1659`).
+    let action = password_action("admin", None, "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "changeClearPassword",
+            "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+            "parameters": {
+                "OldPassword": null,
+                "NewPassword": "new-pass",
+            },
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_drops_a_double_quote_from_the_user()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act — the oracle strips a double quote (`cli.py:155-157`).
+    let action = password_action("ad\"min", None, "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?.pointer("/xpath").cloned(),
+        Some(json!("Device/UserAccounts/Users/User[Login=\"admin\"]"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_reboot_action_matches_the_rt06_dry_run_shape() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = reboot_action();
+
+    // Assert — the exact bytes of the single action in the RT06 capture.
+    assert_eq!(
+        serde_json::to_string(&action)?,
+        r#"{"method":"reboot","xpath":"Device","parameters":{"source":"GUI"}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_without_yes_blocks_a_safe_method() {
+    // Arrange — `system password` gates regardless of the method
+    // (`cli.py:1653-1664`).
+    let actions = vec![Action::rpc(
+        Some("Device/UserAccounts/Users/User[Login=\"admin\"]"),
+        "changeClearPassword",
+        Some(json!({"OldPassword": "old", "NewPassword": "new"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "password change".to_owned(),
+        requires_confirmation: true,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "password change is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: json!([{
+                "method": "changeClearPassword",
+                "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+                "parameters": {"OldPassword": "old", "NewPassword": "new"},
+            }]),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_with_yes_passes() {
+    // Arrange
+    let actions = vec![Action::rpc(
+        Some("Device/UserAccounts/Users/User[Login=\"admin\"]"),
+        "changeClearPassword",
+        Some(json!({"OldPassword": "old", "NewPassword": "new"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: true,
+        what: "password change".to_owned(),
+        requires_confirmation: true,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_dry_run_previews_before_the_yes_check() {
+    // Arrange
+    let actions = vec![Action::rpc(Some("Device"), "reinitialize", Some(json!({})))];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "factory reset".to_owned(),
+        requires_confirmation: true,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "reinitialize",
+                "xpath": "Device",
+                "parameters": {},
+            }],
+        })))
     );
 }

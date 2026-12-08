@@ -510,6 +510,31 @@ pub(crate) async fn run_leds(context: &RunContext<'_>) -> Result<RunOutput, CliE
     session.render(context, &row)
 }
 
+/// Run the write form of `leds on|off` (`cli.py:1493`).
+///
+/// `off` dims the LEDs, so it turns power saving on; `on` turns it off. The
+/// write is not destructive, so it needs no `--yes`.
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_leds_set(
+    context: &RunContext<'_>,
+    power_saving: bool,
+) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        vec![leds_set_action(power_saving)],
+        WriteGate::from_context(context, "leds"),
+    )
+    .await
+}
+
+/// Build the `LedPowerSaving` action of `leds on|off` (`cli.py:1493`).
+fn leds_set_action(power_saving: bool) -> Action {
+    Action::set_value(LED_POWER_SAVING_XPATH, Value::Bool(power_saving))
+}
+
 /// Read one named value from a `get_many` result.
 fn value<'a>(values: &'a [(String, Option<Value>)], key: &str) -> Option<&'a Value> {
     values
@@ -2076,6 +2101,95 @@ pub(crate) async fn run_system_accounts(context: &RunContext<'_>) -> Result<RunO
     session.render(context, &rows)
 }
 
+/// Run `system reboot [--dry-run] [--yes]` (`cli.py:1619-1625`).
+///
+/// A live reboot is operator-only. This handler only builds and gates the
+/// action; the fake-modem tests are the only automated proof.
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_system_reboot(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        vec![reboot_action()],
+        WriteGate::confirm_always(context, "reboot"),
+    )
+    .await
+}
+
+/// Build the reboot action with the oracle's `source=GUI` (`cli.py:1625`).
+fn reboot_action() -> Action {
+    Action::rpc(Some("Device"), "reboot", Some(json!({"source": "GUI"})))
+}
+
+/// Run `system factory-reset [--mode] [--dry-run] [--yes]`
+/// (`cli.py:1628-1640`).
+///
+/// A live factory reset is operator-only. This handler only builds and gates
+/// the action; the fake-modem tests are the only automated proof.
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_system_factory_reset(
+    context: &RunContext<'_>,
+    mode: Option<&str>,
+) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        vec![factory_reset_action(mode)],
+        WriteGate::confirm_always(context, "factory reset"),
+    )
+    .await
+}
+
+/// Build the `reinitialize` action of `system factory-reset`
+/// (`cli.py:1635-1640`).
+fn factory_reset_action(mode: Option<&str>) -> Action {
+    let parameters = mode
+        .filter(|mode| !mode.is_empty())
+        .map_or_else(|| json!({}), |mode| json!({"RestoreMode": mode}));
+    Action::rpc(Some("Device"), "reinitialize", Some(parameters))
+}
+
+/// Run `system password --new ... [--old ...] [--dry-run] [--yes]`
+/// (`cli.py:1643-1664`).
+///
+/// When `--old` is absent the current password comes from the resolved flags,
+/// environment or `.env` file, like the oracle (`cli.py:1651-1652`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_system_password(
+    context: &RunContext<'_>,
+    old: Option<&str>,
+    new: &str,
+) -> Result<RunOutput, CliError> {
+    let old = old.or(context.resolved.password.as_deref());
+    Session::write(
+        context,
+        vec![password_action(&context.resolved.config.user, old, new)],
+        WriteGate::confirm_always(context, "password change"),
+    )
+    .await
+}
+
+/// Build the `changeClearPassword` action (`cli.py:1653-1662`).
+fn password_action(user: &str, old: Option<&str>, new: &str) -> Action {
+    let xpath = format!(
+        "Device/UserAccounts/Users/User[Login={}]",
+        quote_predicate(user)
+    );
+    let old = old.map_or(Value::Null, |value| Value::String(value.to_owned()));
+    Action::rpc(
+        Some(&xpath),
+        "changeClearPassword",
+        Some(json!({"OldPassword": old, "NewPassword": new})),
+    )
+}
+
 /// Project the account profiles and their permission lists
 /// (`cli.py:1696-1710`).
 fn accounts_rows(accounts: &Value) -> Vec<Value> {
@@ -2584,6 +2698,12 @@ pub(crate) struct WriteGate {
     pub(crate) yes: bool,
     /// Set the name that the confirmation message uses.
     pub(crate) what: String,
+    /// Set whether the run always needs `--yes`, whatever the wire method.
+    ///
+    /// The oracle passes `yes=yes` to `system` writes, so a leaf such as
+    /// `system password` gates even though `changeClearPassword` is not in the
+    /// destructive method set (`cli.py:1643-1664`).
+    pub(crate) requires_confirmation: bool,
 }
 
 impl WriteGate {
@@ -2593,6 +2713,16 @@ impl WriteGate {
             dry_run: context.global.dry_run,
             yes: context.global.yes,
             what: what.to_owned(),
+            requires_confirmation: false,
+        }
+    }
+
+    /// Build a gate that always needs `--yes` unless the run previews
+    /// (`cli.py:129-140`).
+    fn confirm_always(context: &RunContext<'_>, what: &str) -> Self {
+        Self {
+            requires_confirmation: true,
+            ..Self::from_context(context, what)
         }
     }
 
@@ -2621,9 +2751,10 @@ fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, Cli
     if gate.dry_run {
         return write_preview(actions).map(Some);
     }
-    let destructive = actions
-        .iter()
-        .any(|action| is_destructive(action_method(action)));
+    let destructive = gate.requires_confirmation
+        || actions
+            .iter()
+            .any(|action| is_destructive(action_method(action)));
     if destructive && !gate.yes {
         let actions = if gate.what == BATCH_WHAT {
             Value::Null

@@ -5118,3 +5118,639 @@ fn test_cli_wifi_set_password_sets_the_key_passphrase() -> Result<(), Box<dyn st
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------- RE8.P3 system writes
+
+/// Hold the `leds on --dry-run` shape fixture.
+const LEDS_ON_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_leds_on_dry_run.json"
+));
+
+/// Hold the `leds off --dry-run` shape fixture.
+const LEDS_OFF_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_leds_off_dry_run.json"
+));
+
+/// Hold the `system factory-reset --dry-run` shape fixture.
+const FACTORY_RESET_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_factory_reset_dry_run.json"
+));
+
+/// Hold the `system factory-reset --mode --dry-run` shape fixture.
+const FACTORY_RESET_MODE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_factory_reset_mode_dry_run.json"
+));
+
+/// Hold the `system password --dry-run` shape fixture; its secret parameters
+/// are redacted by the output pipeline.
+const SYSTEM_PASSWORD_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_password_dry_run.json"
+));
+
+/// Hold the `system reboot --dry-run` shape fixture.
+const SYSTEM_REBOOT_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_system_reboot_dry_run.json"
+));
+
+/// Set the exact RT06 dry-run bytes of `system reboot --dry-run`, including
+/// the single trailing newline (`docs/spikes/06-reboot-dry-run.md:22-30`).
+const REBOOT_DRY_RUN_BYTES: &[u8; 96] =
+    b"{\"dry_run\":true,\"actions\":[{\"method\":\"reboot\",\"xpath\":\"Device\",\"parameters\":{\"source\":\"GUI\"}}]}\n";
+
+/// Assert that a destructive leaf without `--yes` exits 6 and sends nothing.
+///
+/// Return the parsed stderr envelope so the caller can assert its message.
+fn assert_missing_yes_exits_six_and_sends_nothing(
+    output: &std::process::Output,
+    runtime: &tokio::runtime::Runtime,
+    modem: &FakeModem,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("confirmation_required")
+    );
+    assert_no_requests(runtime, modem);
+    Ok(envelope)
+}
+
+#[test]
+fn test_cli_leds_on_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-leds-on-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["leds", "on", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(LEDS_ON_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_off_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-leds-off-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["leds", "off", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(LEDS_OFF_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_on_sends_one_set_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-leds-on", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["leds", "on"])?;
+
+    // Assert — `on` clears power saving and needs no `--yes`.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "setValue"), 1);
+    let write = one_request(&recorded, "setValue")?;
+    assert_eq!(
+        write.xpath.as_deref(),
+        Some("Device/Managers/Led/LedPowerSaving")
+    );
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters/value"),
+        Some(&serde_json::json!(false))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_factory_reset_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-factory-reset-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "factory-reset", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(FACTORY_RESET_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_factory_reset_mode_dry_run_matches_the_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-factory-reset-mode-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["system", "factory-reset", "--mode", "Services", "--dry-run"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(FACTORY_RESET_MODE_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_factory_reset_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-factory-reset-no-yes", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "factory-reset"])?;
+
+    // Assert
+    let envelope = assert_missing_yes_exits_six_and_sends_nothing(&output, &runtime, &modem)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("factory reset is destructive; re-run with --yes (or --dry-run to preview)")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_factory_reset_with_yes_sends_one_reinitialize()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-factory-reset-yes", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "factory-reset", "--yes"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "reinitialize"), 1);
+    let write = one_request(&recorded, "reinitialize")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(write.xpath.as_deref(), Some("Device"));
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters"),
+        Some(&serde_json::json!({}))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-password-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "system",
+            "password",
+            "--old",
+            "oldpass",
+            "--new",
+            "newpass",
+            "--dry-run",
+        ],
+    )?;
+
+    // Assert — the output pipeline redacts both secret parameters.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(SYSTEM_PASSWORD_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_without_yes_exits_six_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-password-no-yes", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "password", "--new", "newpass"])?;
+
+    // Assert
+    let envelope = assert_missing_yes_exits_six_and_sends_nothing(&output, &runtime, &modem)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("password change is destructive; re-run with --yes (or --dry-run to preview)")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_with_yes_sends_one_change_clear_password()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — without `--old`, the resolved `--password` is the old password
+    // (`cli.py:1651-1652`).
+    let (runtime, modem, cache) = start_with("cli-password-yes", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["system", "password", "--new", "newpass", "--yes"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "changeClearPassword"), 1);
+    let write = one_request(&recorded, "changeClearPassword")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(
+        write.xpath.as_deref(),
+        Some("Device/UserAccounts/Users/User[Login=\"admin\"]")
+    );
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters"),
+        Some(&serde_json::json!({
+            "OldPassword": TEST_PASSWORD,
+            "NewPassword": "newpass",
+        }))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_old_flag_wins_over_the_configured_password()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-password-old-flag", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "system", "password", "--old", "oldpass", "--new", "newpass", "--yes",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    let write = one_request(&recorded, "changeClearPassword")?;
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters/OldPassword"),
+        Some(&serde_json::json!("oldpass"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the fake modem is loopback-only, so this run cannot reach a
+    // device even if the dry-run path tried to connect.
+    let (runtime, modem, cache) = start_with("cli-system-reboot-dry-run", &[])?;
+    let url = modem.url();
+    assert!(url.starts_with("http://127.0.0.1:"));
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "reboot", "--dry-run"])?;
+
+    // Assert — the exact RT06 bytes plus one trailing LF, exit 0, nothing sent.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), REBOOT_DRY_RUN_BYTES);
+    assert_eq!(output.stdout.len(), 96);
+    assert_eq!(output.stderr.as_slice(), b"");
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(SYSTEM_REBOOT_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_reboot_with_yes_sends_one_reboot_action()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the fake modem binds 127.0.0.1 only. No live socket to a real
+    // router is opened; the recording below is the whole network surface.
+    let (runtime, modem, cache) = start_with("cli-system-reboot-yes", &[])?;
+    let url = modem.url();
+    assert!(url.starts_with("http://127.0.0.1:"));
+
+    // Act
+    let output = run_leaf(&cache, &url, &["system", "reboot", "--yes"])?;
+
+    // Assert — exactly one recorded POST carries exactly one reboot action.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "reboot"), 1);
+    let write = one_request(&recorded, "reboot")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(write.xpath.as_deref(), Some("Device"));
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters/source"),
+        Some(&serde_json::json!("GUI"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_mixed_with_yes_sends_one_batch() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — one non-destructive setValue plus one destructive deleteChild.
+    let (runtime, modem, cache) = start_with("cli-batch-mixed-yes", &[])?;
+    let url = modem.url();
+    let path = batch_file(&cache, "batch.json", BATCH_DESTRUCTIVE)?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["batch", path_arg(&path)?, "--yes"])?;
+
+    // Assert — one request carries both actions in wire order.
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    let batch = recorded
+        .iter()
+        .find(|request| request.action_count == 2)
+        .ok_or("one two-action request")?;
+    assert_eq!(batch.methods, ["setValue", "deleteChild"]);
+    assert_eq!(count_method(&recorded, "setValue"), 1);
+    assert_eq!(count_method(&recorded, "deleteChild"), 1);
+    Ok(())
+}
+
+/// Name the signature of one functional test that returns a fallible result.
+type FunctionalTest = fn() -> Result<(), Box<dyn std::error::Error>>;
+
+/// Hold one entry of the write-path suite: a leaf and the named test that
+/// proves it.
+struct WriteLeaf {
+    /// Set the human-readable leaf path.
+    leaf: &'static str,
+    /// Set the named functional test that proves the leaf.
+    test_name: &'static str,
+    /// Hold the test function, so a removed or renamed test fails to compile.
+    test: FunctionalTest,
+}
+
+/// Set the 38 write-surface leaves: 5 root writers, 30 group writers (the
+/// three `system` leaves included), `leds`, and the two session writers.
+const WRITE_LEAVES: [WriteLeaf; 38] = [
+    WriteLeaf {
+        leaf: "set",
+        test_name: "test_cli_set_str_emits_a_string_set_value",
+        test: test_cli_set_str_emits_a_string_set_value,
+    },
+    WriteLeaf {
+        leaf: "add",
+        test_name: "test_cli_add_emits_an_add_child_action",
+        test: test_cli_add_emits_an_add_child_action,
+    },
+    WriteLeaf {
+        leaf: "delete",
+        test_name: "test_cli_delete_with_yes_sends_exactly_one_action",
+        test: test_cli_delete_with_yes_sends_exactly_one_action,
+    },
+    WriteLeaf {
+        leaf: "rpc",
+        test_name: "test_cli_rpc_key_value_parameters",
+        test: test_cli_rpc_key_value_parameters,
+    },
+    WriteLeaf {
+        leaf: "batch",
+        test_name: "test_cli_batch_reports_per_action_outcomes",
+        test: test_cli_batch_reports_per_action_outcomes,
+    },
+    WriteLeaf {
+        leaf: "host rename",
+        test_name: "test_cli_host_rename_sets_the_friendly_name",
+        test: test_cli_host_rename_sets_the_friendly_name,
+    },
+    WriteLeaf {
+        leaf: "host set-type",
+        test_name: "test_cli_host_set_type_sets_the_device_type",
+        test: test_cli_host_set_type_sets_the_device_type,
+    },
+    WriteLeaf {
+        leaf: "host forget",
+        test_name: "test_cli_host_forget_deletes_the_host",
+        test: test_cli_host_forget_deletes_the_host,
+    },
+    WriteLeaf {
+        leaf: "wifi set",
+        test_name: "test_cli_wifi_set_sends_only_the_supplied_parameters",
+        test: test_cli_wifi_set_sends_only_the_supplied_parameters,
+    },
+    WriteLeaf {
+        leaf: "wifi radio-set",
+        test_name: "test_cli_wifi_radio_set_auto_channel_sets_the_auto_flag",
+        test: test_cli_wifi_radio_set_auto_channel_sets_the_auto_flag,
+    },
+    WriteLeaf {
+        leaf: "wifi wps",
+        test_name: "test_cli_wifi_wps_starts_wps_on_the_access_point",
+        test: test_cli_wifi_wps_starts_wps_on_the_access_point,
+    },
+    WriteLeaf {
+        leaf: "wifi scan",
+        test_name: "test_cli_wifi_scan_returns_the_scan_action",
+        test: test_cli_wifi_scan_returns_the_scan_action,
+    },
+    WriteLeaf {
+        leaf: "dhcp reserve",
+        test_name: "test_cli_dhcp_reserve_adds_a_static_address",
+        test: test_cli_dhcp_reserve_adds_a_static_address,
+    },
+    WriteLeaf {
+        leaf: "dhcp unreserve",
+        test_name: "test_cli_dhcp_unreserve_deletes_the_reservation",
+        test: test_cli_dhcp_unreserve_deletes_the_reservation,
+    },
+    WriteLeaf {
+        leaf: "dhcp set",
+        test_name: "test_cli_dhcp_set_sends_the_pool_changes",
+        test: test_cli_dhcp_set_sends_the_pool_changes,
+    },
+    WriteLeaf {
+        leaf: "portfw add",
+        test_name: "test_cli_portfw_add_creates_the_rule",
+        test: test_cli_portfw_add_creates_the_rule,
+    },
+    WriteLeaf {
+        leaf: "portfw rm",
+        test_name: "test_cli_portfw_rm_deletes_the_rules",
+        test: test_cli_portfw_rm_deletes_the_rules,
+    },
+    WriteLeaf {
+        leaf: "portfw enable",
+        test_name: "test_cli_portfw_enable_sets_the_enable_flag",
+        test: test_cli_portfw_enable_sets_the_enable_flag,
+    },
+    WriteLeaf {
+        leaf: "portfw disable",
+        test_name: "test_cli_portfw_disable_clears_the_enable_flag",
+        test: test_cli_portfw_disable_clears_the_enable_flag,
+    },
+    WriteLeaf {
+        leaf: "dmz set",
+        test_name: "test_cli_dmz_set_enables_the_dmz",
+        test: test_cli_dmz_set_enables_the_dmz,
+    },
+    WriteLeaf {
+        leaf: "dmz off",
+        test_name: "test_cli_dmz_off_disables_the_dmz",
+        test: test_cli_dmz_off_disables_the_dmz,
+    },
+    WriteLeaf {
+        leaf: "firewall level",
+        test_name: "test_cli_firewall_level_canonicalises_advanced",
+        test: test_cli_firewall_level_canonicalises_advanced,
+    },
+    WriteLeaf {
+        leaf: "firewall ping",
+        test_name: "test_cli_firewall_ping_sets_the_interface_flag",
+        test: test_cli_firewall_ping_sets_the_interface_flag,
+    },
+    WriteLeaf {
+        leaf: "ddns set",
+        test_name: "test_cli_ddns_set_sends_the_client_changes",
+        test: test_cli_ddns_set_sends_the_client_changes,
+    },
+    WriteLeaf {
+        leaf: "upnp on",
+        test_name: "test_cli_upnp_on_enables_upnp",
+        test: test_cli_upnp_on_enables_upnp,
+    },
+    WriteLeaf {
+        leaf: "upnp off",
+        test_name: "test_cli_upnp_off_disables_upnp",
+        test: test_cli_upnp_off_disables_upnp,
+    },
+    WriteLeaf {
+        leaf: "diag ping",
+        test_name: "test_cli_diag_ping_sends_the_ping_rpc",
+        test: test_cli_diag_ping_sends_the_ping_rpc,
+    },
+    WriteLeaf {
+        leaf: "diag traceroute",
+        test_name: "test_cli_diag_traceroute_sends_the_trace_route_rpc",
+        test: test_cli_diag_traceroute_sends_the_trace_route_rpc,
+    },
+    WriteLeaf {
+        leaf: "diag nslookup",
+        test_name: "test_cli_diag_nslookup_sends_the_nslookup_rpc",
+        test: test_cli_diag_nslookup_sends_the_nslookup_rpc,
+    },
+    WriteLeaf {
+        leaf: "diag arping",
+        test_name: "test_cli_diag_arping_sends_the_arping_rpc",
+        test: test_cli_diag_arping_sends_the_arping_rpc,
+    },
+    WriteLeaf {
+        leaf: "diag dhcp-servers",
+        test_name: "test_cli_diag_dhcp_servers_sends_the_dhcp_server_list_rpc",
+        test: test_cli_diag_dhcp_servers_sends_the_dhcp_server_list_rpc,
+    },
+    WriteLeaf {
+        leaf: "diag speedtest",
+        test_name: "test_cli_diag_speedtest_sends_the_speed_test_rpc",
+        test: test_cli_diag_speedtest_sends_the_speed_test_rpc,
+    },
+    WriteLeaf {
+        leaf: "system reboot",
+        test_name: "test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing",
+        test: test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing,
+    },
+    WriteLeaf {
+        leaf: "system factory-reset",
+        test_name: "test_cli_system_factory_reset_with_yes_sends_one_reinitialize",
+        test: test_cli_system_factory_reset_with_yes_sends_one_reinitialize,
+    },
+    WriteLeaf {
+        leaf: "system password",
+        test_name: "test_cli_system_password_with_yes_sends_one_change_clear_password",
+        test: test_cli_system_password_with_yes_sends_one_change_clear_password,
+    },
+    WriteLeaf {
+        leaf: "leds",
+        test_name: "test_cli_leds_on_sends_one_set_value",
+        test: test_cli_leds_on_sends_one_set_value,
+    },
+    WriteLeaf {
+        leaf: "login",
+        test_name: "test_login_output_bytes",
+        test: test_login_output_bytes,
+    },
+    WriteLeaf {
+        leaf: "logout",
+        test_name: "test_logout_clears_cache",
+        test: test_logout_clears_cache,
+    },
+];
+
+#[test]
+fn test_cli_write_leaf_suite_names_every_write_leaf() {
+    // Assert — every write leaf has one named test, and no entry repeats.
+    assert_eq!(WRITE_LEAVES.len(), 38);
+    let tests: Vec<FunctionalTest> = WRITE_LEAVES.iter().map(|entry| entry.test).collect();
+    assert_eq!(tests.len(), WRITE_LEAVES.len());
+    assert!(
+        WRITE_LEAVES
+            .iter()
+            .all(|entry| entry.test_name.starts_with("test_"))
+    );
+    let mut leaves: Vec<&str> = WRITE_LEAVES.iter().map(|entry| entry.leaf).collect();
+    leaves.sort_unstable();
+    leaves.dedup();
+    assert_eq!(leaves.len(), WRITE_LEAVES.len());
+    let mut names: Vec<&str> = WRITE_LEAVES.iter().map(|entry| entry.test_name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), WRITE_LEAVES.len());
+}

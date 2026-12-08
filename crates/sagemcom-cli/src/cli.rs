@@ -56,6 +56,15 @@ pub enum ValueKind {
     Json,
 }
 
+/// Select the write mode of `leds on|off` (`cli.py:1476-1493`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LedsMode {
+    /// Turn the LEDs on, which disables power saving.
+    On,
+    /// Turn the LEDs off, which enables power saving.
+    Off,
+}
+
 /// Parse one positive, finite number of seconds.
 fn parse_timeout(value: &str) -> Result<f64, String> {
     let seconds: f64 = value
@@ -333,9 +342,17 @@ pub enum Command {
     /// Show the USB state.
     #[command(about = "Return the USB state.")]
     Usb,
-    /// Show the LED power-saving state.
-    #[command(about = "Return the LED power-saving state.")]
-    Leds,
+    /// Show the LED power-saving state, or set it.
+    #[command(about = "Return the LED power-saving state, or set it.")]
+    Leds {
+        /// Set the LEDs on or off; `off` enables power saving.
+        #[arg(
+            value_name = "MODE",
+            value_enum,
+            help = "Set the LEDs on or off (off dims them and enables power saving)."
+        )]
+        mode: Option<LedsMode>,
+    },
     /// Manage the host settings.
     Host {
         /// Select one host command.
@@ -1029,6 +1046,39 @@ pub enum SystemCommand {
     /// List the account profiles.
     #[command(about = "Return the account profiles and their permissions.")]
     Accounts,
+    /// Reboot the router (needs `--yes`); operator-only live.
+    #[command(about = "Reboot the router (needs --yes). Operator-only live.")]
+    Reboot,
+    /// Factory reset the router (needs `--yes`); operator-only live.
+    #[command(about = "Factory reset the router with reinitialize (needs --yes).")]
+    FactoryReset {
+        /// Set the optional `RestoreMode` passed to `reinitialize`.
+        #[arg(
+            long,
+            value_name = "MODE",
+            help = "Set the optional RestoreMode passed to reinitialize."
+        )]
+        mode: Option<String>,
+    },
+    /// Change the GUI password (needs `--yes`).
+    #[command(about = "Change the GUI password (needs --yes).")]
+    Password {
+        /// Set the current password; defaults to the resolved one.
+        #[arg(
+            long,
+            value_name = "PASSWORD",
+            help = "Set the current password; defaults to the configured one."
+        )]
+        old: Option<HiddenValue>,
+        /// Set the new password.
+        #[arg(
+            long,
+            value_name = "PASSWORD",
+            required = true,
+            help = "Set the new password."
+        )]
+        new: HiddenValue,
+    },
 }
 
 /// Resolve one Click flag pair to a three-state boolean.
@@ -1360,7 +1410,11 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Time => crate::commands::run_time(context).await,
         Command::Voice => crate::commands::run_voice(context).await,
         Command::Usb => crate::commands::run_usb(context).await,
-        Command::Leds => crate::commands::run_leds(context).await,
+        Command::Leds { mode } => match mode {
+            Some(LedsMode::Off) => crate::commands::run_leds_set(context, true).await,
+            Some(LedsMode::On) => crate::commands::run_leds_set(context, false).await,
+            None => crate::commands::run_leds(context).await,
+        },
         Command::Host { command } => run_host_command(context, command).await,
         Command::Wifi { command } => run_wifi_command(context, command).await,
         Command::Dhcp { command } => run_dhcp_command(context, command).await,
@@ -1698,6 +1752,18 @@ async fn run_system_command(
             crate::commands::run_system_logs(context, save.as_deref(), tail).await
         }
         SystemCommand::Accounts => crate::commands::run_system_accounts(context).await,
+        SystemCommand::Reboot => crate::commands::run_system_reboot(context).await,
+        SystemCommand::FactoryReset { mode } => {
+            crate::commands::run_system_factory_reset(context, mode.as_deref()).await
+        }
+        SystemCommand::Password { old, new } => {
+            crate::commands::run_system_password(
+                context,
+                old.as_ref().map(HiddenValue::expose),
+                &new.into_string(),
+            )
+            .await
+        }
     }
 }
 

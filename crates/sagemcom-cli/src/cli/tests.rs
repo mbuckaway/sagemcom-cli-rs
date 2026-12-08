@@ -11,10 +11,11 @@ use serde_json::json;
 
 use super::{
     Cli, CliError, Command as CliCommand, DdnsCommand, DhcpCommand, DiagCommand, DmzCommand,
-    FirewallCommand, Format, GlobalArgs, HiddenValue, HostCommand, NO_PASSWORD, PortfwCommand,
-    ResolvedConfig, SystemCommand, UpnpCommand, WifiCommand, build_client_with_cache_dir,
-    build_transport, clear_cache, clears_cache, client_config, finish, flag_pair, output_options,
-    parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
+    FirewallCommand, Format, GlobalArgs, HiddenValue, HostCommand, LedsMode, NO_PASSWORD,
+    PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand, WifiCommand,
+    build_client_with_cache_dir, build_transport, clear_cache, clears_cache, client_config, finish,
+    flag_pair, output_options, parse_firewall_level, parse_proto, resolve_config, run,
+    save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::{Config, ConfigFlags};
@@ -1274,7 +1275,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 77] = [
+const COMMAND_TREE_NAMES: [&str; 80] = [
     "host",
     "wifi",
     "dhcp",
@@ -1355,6 +1356,10 @@ const COMMAND_TREE_NAMES: [&str; 77] = [
     "arping",
     "dhcp-servers",
     "speedtest",
+    // RE8.P3 registers the three system write leaves.
+    "reboot",
+    "factory-reset",
+    "password",
 ];
 
 #[test]
@@ -1827,14 +1832,50 @@ fn test_cli_leds_read_form_parses() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::try_parse_from(argv)?;
 
     // Assert
-    assert!(matches!(cli.command, CliCommand::Leds));
+    assert!(matches!(cli.command, CliCommand::Leds { mode: None }));
     Ok(())
 }
 
 #[test]
-fn test_cli_leds_rejects_a_mode_until_re8() {
-    // Arrange — RE8 registers the `on|off` write form.
+fn test_cli_leds_on_parses_the_write_mode() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
     let argv = ["sagemcom", "leds", "on"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Leds {
+            mode: Some(LedsMode::On)
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_off_parses_the_write_mode() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "leds", "off"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Leds {
+            mode: Some(LedsMode::Off)
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_rejects_an_unknown_mode() {
+    // Arrange
+    let argv = ["sagemcom", "leds", "blink"];
 
     // Act
     let error = Cli::try_parse_from(argv).err();
@@ -2152,6 +2193,77 @@ fn test_cli_system_accounts_parses() -> Result<(), Box<dyn std::error::Error>> {
         }
     ));
     Ok(())
+}
+
+#[test]
+fn test_cli_system_reboot_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "system", "reboot"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::System {
+            command: SystemCommand::Reboot
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_factory_reset_parses_mode() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "system", "factory-reset", "--mode", "Services"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::System {
+            command: SystemCommand::FactoryReset { mode: Some(mode) }
+        } if mode == "Services"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_takes_new_and_optional_old() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom", "system", "password", "--old", "oldpass", "--new", "newpass",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::System {
+            command: SystemCommand::Password {
+                old: Some(old),
+                new,
+            }
+        } if old.expose() == "oldpass" && new.expose() == "newpass"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_requires_new() {
+    // Arrange
+    let argv = ["sagemcom", "system", "password"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
 }
 
 #[test]
