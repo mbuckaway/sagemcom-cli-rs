@@ -9,7 +9,8 @@ file, prepare commands, and review a transcript. That is all.
 the modem accepts a reboot and recovers.
 
 **Applies to:** the repo owner/operator, on the machine with the live modem, once per release
-candidate.
+candidate. **Trigger:** run it only when every epic is complete and the operator is onsite at the
+modem; until then reboot testing is deferred and no agent runs any part of it.
 
 **Companions:** `docs/runbooks/release.md` (the release procedure), `docs/CI-AND-RELEASE.md` §8 (the
 gate this test arms), `docs/PARITY.md` §5.5 (the cutover row),
@@ -36,16 +37,19 @@ The release workflow cannot run it either; it only checks that the operator reco
 ## The rules, up front
 
 1. **Operator only.** If you are an agent, stop. Do not run any command below that reboots or that
-   starts the daemon.
-2. **Run it once per release candidate**, on the exact commit that will be tagged, **after** the
+   starts the daemon — including the §1 pre-flight, which talks to the live modem. An agent may print
+   the commands; the operator runs them.
+2. **Wait for the trigger.** Every epic must be complete and the operator must be onsite at the
+   modem. Reboot testing is deferred until then; a partly-finished port is not a candidate.
+3. **Run it once per release candidate**, on the exact commit that will be tagged, **after** the
    version-bump PR merges and **before** the tag. No merges between this test and the tag.
-3. **Use a test/rotated password and a non-secret read target.** Never commit a real `auth-key`,
+4. **Use a test/rotated password and a non-secret read target.** Never commit a real `auth-key`,
    `pass_hash`, session id, nonce or cookie (`PARITY.md` §5.7).
-4. **Do not retry the reboot request.** The connection drops by design. A retry can reboot twice; the
+5. **Do not retry the reboot request.** The connection drops by design. A retry can reboot twice; the
    library's `ConnectorOnly` policy exists precisely to not resend after the request was sent.
-5. **Have physical access.** If the modem does not come back within ~5 minutes, the recovery is a
+6. **Have physical access.** If the modem does not come back within ~5 minutes, the recovery is a
    power-cycle by hand. Do not run this while you are remote from the device.
-6. **Record the result or the release is blocked.** There is no "probably fine".
+7. **Record the result or the release is blocked.** There is no "probably fine".
 
 ---
 
@@ -71,7 +75,8 @@ The release workflow cannot run it either; it only checks that the operator reco
 - [ ] You know the previous reboot count and uptime; you will compare, not guess.
 - [ ] You have the release ticket open for the transcript.
 
-A quick pre-flight (no reboot, safe for a human; agents may run only this part if asked to prepare):
+A quick pre-flight (no reboot). The operator runs this; an agent may print the commands but must not
+execute them, because they open a session against the live modem:
 
 ```sh
 sagemcom login
@@ -274,7 +279,8 @@ and the test runs again on the new candidate. What is forbidden is tagging anywa
 
 ## 10. Checklist
 
-- [ ] I am the operator. No agent is running this.
+- [ ] I am the operator, every epic is complete, and I am onsite at the modem. No agent is running
+      this.
 - [ ] Candidate SHA is `origin/main` HEAD; binaries built from that SHA; gate green.
 - [ ] Pre-flight login, read, WAN and site all pass.
 - [ ] Pre-state recorded (`reboot_count`, `up_time`, WAN, site).

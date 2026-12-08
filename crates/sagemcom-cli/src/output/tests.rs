@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
 
 use super::{
-    OutputOptions, Where, emit, filter_rows, limit_rows, parse_where, project_fields, redact,
-    render_error, write_stderr, write_stdout,
+    OutputOptions, Where, emit, filter_rows, filter_rows_cow, limit_rows, limit_rows_cow,
+    parse_where, project_fields, project_fields_cow, redact, redact_cow, render_error,
+    write_stderr, write_stdout,
 };
 use crate::cli::{CliError, Format};
 
@@ -890,4 +893,139 @@ fn test_out_float_corpus_is_semantic() -> Result<(), Box<dyn std::error::Error>>
         b"{\"f1\":1e+20,\"f2\":1.0,\"f3\":-0.0,\"f4\":0.12345678901234568,\"s1\":1e-7}\n"
     );
     Ok(())
+}
+
+#[test]
+fn test_redact_cow_clean_value_borrows() {
+    // Arrange — no key ends with a secret suffix.
+    let value = json!({"Name": "router", "Hosts": [{"IPAddress": "192.0.2.1"}]});
+
+    // Act
+    let result = redact_cow(&value);
+
+    // Assert — the common path keeps the caller's value.
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_redact_cow_secret_value_owns() {
+    // Arrange — a nested secret forces a redacted copy.
+    let value = json!({"Networks": [{"Password": "hunter22"}]});
+
+    // Act
+    let result = redact_cow(&value);
+
+    // Assert
+    assert_eq!(
+        result.into_owned(),
+        json!({"Networks": [{"Password": "***"}]})
+    );
+}
+
+#[test]
+fn test_redact_cow_scalar_borrows() {
+    // Arrange — a scalar holds no key to redact.
+    let value = json!("router");
+
+    // Act
+    let result = redact_cow(&value);
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_filter_rows_cow_without_conditions_borrows() {
+    // Arrange
+    let value = json!([{"name": "a"}]);
+
+    // Act
+    let result = filter_rows_cow(&value, &[]);
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_filter_rows_cow_with_conditions_owns() {
+    // Arrange
+    let value = json!([{"name": "a"}, {"name": "b"}]);
+
+    // Act
+    let result = filter_rows_cow(&value, &where_from(&["name=a"]));
+
+    // Assert
+    assert_eq!(result.into_owned(), json!([{"name": "a"}]));
+}
+
+#[test]
+fn test_filter_rows_cow_non_list_borrows() {
+    // Arrange — a filter on a single object keeps it unchanged.
+    let value = json!({"name": "a"});
+
+    // Act
+    let result = filter_rows_cow(&value, &where_from(&["name=a"]));
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_limit_rows_cow_without_limit_borrows() {
+    // Arrange
+    let value = json!([1, 2, 3]);
+
+    // Act
+    let result = limit_rows_cow(&value, None);
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_limit_rows_cow_with_limit_owns() {
+    // Arrange
+    let value = json!([1, 2, 3]);
+
+    // Act
+    let result = limit_rows_cow(&value, Some(2));
+
+    // Assert
+    assert_eq!(result.into_owned(), json!([1, 2]));
+}
+
+#[test]
+fn test_limit_rows_cow_non_list_with_limit_borrows() {
+    // Arrange — a limit applies to a list only.
+    let value = json!({"name": "a"});
+
+    // Act
+    let result = limit_rows_cow(&value, Some(1));
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_project_fields_cow_without_fields_borrows() {
+    // Arrange
+    let value = json!({"name": "a", "ip": "192.0.2.1"});
+
+    // Act
+    let result = project_fields_cow(&value, &[]);
+
+    // Assert
+    assert!(matches!(result, Cow::Borrowed(_)));
+}
+
+#[test]
+fn test_project_fields_cow_with_fields_owns() {
+    // Arrange
+    let value = json!({"name": "a", "ip": "192.0.2.1"});
+
+    // Act
+    let result = project_fields_cow(&value, &["name".to_owned()]);
+
+    // Assert
+    assert_eq!(result.into_owned(), json!({"name": "a"}));
 }

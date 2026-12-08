@@ -61,7 +61,7 @@
                   "Alias": "PRIV1",
                   "SSIDReference": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]",
                   "SSIDAdvertisementEnabled": false,
-                  "Security": {"ModeEnabled": "WPA2_PERSONAL", "KeyPassphrase": ""},
+                  "Security": {"ModeEnabled": "WPA2_PERSONAL", "KeyPassphrase": "hunter22"},
                   "AssociatedDevices": [{"Active": true}, {"Active": false}, {"Active": true}]
                 },
                 {

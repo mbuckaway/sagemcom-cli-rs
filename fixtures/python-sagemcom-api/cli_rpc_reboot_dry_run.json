@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:416 rpc_cmd; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "reboot",
+        "xpath": "Device",
+        "parameters": {"source": "GUI"}
+      }
+    ]
+  }
+}

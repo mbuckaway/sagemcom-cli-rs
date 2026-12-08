@@ -30,8 +30,8 @@ the oracle pins themselves.
 | 04 | [`epic-task-sheets/04-RE4-actions-logs-wan.md`](epic-task-sheets/04-RE4-actions-logs-wan.md) | [`execution-prompts/04-RE4-actions-logs-wan.md`](execution-prompts/04-RE4-actions-logs-wan.md) | `RE4` | P1, P2 | M3 | `merged` | `topic/re4-actions-logs-wan` (deleted) |
 | 05 | [`epic-task-sheets/05-RE5-action-primitive-public-api.md`](epic-task-sheets/05-RE5-action-primitive-public-api.md) | [`execution-prompts/05-RE5-action-primitive-public-api.md`](execution-prompts/05-RE5-action-primitive-public-api.md) | `RE5` | P1, P2 | M3 | `merged` | `topic/re5-action-primitive-public-api` (deleted) |
 | 06 | [`epic-task-sheets/06-RE6-cli-framework.md`](epic-task-sheets/06-RE6-cli-framework.md) | [`execution-prompts/06-RE6-cli-framework.md`](execution-prompts/06-RE6-cli-framework.md) | `RE6` | P1, P2 | M4 | `merged` | `topic/re6-cli-framework` (deleted) |
-| 07 | [`epic-task-sheets/07-RE7-cli-read-surface.md`](epic-task-sheets/07-RE7-cli-read-surface.md) | [`execution-prompts/07-RE7-cli-read-surface.md`](execution-prompts/07-RE7-cli-read-surface.md) | `RE7` | P1, P2, P3 | M4 | `in-progress` | `topic/re7-cli-read-surface` |
-| 08 | [`epic-task-sheets/08-RE8-cli-writes.md`](epic-task-sheets/08-RE8-cli-writes.md) | [`execution-prompts/08-RE8-cli-writes.md`](execution-prompts/08-RE8-cli-writes.md) | `RE8` | P1, P2, P3 | M5 | `pending` | `topic/re8-cli-writes` |
+| 07 | [`epic-task-sheets/07-RE7-cli-read-surface.md`](epic-task-sheets/07-RE7-cli-read-surface.md) | [`execution-prompts/07-RE7-cli-read-surface.md`](execution-prompts/07-RE7-cli-read-surface.md) | `RE7` | P1, P2, P3 | M4 | `merged` | `topic/re7-cli-read-surface` (deleted) |
+| 08 | [`epic-task-sheets/08-RE8-cli-writes.md`](epic-task-sheets/08-RE8-cli-writes.md) | [`execution-prompts/08-RE8-cli-writes.md`](execution-prompts/08-RE8-cli-writes.md) | `RE8` | P1, P2, P3 | M5 | `in-progress` | `topic/re8-cli-writes` |
 | 09 | [`epic-task-sheets/09-RE9-daemon-cli.md`](epic-task-sheets/09-RE9-daemon-cli.md) | [`execution-prompts/09-RE9-daemon-cli.md`](execution-prompts/09-RE9-daemon-cli.md) | `RE9` | P1 | M7 | `pending` | `topic/re9-daemon-cli` |
 | 10 | [`epic-task-sheets/10-RE10-daemon-ladder-inputs.md`](epic-task-sheets/10-RE10-daemon-ladder-inputs.md) | [`execution-prompts/10-RE10-daemon-ladder-inputs.md`](execution-prompts/10-RE10-daemon-ladder-inputs.md) | `RE10` | P1, P2 | M6 | `pending` | `topic/re10-daemon-ladder-inputs` |
 | 11 | [`epic-task-sheets/11-RE11-daemon-runtime-policy.md`](epic-task-sheets/11-RE11-daemon-runtime-policy.md) | [`execution-prompts/11-RE11-daemon-runtime-policy.md`](execution-prompts/11-RE11-daemon-runtime-policy.md) | `RE11` | P1, P2 | M6 | `pending` | `topic/re11-daemon-runtime-policy` |
@@ -56,8 +56,8 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE4` | `merged` | [#20](https://github.com/mbuckaway/sagemcom-cli-rs/pull/20) (squash `1ef5370`, branch deleted) | `yes` (`RE3`) |
 | `RE5` | `merged` | [#21](https://github.com/mbuckaway/sagemcom-cli-rs/pull/21) (squash `89c878a`, branch deleted) | `yes` (`RE1`, `RE3`) |
 | `RE6` | `merged` | [#22](https://github.com/mbuckaway/sagemcom-cli-rs/pull/22) (squash `47acebf`, branch deleted) | `yes` (`RE0`) |
-| `RE7` | `in-progress` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) | `yes` (`RE3`, `RE4`, `RE6`) |
-| `RE8` | `pending` | — | `no` (`RE7`) |
+| `RE7` | `merged` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) (squash `66007db`, branch deleted) | `yes` (`RE3`, `RE4`, `RE6`) |
+| `RE8` | `in-progress` | [#24](https://github.com/mbuckaway/sagemcom-cli-rs/pull/24) | `yes` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
 | `RE10` | `pending` | — | `yes` (`RE0`) |
 | `RE11` | `pending` | — | `no` (`RE3`, `RE4`, `RE10`) |

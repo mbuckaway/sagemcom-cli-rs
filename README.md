@@ -6,11 +6,20 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE6 complete.** The workspace builds, and the `sagemcom` CLI runs `get`, `login` and
-> `logout` over the legacy SHA-512 envelope against a fake modem on loopback, with five output
-> formats (`json`, `pretty`, `jsonl`, `tsv`, `raw`), four-layer config resolution and the XDG session
-> cache. The RE7 read surface is in progress; there are no write commands, no daemon behaviour and
-> no live-modem test yet.
+> **Status: RE8 in progress.** The workspace builds, and the `sagemcom` CLI covers the oracle's
+> 70-command surface: the flat reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`,
+> `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`, `leds`), the group reads
+> (`host show`, `wifi list/show/radios/clients/neighbors`, `dhcp leases/reservations`,
+> `portfw list`, `dmz show`, `firewall show`, `ddns show`, `upnp show`, `diag arp/speedtest-results`,
+> `system logs/accounts`), `login`/`logout`, five output formats (`json`, `pretty`, `jsonl`, `tsv`,
+> `raw`), four-layer config resolution and the XDG session cache. RE8 adds the write surface: the
+> root writes (`set`, `add`, `delete`, `rpc`, `batch`), the group writes
+> (`host rename/set-type/forget`, `wifi set/radio-set/wps/scan`, `dhcp reserve/unreserve/set`,
+> `portfw add/rm/enable/disable`, `dmz set/off`, `firewall level/ping`, `ddns set`, `upnp on/off`,
+> `diag ping/traceroute/nslookup/arping/dhcp-servers/speedtest`, `leds on/off`,
+> `system reboot/factory-reset/password`), every destructive command behind `--yes` and
+> `--dry-run`. There is no daemon behaviour yet. The live-modem reboot test is deferred until every
+> epic is complete and the operator is onsite.
 
 ## Layout
 
@@ -59,17 +68,22 @@ On success the command writes compact JSON plus one newline to stdout and exits 
 writes a `{"error":{...}}` envelope to stderr and exits with a mapped code (for example, 3 for an
 authentication failure and 5 for a transport failure).
 
-The subcommands are `sagemcom get <xpath>`, `sagemcom login` and `sagemcom logout`. The global
-flags are `--host`, `--user`, `--password`, `--output`, `--config`, `--env-file`, `--ca-cert` and
-`--insecure`. The `-o` selector accepts `json` (default), `pretty`, `jsonl`, `tsv` and `raw`.
-Settings resolve from flags, then the environment, then `.env`, then `cli.toml`, then the defaults
-(`192.168.1.1` and `admin`). `login` writes the session to the XDG cache and `logout` clears it.
+The subcommands are the read and write leaves listed above, plus `sagemcom login` and
+`sagemcom logout`. The global flags are `--host`, `--user`, `--password`, `--output`, `--config`,
+`--env-file`, `--ca-cert` and `--insecure`. The `-o` selector accepts `json` (default), `pretty`,
+`jsonl`, `tsv` and `raw`. Settings resolve from flags, then the environment, then `.env`, then
+`cli.toml`, then the defaults (`192.168.1.1` and `admin`). `login` writes the session to the XDG
+cache and `logout` clears it.
 
 WARNING: `sagemcom get` opens a network connection to the host you give it. The default host
 `192.168.1.1` is a real modem on that LAN. Point `--host` at a fake modem on loopback unless you
-mean to read the live device. No command in this repository writes to a modem or reboots one.
+mean to touch the live device. Every write leaf accepts `--dry-run`, which prints the action and
+sends nothing, and every destructive leaf (`delete`, `batch`, `rpc … reboot/reinitialize`,
+`system reboot/factory-reset/password`, the delete leaves) exits 6 without `--yes`. No test writes
+to a live modem or reboots one: the live-modem reboot test is deferred until every epic is complete
+and the operator is onsite.
 
-There are no write commands and no daemon behaviour yet.
+There is no daemon behaviour yet.
 
 ## Quality gate
 
@@ -84,12 +98,16 @@ cargo test --doc --workspace --locked
 
 cargo nextest run -P unit --locked --no-fail-fast
 cargo nextest run -P functional --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 
 cargo deny --locked --config deny.toml check
 cargo audit

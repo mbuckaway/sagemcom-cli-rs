@@ -1,26 +1,38 @@
 // SPDX-License-Identifier: MIT
 
-//! Unit tests for the CLI read-leaf row builders.
+//! Unit tests for the CLI read-leaf row builders and the write helpers.
 //!
 //! Each builder mirrors one oracle projection. A `get_many` leaf keeps the
 //! wire keys, because the client does not decamelize that path; a
-//! `get_value_by_xpath` leaf receives decamelized keys.
+//! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
+//! the value parser and the destructive gate without any HTTP request.
 
 use sagemcom_api::{
-    ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address, WanIpv6Prefix,
-    WanStats, WanStatus, WireError,
+    Action, ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address,
+    WanIpv6Prefix, WanStats, WanStatus, WireError,
 };
 use serde_json::{Value, json};
 
 use super::{
-    accounts_rows, action_error, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
-    describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row, fiber_row,
-    firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value, pm_row,
-    portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
-    run_paths, scalars, status_row, summarize, to_json_value, unwrap_single, upnp_row, voice_row,
-    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, write_private_file,
+    DdnsSetOptions, DhcpSetOptions, DiagProbe, PortfwAddOptions, WifiRadioSetOptions,
+    WifiSetOptions, WriteGate, WriteKind, accounts_rows, action_error, action_method, apply_tail,
+    arp_rows, command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row,
+    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
+    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
+    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    firewall_ping_action, firewall_row, host_ipv4, host_row, host_uid, hosts_read_options,
+    info_row, interface_reference, interface_uid_xpath, is_destructive, is_ipv4_literal, is_truthy,
+    lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value, next_portfw_number,
+    outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value, password_action,
+    pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
+    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, redact_xpath_secrets,
+    reference_tail, reservation_xpath, reserve_action, resolve_host, resolve_wifi, run_paths,
+    scalars, static_addresses_xpath, status_row, summarize, unwrap_single, upnp_off_actions,
+    upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows, wifi_identity,
+    wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts, write_gate, write_payload,
+    write_private_file,
 };
-use crate::cli::CliError;
+use crate::cli::{CliError, ValueKind};
 
 /// Build one `get_many` result from named values.
 fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
@@ -148,6 +160,100 @@ fn test_host_row_type_falls_back_to_the_detected_type() {
 
     // Assert
     assert_eq!(row.get("type"), Some(&json!("PRINTER")));
+}
+
+#[test]
+fn test_hosts_read_options_asks_for_the_interface_capability() {
+    // Act — the oracle asks for `capability-flags.interface` (`cli.py:594-598`).
+    let options = hosts_read_options();
+
+    // Assert
+    assert_eq!(options, json!({"capability-flags": {"interface": true}}));
+}
+
+#[test]
+fn test_raw_host_rows_default_keeps_only_active() {
+    // Arrange
+    let hosts = json!([
+        {"uid": 1, "Active": true},
+        {"uid": 2, "Active": false},
+    ]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, false);
+
+    // Assert
+    assert_eq!(rows, vec![json!({"uid": 1, "Active": true})]);
+}
+
+#[test]
+fn test_raw_host_rows_all_keeps_inactive() {
+    // Arrange
+    let hosts = json!([
+        {"uid": 1, "Active": true},
+        {"uid": 2, "Active": false},
+    ]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, true);
+
+    // Assert
+    assert_eq!(
+        rows,
+        vec![
+            json!({"uid": 1, "Active": true}),
+            json!({"uid": 2, "Active": false}),
+        ]
+    );
+}
+
+#[test]
+fn test_raw_host_rows_absent_active_is_excluded() {
+    // Arrange — the oracle treats a missing `Active` as falsey (`cli.py:597`).
+    let hosts = json!([{"uid": 3}]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, false);
+
+    // Assert
+    assert_eq!(rows, Vec::<Value>::new());
+}
+
+#[test]
+fn test_wire_hosts_decamelizes_the_wire_keys() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the raw host list stays wire-keyed until resolution.
+    let hosts = json!([{
+        "uid": 1,
+        "UserFriendlyName": "laptop",
+        "HostName": "laptop-host",
+        "IPAddress": "192.0.2.10",
+        "PhysAddress": "AA:BB:CC:00:00:01",
+        "Active": true,
+    }]);
+
+    // Act
+    let devices = wire_hosts(&hosts)?;
+
+    // Assert
+    assert_eq!(devices.len(), 1);
+    let host = devices.first().ok_or("one host")?;
+    assert_eq!(host.uid, Some(1));
+    assert_eq!(host.user_friendly_name.as_deref(), Some("laptop"));
+    assert_eq!(host.ip_address.as_deref(), Some("192.0.2.10"));
+    assert_eq!(host.active, Some(true));
+    Ok(())
+}
+
+#[test]
+fn test_wire_hosts_invalid_active_is_a_protocol_error() {
+    // Arrange — a non-boolean `Active` cannot become a `Device`.
+    let hosts = json!([{"uid": 1, "Active": "yes"}]);
+
+    // Act
+    let result = wire_hosts(&hosts);
+
+    // Assert
+    assert!(matches!(result, Err(CliError::Api(ApiError::Protocol(_)))));
 }
 
 // ---------------------------------------------------------------- status
@@ -290,14 +396,14 @@ fn test_status_row_zero_total_memory_is_null() {
 
 #[test]
 fn test_info_row_projects_scalars_and_sections() {
-    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    // Arrange — a raw `get_many` leaf keeps the wire keys.
     let info = json!({
-        "model_name": "FAST3896",
-        "software_version": "sw1.2.3",
-        "memory_status": {"total": 200, "available": 50},
-        "process_status": {"cpu_usage": 12},
-        "temperature_status": {"temperature_sensors": [{"value": 42}]},
-        "logging": {"log_level": 4},
+        "ModelName": "FAST3896",
+        "SoftwareVersion": "sw1.2.3",
+        "MemoryStatus": {"Total": 200, "Available": 50},
+        "ProcessStatus": {"CPUUsage": 12},
+        "TemperatureStatus": {"TemperatureSensors": [{"Value": 42}]},
+        "Logging": {"LogLevel": 4},
     });
 
     // Act
@@ -307,9 +413,9 @@ fn test_info_row_projects_scalars_and_sections() {
     assert_eq!(
         row,
         json!({
-            "model_name": "FAST3896",
-            "software_version": "sw1.2.3",
-            "MemoryStatus": {"total": 200, "available": 50},
+            "ModelName": "FAST3896",
+            "SoftwareVersion": "sw1.2.3",
+            "MemoryStatus": {"Total": 200, "Available": 50},
             "CPUUsage": 12,
             "Temperatures": [42],
         })
@@ -318,10 +424,10 @@ fn test_info_row_projects_scalars_and_sections() {
 
 #[test]
 fn test_info_row_without_processes_omits_the_process_table() {
-    // Arrange — the aggregate always carries `processes`.
+    // Arrange — the aggregate always carries `Processes`.
     let info = json!({
-        "process_status": {
-            "processes": [{"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"}]
+        "ProcessStatus": {
+            "Processes": [{"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"}]
         },
     });
 
@@ -343,10 +449,10 @@ fn test_info_row_without_processes_omits_the_process_table() {
 fn test_info_row_with_processes_adds_the_process_table() {
     // Arrange
     let info = json!({
-        "process_status": {
-            "cpu_usage": 12,
-            "processes": [
-                {"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"},
+        "ProcessStatus": {
+            "CPUUsage": 12,
+            "Processes": [
+                {"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"},
                 {"PID": 12},
             ],
         },
@@ -373,7 +479,7 @@ fn test_info_row_with_processes_adds_the_process_table() {
 #[test]
 fn test_info_row_missing_sections_are_empty_or_null() {
     // Arrange
-    let info = json!({"model_name": "FAST3896"});
+    let info = json!({"ModelName": "FAST3896"});
 
     // Act
     let row = info_row(&info, true);
@@ -382,7 +488,7 @@ fn test_info_row_missing_sections_are_empty_or_null() {
     assert_eq!(
         row,
         json!({
-            "model_name": "FAST3896",
+            "ModelName": "FAST3896",
             "MemoryStatus": null,
             "CPUUsage": null,
             "Temperatures": [],
@@ -433,7 +539,7 @@ fn wan_expected() -> Value {
     json!({
         "status": "UP",
         "ifname": "ppp0",
-        "last_change_secs": 88_255,
+        "link_up_s": 88_255,
         "ipv4": [{
             "IPAddress": "203.0.113.7",
             "SubnetMask": "255.255.255.0",
@@ -497,7 +603,7 @@ fn test_wan_row_empty_lists_keep_empty_arrays_and_null_stats() {
         json!({
             "status": "Down",
             "ifname": null,
-            "last_change_secs": null,
+            "link_up_s": null,
             "ipv4": [],
             "ipv6": [],
             "ipv6_prefixes": [],
@@ -567,41 +673,54 @@ fn test_fiber_row_projects_the_oracle_fields() {
 }
 
 #[test]
-fn test_fiber_row_absent_module_is_all_null() {
-    // Arrange — an absent optical module reads as an empty object.
+fn test_fiber_row_absent_module_is_an_empty_object() {
+    // Arrange — an absent optical module renders nothing (`cli.py:920-957`).
+    // Act
+    let row = fiber_row(None, Some(&json!({"GponState": "OPERATION"})));
+
+    // Assert
+    assert_eq!(row, json!({}));
+}
+
+#[test]
+fn test_fiber_row_null_module_is_an_empty_object() {
+    // Arrange — a present null value is still no module.
+    // Act
+    let row = fiber_row(Some(&Value::Null), None);
+
+    // Assert
+    assert_eq!(row, json!({}));
+}
+
+#[test]
+fn test_fiber_row_non_object_module_projects_null_fields() {
+    // Arrange — a scalar is not a module object.
+    let optical = json!("up");
+
+    // Act
+    let row = fiber_row(Some(&optical), None);
+
+    // Assert
+    assert_eq!(row.get("status"), Some(&Value::Null));
+}
+
+#[test]
+fn test_fiber_row_empty_optical_object_is_an_empty_object() {
+    // Arrange — a module that reports no field is the same as no module.
     let optical = json!({});
     let g988 = json!({});
 
     // Act
     let row = fiber_row(Some(&optical), Some(&g988));
 
-    // Assert
-    assert_eq!(
-        row,
-        json!({
-            "status": null,
-            "alarm": null,
-            "rx_dbm": null,
-            "tx_dbm": null,
-            "temp_c": null,
-            "voltage_v": null,
-            "bias_ma": null,
-            "vendor": null,
-            "part": null,
-            "last_change_s": null,
-            "onu_state": null,
-            "onu_mode": null,
-            "olt_vendor": null,
-            "onu_serial": null,
-            "images": [],
-        })
-    );
+    // Assert — the all-null object is not emitted.
+    assert_eq!(row, json!({}));
 }
 
 #[test]
 fn test_fiber_row_invalid_hex_returns_the_value() {
-    // Arrange
-    let optical = json!({});
+    // Arrange — a present optical module keeps its G.988 companions.
+    let optical = json!({"Status": "UP"});
     let g988 = json!({
         "General": {"OltG": {"OltVendorId": "zz"}},
         "EquipmentManagement": {"SoftwareImages": [{"Version": "nothex"}]},
@@ -711,20 +830,20 @@ fn test_lan_row_absent_sections_keep_null_fields() {
 
 #[test]
 fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
-    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    // Arrange — a raw `get_many` leaf keeps the wire keys.
     let dns = json!({
-        "client": {
-            "host_name": "router",
-            "local_domains": "lan",
-            "servers": [{
-                "alias": "Cloudflare",
-                "enable": true,
-                "status": "Enabled",
-                "dns_server": "1.1.1.1",
-                "type": "Static",
+        "Client": {
+            "HostName": "router",
+            "LocalDomains": "lan",
+            "Servers": [{
+                "Alias": "Cloudflare",
+                "Enable": true,
+                "Status": "Enabled",
+                "DNSServer": "1.1.1.1",
+                "Type": "Static",
             }],
         },
-        "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+        "Relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
     });
 
     // Act
@@ -743,7 +862,7 @@ fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
                 "DNSServer": "1.1.1.1",
                 "Type": "Static",
             }],
-            "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+            "relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
         })
     );
 }
@@ -1255,7 +1374,7 @@ fn test_wifi_rows_projects_the_oracle_fields() {
 }
 
 #[test]
-fn test_wifi_rows_missing_radio_leaves_the_radio_fields_null() {
+fn test_wifi_rows_missing_radio_omits_the_radio_fields() {
     // Arrange — `RADIO_ABSENT` is not in the radio table, so no radio is invented.
     let values = named(&[
         (
@@ -1281,22 +1400,18 @@ fn test_wifi_rows_missing_radio_leaves_the_radio_fields_null() {
     // Act
     let rows = wifi_rows(&values);
 
-    // Assert
+    // Assert — the four radio keys are absent, not null.
     assert_eq!(
         Value::Array(rows),
         json!([{
             "alias": "A",
             "ap": "P",
-            "radio": null,
-            "band": null,
             "ssid": "x",
             "enabled": null,
             "status": null,
             "hidden": false,
             "security": null,
             "password": null,
-            "channel": null,
-            "bandwidth": null,
             "clients": 0,
             "bssid": null,
         }])
@@ -1372,6 +1487,52 @@ fn test_resolve_wifi_matches_the_ssid_name() {
 
     // Assert
     assert_eq!(resolved, Ok(rows[0].clone()));
+}
+
+#[test]
+fn test_wifi_identity_returns_the_alias() {
+    // Arrange
+    let row = json!({"alias": "WL_PRIV_5G"});
+
+    // Act
+    let alias = wifi_identity(&row, "alias", "alias");
+
+    // Assert
+    assert_eq!(alias, Ok("WL_PRIV_5G"));
+}
+
+#[test]
+fn test_wifi_identity_missing_is_a_protocol_error() {
+    // Arrange — a null field is the projected sentinel, not an alias.
+    let row = json!({"alias": null});
+
+    // Act
+    let error = wifi_identity(&row, "alias", "alias").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "wifi network has no alias".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_wifi_identity_empty_is_a_protocol_error() {
+    // Arrange — an empty string is the other sentinel boundary.
+    let row = json!({"ap": ""});
+
+    // Act
+    let error = wifi_identity(&row, "ap", "access-point alias").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "wifi network has no access-point alias".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -2227,41 +2388,6 @@ fn test_redact_log_text_keeps_a_line_with_two_non_secret_keys() {
 }
 
 #[test]
-fn test_to_json_value_serializes_a_value() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let value = json!({"uid": 1, "name": "laptop"});
-
-    // Act
-    let result = to_json_value(&value, "host")?;
-
-    // Assert
-    assert_eq!(result, json!({"uid": 1, "name": "laptop"}));
-    Ok(())
-}
-
-#[test]
-fn test_to_json_value_failure_is_a_protocol_error() {
-    // Arrange — this value fails serialization by contract.
-    struct FailingValue;
-
-    impl serde::Serialize for FailingValue {
-        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-            Err(<S::Error as serde::ser::Error>::custom("boom"))
-        }
-    }
-
-    // Act
-    let error = to_json_value(&FailingValue, "host");
-
-    // Assert
-    assert!(matches!(
-        error,
-        Err(CliError::Api(ApiError::Protocol(message)))
-            if message.starts_with("cannot serialize host")
-    ));
-}
-
-#[test]
 fn test_write_private_file_narrows_an_existing_file_to_0600()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — a pre-existing file keeps its inode, so the open mode is not enough.
@@ -2852,8 +2978,10 @@ const READ_LEAVES: [&str; 33] = [
     "system accounts",
 ];
 
-/// Set the 35 write leaves that RE8 owns and that stay unregistered
-/// (`PARITY.md` §4.2, §4.3).
+/// Set the 35 write leaves that RE8 owns (`PARITY.md` §4.2, §4.3).
+///
+/// RE8.P1 registers the five raw tools; the group and system writes follow in
+/// later tasks.
 const WRITE_LEAVES: [&str; 35] = [
     "set",
     "add",
@@ -2927,6 +3055,100 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
     ("diag speedtest-results", "test_cli_diag_speedtest_results"),
     ("system logs", "test_cli_system_logs"),
     ("system accounts", "test_cli_system_accounts"),
+];
+
+/// Map every registered write leaf to the functional test that proves it
+/// (`PARITY.md` §4.2, §4.3).
+const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
+    ("set", "test_cli_set_str_emits_a_string_set_value"),
+    ("add", "test_cli_add_emits_an_add_child_action"),
+    (
+        "delete",
+        "test_cli_delete_with_yes_sends_exactly_one_action",
+    ),
+    ("rpc", "test_cli_rpc_key_value_parameters"),
+    ("batch", "test_cli_batch_reports_per_action_outcomes"),
+    ("host rename", "test_cli_host_rename_sets_the_friendly_name"),
+    (
+        "host set-type",
+        "test_cli_host_set_type_sets_the_device_type",
+    ),
+    ("host forget", "test_cli_host_forget_deletes_the_host"),
+    (
+        "wifi set",
+        "test_cli_wifi_set_sends_only_the_supplied_parameters",
+    ),
+    (
+        "wifi radio-set",
+        "test_cli_wifi_radio_set_auto_channel_sets_the_auto_flag",
+    ),
+    (
+        "wifi wps",
+        "test_cli_wifi_wps_starts_wps_on_the_access_point",
+    ),
+    ("wifi scan", "test_cli_wifi_scan_returns_the_scan_action"),
+    (
+        "dhcp reserve",
+        "test_cli_dhcp_reserve_adds_a_static_address",
+    ),
+    (
+        "dhcp unreserve",
+        "test_cli_dhcp_unreserve_deletes_the_reservation",
+    ),
+    ("dhcp set", "test_cli_dhcp_set_sends_the_pool_changes"),
+    ("portfw add", "test_cli_portfw_add_creates_the_rule"),
+    ("portfw rm", "test_cli_portfw_rm_deletes_the_rules"),
+    (
+        "portfw enable",
+        "test_cli_portfw_enable_sets_the_enable_flag",
+    ),
+    (
+        "portfw disable",
+        "test_cli_portfw_disable_clears_the_enable_flag",
+    ),
+    ("dmz set", "test_cli_dmz_set_enables_the_dmz"),
+    ("dmz off", "test_cli_dmz_off_disables_the_dmz"),
+    (
+        "firewall level",
+        "test_cli_firewall_level_canonicalises_advanced",
+    ),
+    (
+        "firewall ping",
+        "test_cli_firewall_ping_sets_the_interface_flag",
+    ),
+    ("ddns set", "test_cli_ddns_set_sends_the_client_changes"),
+    ("upnp on", "test_cli_upnp_on_enables_upnp"),
+    ("upnp off", "test_cli_upnp_off_disables_upnp"),
+    ("diag ping", "test_cli_diag_ping_sends_the_ping_rpc"),
+    (
+        "diag traceroute",
+        "test_cli_diag_traceroute_sends_the_trace_route_rpc",
+    ),
+    (
+        "diag nslookup",
+        "test_cli_diag_nslookup_sends_the_nslookup_rpc",
+    ),
+    ("diag arping", "test_cli_diag_arping_sends_the_arping_rpc"),
+    (
+        "diag dhcp-servers",
+        "test_cli_diag_dhcp_servers_sends_the_dhcp_server_list_rpc",
+    ),
+    (
+        "diag speedtest",
+        "test_cli_diag_speedtest_sends_the_speed_test_rpc",
+    ),
+    (
+        "system reboot",
+        "test_cli_system_reboot_with_yes_sends_one_reboot_action",
+    ),
+    (
+        "system factory-reset",
+        "test_cli_system_factory_reset_with_yes_sends_one_reinitialize",
+    ),
+    (
+        "system password",
+        "test_cli_system_password_with_yes_sends_one_change_clear_password",
+    ),
 ];
 
 /// Set the functional test source, checked for every named test.
@@ -3003,20 +3225,27 @@ fn test_commands_leaf_rows_lists_every_read_leaf() {
     assert_eq!(registered, expected);
 }
 
-#[test]
-fn test_commands_leaf_rows_excludes_every_write_leaf() {
-    // Arrange
-    let paths = leaf_paths();
-
-    // Act
-    let writes: Vec<&str> = WRITE_LEAVES
-        .iter()
-        .copied()
-        .filter(|leaf| paths.iter().any(|path| path == leaf))
+/// Return the registered write leaves of the clap tree, sorted.
+fn registered_write_leaves() -> Vec<String> {
+    let mut registered: Vec<String> = leaf_paths()
+        .into_iter()
+        .filter(|path| WRITE_LEAVES.contains(&path.as_str()))
         .collect();
+    registered.sort();
+    registered
+}
+
+#[test]
+fn test_commands_leaf_rows_lists_every_registered_write_leaf() {
+    // Arrange
+    let mut expected: Vec<String> = WRITE_LEAVES.iter().map(|leaf| (*leaf).to_owned()).collect();
+    expected.sort();
+
+    // Act — the clap tree is the source of truth, not the table itself.
+    let registered = registered_write_leaves();
 
     // Assert
-    assert_eq!(writes, Vec::<&str>::new());
+    assert_eq!(registered, expected);
 }
 
 #[test]
@@ -3025,6 +3254,7 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
     let allowed: Vec<String> = READ_LEAVES
         .iter()
         .copied()
+        .chain(WRITE_LEAVES)
         .chain(["login", "logout"])
         .map(str::to_owned)
         .collect();
@@ -3037,6 +3267,35 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
 
     // Assert
     assert_eq!(unexpected, Vec::<String>::new());
+}
+
+#[test]
+fn test_write_leaf_table_covers_every_registered_write_leaf() {
+    // Arrange — the unit table must equal the leaves the clap tree registers.
+    let expected = registered_write_leaves();
+
+    // Act
+    let mut mapped: Vec<String> = WRITE_LEAF_TESTS
+        .iter()
+        .map(|(leaf, _)| (*leaf).to_owned())
+        .collect();
+    mapped.sort();
+
+    // Assert
+    assert_eq!(mapped, expected);
+}
+
+#[test]
+fn test_write_leaf_table_names_an_existing_functional_test() {
+    // Arrange
+    let missing: Vec<&str> = WRITE_LEAF_TESTS
+        .iter()
+        .map(|(_, test)| *test)
+        .filter(|test| !FUNCTIONAL_SOURCE.contains(&format!("fn {test}(")))
+        .collect();
+
+    // Act and Assert
+    assert_eq!(missing, Vec::<&str>::new());
 }
 
 #[test]
@@ -3216,4 +3475,2121 @@ fn test_command_row_omits_an_inherited_option() {
 
     // Assert
     assert_eq!(row.get("opts"), Some(&json!(["--raw"])));
+}
+
+// ---------------------------------------------------------------- write helpers
+
+/// Build one successful non-`getValue` outcome.
+fn write_outcome(method: &str, xpath: &str, parameters: Value) -> ActionOutcome {
+    ActionOutcome {
+        method: method.to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: true,
+        value: None,
+        parameters: Some(parameters),
+        capability: None,
+        error: None,
+    }
+}
+
+/// Build one failed non-`getValue` outcome.
+fn failed_write_outcome(method: &str, xpath: &str) -> ActionOutcome {
+    ActionOutcome {
+        method: method.to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: false,
+        value: None,
+        parameters: None,
+        capability: None,
+        error: Some(WireError {
+            code: Some(16_777_221),
+            description: Some("XMO_UNKNOWN_PATH_ERR".to_owned()),
+        }),
+    }
+}
+
+#[test]
+fn test_parse_value_str_keeps_the_text_even_when_it_looks_numeric() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Str);
+
+    // Assert
+    assert_eq!(value, Ok(json!("5")));
+}
+
+#[test]
+fn test_parse_value_int_parses_a_number() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(value, Ok(json!(5)));
+}
+
+#[test]
+fn test_parse_value_int_accepts_the_i64_bounds() {
+    // Arrange — the oracle's Python int is unbounded; the JSON number is i64.
+    let raw = ["-9223372036854775808", "9223372036854775807"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Int))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(-9_223_372_036_854_775_808_i64)),
+            Ok(json!(9_223_372_036_854_775_807_u64)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_int_rejects_text() {
+    // Arrange
+    let raw = "x";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(value, Err(CliError::Usage("not an integer: x".to_owned())));
+}
+
+#[test]
+fn test_parse_value_int_rejects_an_overflow() {
+    // Arrange
+    let raw = "9223372036854775808";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Int);
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage(
+            "not an integer: 9223372036854775808".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_parse_value_bool_accepts_the_true_words_case_insensitively() {
+    // Arrange
+    let raw = ["1", "true", "yes", "on", "TRUE"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Bool))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Ok(json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_bool_accepts_the_false_words() {
+    // Arrange
+    let raw = ["0", "false", "no", "off", "Off"];
+
+    // Act
+    let values: Vec<Result<Value, CliError>> = raw
+        .iter()
+        .map(|raw| parse_value(raw, ValueKind::Bool))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        values,
+        [
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+            Ok(json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_parse_value_bool_rejects_other_text() {
+    // Arrange
+    let raw = "maybe";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Bool);
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage("not a boolean: maybe".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_value_json_parses_an_object() {
+    // Arrange
+    let raw = r#"{"a":1}"#;
+
+    // Act
+    let value = parse_value(raw, ValueKind::Json);
+
+    // Assert
+    assert_eq!(value, Ok(json!({"a": 1})));
+}
+
+#[test]
+fn test_parse_value_json_rejects_malformed_text() {
+    // Arrange
+    let raw = "{bad";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Json);
+
+    // Assert
+    assert!(matches!(value, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_parse_value_auto_parses_a_json_literal() {
+    // Arrange — auto tries JSON first, so `true` is a boolean.
+    let raw = "true";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!(true)));
+}
+
+#[test]
+fn test_parse_value_auto_parses_a_json_number() {
+    // Arrange
+    let raw = "5";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!(5)));
+}
+
+#[test]
+fn test_parse_value_auto_keeps_plain_text() {
+    // Arrange
+    let raw = "hello";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!("hello")));
+}
+
+#[test]
+fn test_parse_value_auto_empty_text_is_an_empty_string() {
+    // Arrange
+    let raw = "";
+
+    // Act
+    let value = parse_value(raw, ValueKind::Auto);
+
+    // Assert
+    assert_eq!(value, Ok(json!("")));
+}
+
+#[test]
+fn test_is_destructive_names_the_three_gated_methods() {
+    // Arrange
+    let methods = [
+        "deleteChild",
+        "reboot",
+        "reinitialize",
+        "setValue",
+        "nslookup",
+    ];
+
+    // Act
+    let flags: Vec<bool> = methods
+        .iter()
+        .map(|method| is_destructive(method))
+        .collect();
+
+    // Assert
+    assert_eq!(flags, [true, true, true, false, false]);
+}
+
+#[test]
+fn test_write_gate_dry_run_previews_before_the_yes_check() {
+    // Arrange — a destructive action without `--yes` still previews.
+    let actions = vec![Action::delete_child("Device/NAT/PortMappings/PortMapping")];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "delete".to_owned(),
+        requires_confirmation: false,
+        kind: WriteKind::Delete,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "deleteChild",
+                "xpath": "Device/NAT/PortMappings/PortMapping",
+            }],
+        })))
+    );
+}
+
+#[test]
+fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
+    // Arrange
+    let actions = vec![Action::delete_child("Device/NAT/PortMappings/PortMapping")];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "delete".to_owned(),
+        requires_confirmation: false,
+        kind: WriteKind::Delete,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "delete is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "deleteChild",
+                "xpath": "Device/NAT/PortMappings/PortMapping",
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_destructive_action_with_yes_passes() {
+    // Arrange
+    let actions = vec![Action::rpc(
+        Some("Device"),
+        "reboot",
+        Some(json!({"source": "GUI"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: true,
+        what: "reboot".to_owned(),
+        requires_confirmation: false,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_non_destructive_action_without_yes_passes() {
+    // Arrange
+    let actions = vec![Action::set_value("Device/Firewall/Config", json!("HIGH"))];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "set".to_owned(),
+        requires_confirmation: false,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error() {
+    // Arrange — the oracle's batch error carries no action list.
+    let actions = vec![
+        Action::set_value("Device/Firewall/Config", json!("HIGH")),
+        Action::delete_child("Device/NAT/PortMappings/PortMapping"),
+    ];
+    // The kind, not the label, selects the batch message.
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "mixed batch".to_owned(),
+        requires_confirmation: false,
+        kind: WriteKind::Batch,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "batch contains destructive actions; re-run with --yes".to_owned(),
+            actions: None,
+        })
+    );
+}
+
+#[test]
+fn test_write_payload_ok_without_parameters_is_just_ok() {
+    // Arrange
+    let outcomes = [write_outcome(
+        "deleteChild",
+        "Device/NAT/PortMappings/PortMapping",
+        json!({}),
+    )];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(payload, Ok(json!({"ok": true})));
+}
+
+#[test]
+fn test_write_payload_single_parameter_is_the_result() {
+    // Arrange
+    let outcomes = [write_outcome("reboot", "Device", json!({"source": "GUI"}))];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Ok(json!({"ok": true, "result": {"source": "GUI"}}))
+    );
+}
+
+#[test]
+fn test_write_payload_two_parameters_are_a_result_list() {
+    // Arrange
+    let outcomes = [
+        write_outcome("setValue", "Device/A", json!({"value": "a"})),
+        write_outcome("setValue", "Device/B", json!({"value": "b"})),
+    ];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Ok(json!({"ok": true, "result": [{"value": "a"}, {"value": "b"}]}))
+    );
+}
+
+#[test]
+fn test_write_payload_failed_action_is_a_router_error() {
+    // Arrange
+    let outcomes = [failed_write_outcome("deleteChild", "Device/NoSuchChild")];
+
+    // Act
+    let payload = write_payload(&outcomes);
+
+    // Assert
+    assert_eq!(
+        payload,
+        Err(CliError::Api(ApiError::Router(RouterError {
+            description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/NoSuchChild".to_owned()),
+        })))
+    );
+}
+
+#[test]
+fn test_outcome_row_set_value_carries_its_parameters() {
+    // Arrange
+    let outcome = write_outcome("setValue", "Device/Firewall/Config", json!({}));
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Firewall/Config",
+            "ok": true,
+            "parameters": {},
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_get_value_carries_its_value() {
+    // Arrange
+    let outcome = ok_outcome("Device/DeviceInfo", json!("UP"));
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "getValue",
+            "xpath": "Device/DeviceInfo",
+            "ok": true,
+            "value": "UP",
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_failed_action_carries_the_error() {
+    // Arrange
+    let outcome = failed_write_outcome("deleteChild", "Device/NoSuchChild");
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "method": "deleteChild",
+            "xpath": "Device/NoSuchChild",
+            "ok": false,
+            "error": {"code": 16_777_221, "description": "XMO_UNKNOWN_PATH_ERR"},
+        })
+    );
+}
+
+#[test]
+fn test_outcome_row_rpc_without_an_xpath_renders_null() {
+    // Arrange
+    let outcome = ActionOutcome {
+        method: "ping".to_owned(),
+        xpath: None,
+        ok: true,
+        value: None,
+        parameters: Some(json!({})),
+        capability: None,
+        error: None,
+    };
+
+    // Act
+    let row = outcome_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"method": "ping", "xpath": null, "ok": true, "parameters": {}})
+    );
+}
+
+#[test]
+fn test_parse_kv_builds_auto_parsed_parameters() {
+    // Arrange
+    let pairs = ["Host=example.com".to_owned(), "Port=53".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(parameters, Ok(json!({"Host": "example.com", "Port": 53})));
+}
+
+#[test]
+fn test_parse_kv_keeps_an_empty_value() {
+    // Arrange
+    let pairs = ["Host=".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(parameters, Ok(json!({"Host": ""})));
+}
+
+#[test]
+fn test_parse_kv_rejects_a_pair_without_equals() {
+    // Arrange
+    let pairs = ["Host".to_owned()];
+
+    // Act
+    let parameters = parse_kv(&pairs);
+
+    // Assert
+    assert_eq!(
+        parameters,
+        Err(CliError::Usage("expected key=value, got Host".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_batch_actions_builds_every_action_kind() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!([
+        {
+            "method": "getValue",
+            "xpath": "Device/DeviceInfo",
+            "options": {"capability-flags": {"interface": true}},
+        },
+        {
+            "method": "setValue",
+            "xpath": "Device/X",
+            "parameters": {"value": "5"},
+            "options": {"write-option": true},
+        },
+        {
+            "method": "addChild",
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {"value": {"Host": {}}, "uid": 3},
+        },
+        {"method": "deleteChild", "xpath": "Device/Y"},
+        {"method": "nslookup", "xpath": "Device", "parameters": {"Host": "example.com"}},
+    ]);
+
+    // Act
+    let actions = parse_batch_actions(&value)?;
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&actions)?,
+        json!([
+            {
+                "method": "getValue",
+                "xpath": "Device/DeviceInfo",
+                "options": {"capability-flags": {"interface": true}},
+            },
+            {
+                "method": "setValue",
+                "xpath": "Device/X",
+                "parameters": {"value": "5"},
+                "options": {"write-option": true},
+            },
+            {
+                "method": "addChild",
+                "xpath": "Device/Hosts/Hosts",
+                "parameters": {"value": {"Host": {}}, "uid": 3},
+            },
+            {"method": "deleteChild", "xpath": "Device/Y"},
+            {"method": "nslookup", "xpath": "Device", "parameters": {"Host": "example.com"}},
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_a_non_array() {
+    // Arrange
+    let value = json!({"method": "setValue"});
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "batch input must be a JSON array of actions".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_an_action_without_a_method() {
+    // Arrange
+    let value = json!([{"xpath": "Device/X"}]);
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert!(matches!(actions, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_parse_batch_actions_rejects_a_set_value_without_a_value() {
+    // Arrange
+    let value = json!([{"method": "setValue", "xpath": "Device/X"}]);
+
+    // Act
+    let actions = parse_batch_actions(&value);
+
+    // Assert
+    assert!(matches!(actions, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_action_method_names_every_action_variant() {
+    // Arrange
+    let actions = [
+        Action::get_value("Device/X"),
+        Action::set_value("Device/X", json!(1)),
+        Action::add_child("Device/X", json!({}), None),
+        Action::delete_child("Device/X"),
+        Action::rpc(Some("Device"), "nslookup", None),
+        Action::login("admin", false),
+        Action::logout(),
+    ];
+
+    // Act
+    let methods: Vec<&str> = actions.iter().map(action_method).collect();
+
+    // Assert
+    assert_eq!(
+        methods,
+        [
+            "getValue",
+            "setValue",
+            "addChild",
+            "deleteChild",
+            "nslookup",
+            "logIn",
+            "logOut",
+        ]
+    );
+}
+
+// ---------------------------------------------------------------- RE8.P2 helpers
+
+#[test]
+fn test_quote_predicate_drops_double_quotes() {
+    // Arrange
+    let value = "a\"b";
+
+    // Act
+    let quoted = quote_predicate(value);
+
+    // Assert
+    assert_eq!(quoted, "\"ab\"");
+}
+
+#[test]
+fn test_host_uid_returns_the_uid() {
+    // Arrange
+    let host = Device {
+        uid: Some(7),
+        ..Device::default()
+    };
+
+    // Act
+    let uid = host_uid(&host);
+
+    // Assert
+    assert_eq!(uid, Ok(7));
+}
+
+#[test]
+fn test_host_uid_missing_is_a_protocol_error() {
+    // Arrange
+    let host = Device::default();
+
+    // Act
+    let error = host_uid(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no uid".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_ipv4_returns_the_address() {
+    // Arrange
+    let host = Device {
+        ip_address: Some("192.0.2.10".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let address = host_ipv4(&host);
+
+    // Assert
+    assert_eq!(address, Ok("192.0.2.10"));
+}
+
+#[test]
+fn test_host_ipv4_missing_is_a_protocol_error() {
+    // Arrange
+    let host = Device::default();
+
+    // Act
+    let error = host_ipv4(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no IPv4 address".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_ipv4_empty_is_a_protocol_error() {
+    // Arrange — an empty address is the other sentinel boundary.
+    let host = Device {
+        ip_address: Some(String::new()),
+        ..Device::default()
+    };
+
+    // Act
+    let error = host_ipv4(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no IPv4 address".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_mac_for_reservation_upper_cases_and_uses_colons() {
+    // Arrange
+    let mac = "aa-bb-cc-00-00-01";
+
+    // Act
+    let normalized = mac_for_reservation(mac);
+
+    // Assert
+    assert_eq!(normalized, "AA:BB:CC:00:00:01");
+}
+
+#[test]
+fn test_is_ipv4_literal_accepts_a_dotted_quad() {
+    // Arrange
+    let text = "192.0.2.10";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_three_parts() {
+    // Arrange
+    let text = "192.0.2";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_letters() {
+    // Arrange
+    let text = "a.b.c.d";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_an_empty_octet() {
+    // Arrange
+    let text = "192..2.10";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_five_parts() {
+    // Arrange
+    let text = "192.0.2.10.1";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_parse_port_range_single_port_uses_it_for_both_bounds() {
+    // Arrange
+    let spec = "443";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((443, 443)));
+}
+
+#[test]
+fn test_parse_port_range_reads_a_range() {
+    // Arrange
+    let spec = "5000-5010";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((5000, 5010)));
+}
+
+#[test]
+fn test_parse_port_range_open_end_uses_the_start() {
+    // Arrange
+    let spec = "5000-";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((5000, 5000)));
+}
+
+#[test]
+fn test_parse_port_range_non_integer_is_usage() {
+    // Arrange
+    let spec = "web";
+
+    // Act
+    let error = parse_port_range(spec).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Usage("not an integer: web".to_owned()))
+    );
+}
+
+/// Build one port-mapping array with the given aliases.
+fn mapping_aliases(aliases: &[&str]) -> Value {
+    Value::Array(
+        aliases
+            .iter()
+            .map(|alias| json!({"Alias": alias}))
+            .collect(),
+    )
+}
+
+#[test]
+fn test_next_portfw_number_after_one_rule_is_two() {
+    // Arrange
+    let mappings = mapping_aliases(&["PORTFW_RULE_1", "DMZ"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 2);
+}
+
+#[test]
+fn test_next_portfw_number_without_a_rule_is_one() {
+    // Arrange
+    let mappings = mapping_aliases(&["DMZ", "UPNP_1"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 1);
+}
+
+#[test]
+fn test_next_portfw_number_ignores_an_unparseable_alias() {
+    // Arrange
+    let mappings = mapping_aliases(&["PORTFW_RULE_x", "PORTFW_RULE_4"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 5);
+}
+
+/// Build the default `portfw add` options.
+fn add_options() -> PortfwAddOptions {
+    PortfwAddOptions {
+        ip: "192.0.2.10".to_owned(),
+        ext_port: "443".to_owned(),
+        proto: "BOTH".to_owned(),
+        ..PortfwAddOptions::default()
+    }
+}
+
+#[test]
+fn test_portfw_rule_projects_the_oracle_fields() {
+    // Arrange
+    let options = add_options();
+    let mappings = mapping_aliases(&["PORTFW_RULE_1"]);
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &mappings);
+
+    // Assert
+    assert_eq!(
+        rule,
+        Ok(json!({
+            "Enable": true,
+            "Service": "",
+            "Protocol": "BOTH",
+            "RemoteHost": "",
+            "InternalClient": "192.0.2.10",
+            "ExternalPort": 443,
+            "ExternalPortEndRange": 443,
+            "InternalPort": 443,
+            "ExternalInterface": "Device/IP/Interfaces/Interface[IP_DATA]",
+            "Alias": "PORTFW_RULE_2",
+        }))
+    );
+}
+
+#[test]
+fn test_portfw_rule_defaults_the_internal_port_to_the_start() {
+    // Arrange
+    let options = PortfwAddOptions {
+        ext_port: "5000-5010".to_owned(),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("InternalPort").cloned()),
+        Ok(Some(json!(5000)))
+    );
+}
+
+#[test]
+fn test_portfw_rule_keeps_an_explicit_internal_port() {
+    // Arrange
+    let options = PortfwAddOptions {
+        int_port: Some(8443),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("InternalPort").cloned()),
+        Ok(Some(json!(8443)))
+    );
+}
+
+#[test]
+fn test_portfw_rule_omits_an_empty_description() {
+    // Arrange
+    let options = add_options();
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(rule.map(|rule| rule.get("Description").cloned()), Ok(None));
+}
+
+#[test]
+fn test_portfw_rule_keeps_a_description() {
+    // Arrange
+    let options = PortfwAddOptions {
+        desc: "web".to_owned(),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("Description").cloned()),
+        Ok(Some(json!("web")))
+    );
+}
+
+#[test]
+fn test_portfw_rule_disabled_and_upper_cases_the_proto() {
+    // Arrange
+    let options = PortfwAddOptions {
+        proto: "tcp".to_owned(),
+        disabled: true,
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| (rule.get("Enable").cloned(), rule.get("Protocol").cloned())),
+        Ok((Some(json!(false)), Some(json!("TCP"))))
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_sends_only_the_supplied_parameters() {
+    // Arrange
+    let options = WifiSetOptions {
+        ssid: Some("home".to_owned()),
+        ..WifiSetOptions::default()
+    };
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]/SSID",
+            json!("home")
+        )]
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_builds_every_option() {
+    // Arrange
+    let options = WifiSetOptions {
+        ssid: Some("home".to_owned()),
+        password: Some("secret".to_owned()),
+        security: Some("wpa2_personal".to_owned()),
+        enable: Some(true),
+        hidden: Some(true),
+        isolation: Some(false),
+        wps: Some(true),
+    };
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    let ssid = "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]";
+    let ap = "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]";
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(&format!("{ssid}/SSID"), json!("home")),
+            Action::set_value(&format!("{ap}/Security/KeyPassphrase"), json!("secret")),
+            Action::set_value(
+                &format!("{ap}/Security/ModeEnabled"),
+                json!("WPA2_PERSONAL")
+            ),
+            Action::set_value(&format!("{ssid}/Enable"), json!(true)),
+            Action::set_value(&format!("{ap}/SSIDAdvertisementEnabled"), json!(false)),
+            Action::set_value(&format!("{ap}/IsolationEnable"), json!(false)),
+            Action::set_value(&format!("{ap}/WPS/Enable"), json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = WifiSetOptions::default();
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+#[test]
+fn test_radio_set_actions_auto_channel_sets_the_auto_flag() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("auto".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/AutoChannelEnable",
+            json!(true)
+        )])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_numeric_channel_clears_the_auto_flag() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("36".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(
+                "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/AutoChannelEnable",
+                json!(false)
+            ),
+            Action::set_value(
+                "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/Channel",
+                json!(36)
+            ),
+        ])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_non_integer_channel_is_usage() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("wide".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let error = radio_set_actions("RADIO5G", &options).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Usage("not an integer: wide".to_owned()))
+    );
+}
+
+#[test]
+fn test_radio_set_actions_bandwidth_enable_and_power() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        bandwidth: Some("80mhz".to_owned()),
+        enable: Some(false),
+        power: Some(-1),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    let radio = "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]";
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(
+                &format!("{radio}/OperatingChannelBandwidth"),
+                json!("80MHZ")
+            ),
+            Action::set_value(&format!("{radio}/Enable"), json!(false)),
+            Action::set_value(&format!("{radio}/TransmitPower"), json!(-1)),
+        ])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = WifiRadioSetOptions::default();
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_dhcp_set_actions_projects_every_option() {
+    // Arrange
+    let options = DhcpSetOptions {
+        enable: Some(true),
+        start: Some("192.0.2.100".to_owned()),
+        end: Some("192.0.2.200".to_owned()),
+        lease_time: Some(3600),
+        dns: Some("192.0.2.53".to_owned()),
+        domain: Some("example.test".to_owned()),
+    };
+    let pool = r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]"#;
+
+    // Act
+    let actions = dhcp_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/DHCPv4/Server/Enable", json!(true)),
+            Action::set_value(&format!("{pool}/MinAddress"), json!("192.0.2.100")),
+            Action::set_value(&format!("{pool}/MaxAddress"), json!("192.0.2.200")),
+            Action::set_value(&format!("{pool}/LeaseTime"), json!(3600)),
+            Action::set_value(&format!("{pool}/DNSServers"), json!("192.0.2.53")),
+            Action::set_value(&format!("{pool}/DomainName"), json!("example.test")),
+        ]
+    );
+}
+
+#[test]
+fn test_dhcp_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = DhcpSetOptions::default();
+
+    // Act
+    let actions = dhcp_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+#[test]
+fn test_ddns_set_actions_projects_every_option() {
+    // Arrange
+    let options = DdnsSetOptions {
+        enable: Some(true),
+        service: Some("dyndns".to_owned()),
+        username: Some("user".to_owned()),
+        password: Some("secret".to_owned()),
+        hostname: Some("home.example".to_owned()),
+    };
+    let client = r#"Device/Services/DynamicDNS/Clients/Client[@uid="1"]"#;
+
+    // Act
+    let actions = ddns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                &format!("{client}/ServiceReference"),
+                json!("Device/Services/DynamicDNS/Services/Service[Name='dyndns']")
+            ),
+            Action::set_value(&format!("{client}/Username"), json!("user")),
+            Action::set_value(&format!("{client}/Password"), json!("secret")),
+            Action::set_value(
+                &format!("{client}/Hostnames/Hostname[@uid=\"1\"]/Name"),
+                json!("home.example")
+            ),
+            Action::set_value(&format!("{client}/Enable"), json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_ddns_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = DdnsSetOptions::default();
+
+    // Act
+    let actions = ddns_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+/// Build one static-address array.
+fn reservations() -> Value {
+    json!([
+        {"Alias": "RES_1", "Chaddr": "AA:BB:CC:00:00:01", "Yiaddr": "192.0.2.50"},
+        {"Alias": "RES_2", "Chaddr": "AA:BB:CC:00:00:02", "Yiaddr": "192.0.2.51"},
+    ])
+}
+
+#[test]
+fn test_find_reservation_matches_the_alias() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("RES_2", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Yiaddr").cloned()),
+        Some(json!("192.0.2.51"))
+    );
+}
+
+#[test]
+fn test_find_reservation_matches_the_ip() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("192.0.2.50", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Alias").cloned()),
+        Some(json!("RES_1"))
+    );
+}
+
+#[test]
+fn test_find_reservation_matches_the_normalized_mac() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("aa-bb-cc-00-00-02", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Alias").cloned()),
+        Some(json!("RES_2"))
+    );
+}
+
+#[test]
+fn test_find_reservation_miss_is_none() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("nobody", &addresses);
+
+    // Assert
+    assert_eq!(found, None);
+}
+
+#[test]
+fn test_reservation_xpath_quotes_the_alias() {
+    // Arrange
+    let alias = "RES_1";
+
+    // Act
+    let xpath = reservation_xpath(alias);
+
+    // Assert
+    assert_eq!(
+        xpath,
+        r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses/StaticAddress[Alias="RES_1"]"#
+    );
+}
+
+#[test]
+fn test_static_addresses_xpath_appends_the_list() {
+    // Arrange and Act
+    let xpath = static_addresses_xpath();
+
+    // Assert
+    assert_eq!(
+        xpath,
+        r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses"#
+    );
+}
+
+#[test]
+fn test_reserve_action_wraps_the_static_address() {
+    // Arrange
+    let mac = "AA:BB:CC:00:00:01";
+    let ip = "192.0.2.50";
+
+    // Act
+    let action = reserve_action(mac, ip);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::add_child(
+            r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses"#,
+            json!({"StaticAddress": {"Enable": true, "Yiaddr": ip, "Chaddr": mac}}),
+            None
+        )
+    );
+}
+
+/// Build one firewall interface list.
+fn firewall_interfaces() -> Value {
+    json!([
+        {
+            "uid": 1,
+            "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]",
+            "RespondToPing4": false,
+            "RespondToPing6": true,
+        },
+        {
+            "uid": 2,
+            "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]",
+            "RespondToPing4": true,
+            "RespondToPing6": false,
+        },
+    ])
+}
+
+#[test]
+fn test_firewall_interface_uid_matches_the_alias() {
+    // Arrange
+    let interfaces = firewall_interfaces();
+
+    // Act
+    let uid = firewall_interface_uid(&interfaces, "IP_DATA");
+
+    // Assert
+    assert_eq!(uid, Ok(1));
+}
+
+#[test]
+fn test_firewall_interface_uid_miss_is_not_found() {
+    // Arrange
+    let interfaces = firewall_interfaces();
+
+    // Act
+    let error = firewall_interface_uid(&interfaces, "nope").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::NotFound {
+            what: "firewall interface".to_owned(),
+            ident: "nope".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_firewall_interface_uid_missing_uid_is_a_protocol_error() {
+    // Arrange
+    let interfaces = json!([{"Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]"}]);
+
+    // Act
+    let error = firewall_interface_uid(&interfaces, "IP_DATA").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "firewall interface has no uid".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_firewall_ping_action_v4_sets_respond_to_ping4() {
+    // Arrange and Act
+    let action = firewall_ping_action(1, true, false);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::set_value(
+            "Device/Firewall/Interfaces/Interface[@uid=\"1\"]/RespondToPing4",
+            json!(true)
+        )
+    );
+}
+
+#[test]
+fn test_firewall_ping_action_v6_sets_respond_to_ping6() {
+    // Arrange and Act
+    let action = firewall_ping_action(2, false, true);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::set_value(
+            "Device/Firewall/Interfaces/Interface[@uid=\"2\"]/RespondToPing6",
+            json!(false)
+        )
+    );
+}
+
+#[test]
+fn test_interface_reference_formats_a_number() {
+    // Arrange
+    let value = json!(4);
+
+    // Act
+    let reference = interface_reference(&value);
+
+    // Assert
+    assert_eq!(reference, "Device.IP.Interface.4");
+}
+
+#[test]
+fn test_interface_reference_formats_a_string() {
+    // Arrange
+    let value = json!("7");
+
+    // Act
+    let reference = interface_reference(&value);
+
+    // Assert
+    assert_eq!(reference, "Device.IP.Interface.7");
+}
+
+#[test]
+fn test_interface_uid_xpath_quotes_the_alias() {
+    // Arrange
+    let iface = "IP_DATA";
+
+    // Act
+    let xpath = interface_uid_xpath(iface);
+
+    // Assert
+    assert_eq!(
+        xpath,
+        "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]/@uid"
+    );
+}
+
+#[test]
+fn test_diag_ping_parameters_projects_the_oracle_fields() {
+    // Arrange and Act
+    let parameters = diag_ping_parameters("example.com", 4, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        parameters,
+        json!({
+            "Host": "example.com",
+            "Count": 4,
+            "Protocol": "AUTO",
+            "Interface": "<IP_DATA>",
+        })
+    );
+}
+
+#[test]
+fn test_diag_traceroute_parameters_projects_the_oracle_fields() {
+    // Arrange and Act
+    let parameters = diag_traceroute_parameters("example.com", 3, "Device.IP.Interface.4");
+
+    // Assert
+    assert_eq!(
+        parameters,
+        json!({
+            "Host": "example.com",
+            "Protocol": "AUTO",
+            "Count": 3,
+            "Interface": "Device.IP.Interface.4",
+        })
+    );
+}
+
+#[test]
+fn test_diag_rpc_action_ping_uses_the_ping_parameters() {
+    // Arrange
+    let probe = DiagProbe {
+        host: "example.com".to_owned(),
+        count: 4,
+        iface: "IP_DATA".to_owned(),
+    };
+
+    // Act
+    let action = diag_rpc_action("ping", &probe, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::rpc(
+            Some("Device"),
+            "ping",
+            Some(diag_ping_parameters("example.com", 4, "<IP_DATA>"))
+        )
+    );
+}
+
+#[test]
+fn test_diag_rpc_action_traceroute_uses_the_trace_parameters() {
+    // Arrange
+    let probe = DiagProbe {
+        host: "example.com".to_owned(),
+        count: 3,
+        iface: "IP_DATA".to_owned(),
+    };
+
+    // Act
+    let action = diag_rpc_action("traceRoute", &probe, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::rpc(
+            Some("Device"),
+            "traceRoute",
+            Some(diag_traceroute_parameters("example.com", 3, "<IP_DATA>"))
+        )
+    );
+}
+
+#[test]
+fn test_dmz_set_actions_sets_the_client_and_enables() {
+    // Arrange
+    let ip = json!("192.0.2.20");
+
+    // Act
+    let actions = dmz_set_actions(ip);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/InternalClient",
+                json!("192.0.2.20")
+            ),
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/Enable",
+                json!(true)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_dmz_off_actions_disables_the_dmz() {
+    // Arrange and Act
+    let actions = dmz_off_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/Enable",
+            json!(false)
+        )]
+    );
+}
+
+#[test]
+fn test_upnp_on_actions_enables_both_leaves() {
+    // Arrange and Act
+    let actions = upnp_on_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/UPnP/Device/Enable", json!(true)),
+            Action::set_value("Device/UPnP/Device/UPnPIGD", json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_upnp_off_actions_disables_both_leaves() {
+    // Arrange and Act
+    let actions = upnp_off_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/UPnP/Device/UPnPIGD", json!(false)),
+            Action::set_value("Device/UPnP/Device/Enable", json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_portfw_uid_actions_enable_sets_the_flag() {
+    // Arrange
+    let uids = [1, 3];
+
+    // Act
+    let actions = portfw_uid_actions(&uids, true);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[@uid=\"1\"]/Enable",
+                json!(true)
+            ),
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]/Enable",
+                json!(true)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_portfw_uid_actions_disable_clears_the_flag() {
+    // Arrange
+    let uids = [2];
+
+    // Act
+    let actions = portfw_uid_actions(&uids, false);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/NAT/PortMappings/PortMapping[@uid=\"2\"]/Enable",
+            json!(false)
+        )]
+    );
+}
+
+// ---------------------------------------------------------------- RE8.P3 system writes
+
+#[test]
+fn test_leds_set_action_on_clears_power_saving() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `on` means the LEDs are lit, so power saving is false
+    // (`cli.py:1493`).
+    let action = leds_set_action(false);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Managers/Led/LedPowerSaving",
+            "parameters": {"value": false},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_leds_set_action_off_sets_power_saving() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `off` dims the LEDs, so power saving is true (`cli.py:1493`).
+    let action = leds_set_action(true);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "setValue",
+            "xpath": "Device/Managers/Led/LedPowerSaving",
+            "parameters": {"value": true},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_without_mode_sends_empty_parameters()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = factory_reset_action(None);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_string(&action)?,
+        r#"{"method":"reinitialize","xpath":"Device","parameters":{}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_with_mode_sends_restore_mode() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange and Act
+    let action = factory_reset_action(Some("Services"));
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "reinitialize",
+            "xpath": "Device",
+            "parameters": {"RestoreMode": "Services"},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_factory_reset_action_with_blank_mode_sends_empty_parameters()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle treats an empty mode as absent (`cli.py:1636`).
+    let action = factory_reset_action(Some(""));
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "reinitialize",
+            "xpath": "Device",
+            "parameters": {},
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_with_old_password_sends_both() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = password_action("admin", Some("old-pass"), "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "changeClearPassword",
+            "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+            "parameters": {
+                "OldPassword": "old-pass",
+                "NewPassword": "new-pass",
+            },
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_without_old_password_sends_null_old()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a run with no configured password keeps the oracle's `None`
+    // (`cli.py:1651-1659`).
+    let action = password_action("admin", None, "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?,
+        json!({
+            "method": "changeClearPassword",
+            "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+            "parameters": {
+                "OldPassword": null,
+                "NewPassword": "new-pass",
+            },
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_password_action_drops_a_double_quote_from_the_user()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act — the oracle strips a double quote (`cli.py:155-157`).
+    let action = password_action("ad\"min", None, "new-pass");
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&action)?.pointer("/xpath").cloned(),
+        Some(json!("Device/UserAccounts/Users/User[Login=\"admin\"]"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_reboot_action_matches_the_rt06_dry_run_shape() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange and Act
+    let action = reboot_action();
+
+    // Assert — the exact bytes of the single action in the RT06 capture.
+    assert_eq!(
+        serde_json::to_string(&action)?,
+        r#"{"method":"reboot","xpath":"Device","parameters":{"source":"GUI"}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_without_yes_blocks_a_safe_method() {
+    // Arrange — `system password` gates regardless of the method
+    // (`cli.py:1653-1664`).
+    let actions = vec![Action::rpc(
+        Some("Device/UserAccounts/Users/User[Login=\"admin\"]"),
+        "changeClearPassword",
+        Some(json!({"OldPassword": "old", "NewPassword": "new"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "password change".to_owned(),
+        requires_confirmation: true,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert — the confirmation envelope never carries a cleartext secret.
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "password change is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "changeClearPassword",
+                "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+                "parameters": {"OldPassword": "***", "NewPassword": "***"},
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_confirmation_redacts_nested_secret_keys_at_every_depth() {
+    // Arrange — a secret key must be redacted inside a nested object and array.
+    let actions = vec![Action::rpc(
+        Some("Device"),
+        "set",
+        Some(json!({
+            "Profile": {"Password": "p", "Tokens": [{"Token": "t"}]},
+            "Keep": "v",
+        })),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "set".to_owned(),
+        requires_confirmation: true,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "set is destructive; re-run with --yes (or --dry-run to preview)".to_owned(),
+            actions: Some(json!([{
+                "method": "set",
+                "xpath": "Device",
+                "parameters": {
+                    "Profile": {"Password": "***", "Tokens": [{"Token": "***"}]},
+                    "Keep": "v",
+                },
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_with_yes_passes() {
+    // Arrange
+    let actions = vec![Action::rpc(
+        Some("Device/UserAccounts/Users/User[Login=\"admin\"]"),
+        "changeClearPassword",
+        Some(json!({"OldPassword": "old", "NewPassword": "new"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: true,
+        what: "password change".to_owned(),
+        requires_confirmation: true,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_forced_confirmation_dry_run_previews_before_the_yes_check() {
+    // Arrange
+    let actions = vec![Action::rpc(Some("Device"), "reinitialize", Some(json!({})))];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "factory reset".to_owned(),
+        requires_confirmation: true,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "reinitialize",
+                "xpath": "Device",
+                "parameters": {},
+            }],
+        })))
+    );
+}
+
+#[test]
+fn test_redact_xpath_secrets_handles_every_action_shape() {
+    // Arrange — every `continue` arm and both secret-value branches.
+    let mut actions = json!([
+        "not an action",
+        {"method": "deleteChild", "xpath": "Device/NAT/PortMappings"},
+        {"method": "setValue", "xpath": "Device/Firewall/Config", "parameters": {"value": "keep"}},
+        {"method": "setValue", "xpath": "Device/Users/User/Password"},
+        {"method": "setValue", "xpath": "Device/Users/User/Secret", "parameters": {}},
+        {"method": "setValue", "xpath": "Device/Users/User/Key", "parameters": {"value": "hide"}},
+    ]);
+
+    // Act
+    redact_xpath_secrets(&mut actions);
+
+    // Assert
+    assert_eq!(
+        actions,
+        json!([
+            "not an action",
+            {"method": "deleteChild", "xpath": "Device/NAT/PortMappings"},
+            {"method": "setValue", "xpath": "Device/Firewall/Config", "parameters": {"value": "keep"}},
+            {"method": "setValue", "xpath": "Device/Users/User/Password"},
+            {"method": "setValue", "xpath": "Device/Users/User/Secret", "parameters": {}},
+            {"method": "setValue", "xpath": "Device/Users/User/Key", "parameters": {"value": "***"}},
+        ])
+    );
+}
+
+#[test]
+fn test_redact_xpath_secrets_ignores_a_non_array() {
+    // Arrange — the serializer always returns an array; the guard stays typed.
+    let mut value = json!("not an action list");
+
+    // Act
+    redact_xpath_secrets(&mut value);
+
+    // Assert
+    assert_eq!(value, json!("not an action list"));
 }

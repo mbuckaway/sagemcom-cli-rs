@@ -7,7 +7,7 @@
 | Milestone | `M4` |
 | Size | L (13 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re7-cli-read-surface` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE7, §4 RE7, §4.0 (`RFR-41`–`RFR-59`, `RFR-51`–`RFR-52`); `PARITY.md` §4.1–§4.3; `DESIGN.md` §12.1, §12.5 |
 
@@ -378,7 +378,7 @@ No deployment. Artifacts land: flat reads (`commands.rs`), group reads, `get`/`t
 - [x] If the catalog is not bundled, the exclusion is recorded in `PARITY.md` §7.2 and the command
       exits with a typed error, never a panic.
 
-Status line: `2026-12-08 — RE7 tasks RT67–RT79 green; 818 unit / 110 functional / 1 doc test; 98.01 % lines / 93.49 % branches (unit+functional merged); 49 fixtures; PR pending.`
+Status line: `2026-12-08 — RE7 merged as squash 66007db (PR #23); 836 unit / 112 functional / 1 doc test at the RE8 Phase 0 head; 98.01 % lines / 93.49 % branches at merge; 49 fixtures at merge.`
 
 ## 12 Open questions & risks
 

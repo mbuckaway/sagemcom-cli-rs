@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:729 wifi_set; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]/SSID",
+        "parameters": {"value": "home-2"}
+      },
+      {
+        "method": "setValue",
+        "xpath": "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]/Enable",
+        "parameters": {"value": true}
+      }
+    ]
+  }
+}

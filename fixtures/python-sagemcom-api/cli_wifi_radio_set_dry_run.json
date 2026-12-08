@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:788 wifi_radio_set (auto channel :801-802); run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/AutoChannelEnable",
+        "parameters": {"value": true}
+      }
+    ]
+  }
+}

@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE6 are merged (RE6 at `47acebf`); RE7 is in progress on
-`topic/re7-cli-read-surface`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE7 are merged (RE7 at `66007db`); RE8 is in progress on
+`topic/re8-cli-writes`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 
@@ -403,6 +403,9 @@ requires `--yes` for `reboot`/`reinitialize`; `batch` runs per-action and gates 
 `--dry-run` returns `{dry_run:true,actions:[…]}` and sends nothing.
 **Exit:** every §4.5 write and §4.2 raw-write row has a test; a test asserts zero HTTP requests on
 `--dry-run`; exit 6 is asserted for each destructive path.
+**Status (2026-12-08):** RT80–RT82 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
+mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE8.P2 — Group writes
 
@@ -414,6 +417,9 @@ diag actions, `leds on/off`, `system factory-reset/password` each emit the oracl
 `--dry-run`/`--yes`.
 **Exit:** every write leaf in §4.3 has a test; destructive leaves exit 6 without `--yes`; no task
 executes a live action.
+**Status (2026-12-08):** RT83–RT88 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
+mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE8.P3 — System reboot (operator-gated)
 
@@ -425,6 +431,9 @@ RT52 procedure against a live modem.
 script captures pre/post `reboot_count`/uptime and the modem's return.
 **Exit:** the mocked test asserts one action and zero live sends; the operator transcript is
 recorded or the cutover blocker stands; `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
+**Status (2026-12-08):** RT89 green. 999 unit / 230 functional / 1 doc test; 71 fixtures; mocked
+reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE9.P1 — Control client and daemon commands
 

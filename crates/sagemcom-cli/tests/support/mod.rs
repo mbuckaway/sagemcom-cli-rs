@@ -95,6 +95,12 @@ const CLI_FIBER: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_fiber.json"
 ));
 
+/// Hold the synthesized `fiber` reply whose optical action fails.
+const CLI_FIBER_MISSING: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_fiber_missing.json"
+));
+
 /// Hold the synthesized `lan` reply with its three actions.
 const CLI_LAN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -167,6 +173,15 @@ const CLI_WIFI_NEIGHBORS: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_wifi_neighbors.json"
 ));
 
+/// Hold a synthesized `SSIDs` reply whose network has no `Alias`.
+const CLI_WIFI_SSIDS_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/SSIDs","parameters":{"value":[{"SSID":"home-5g","Enable":true,"LowerLayers":"Device/WiFi/Radios/Radio[RADIO5G]"}]}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `AccessPoints` reply whose access point has no `Alias`.
+const CLI_WIFI_APS_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/AccessPoints","parameters":{"value":[{"SSIDReference":"Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]","Security":{"ModeEnabled":"WPA2_PERSONAL","KeyPassphrase":""}}]}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `StaticAddresses` reply whose row has no `Alias`.
+const CLI_DHCP_RESERVATION_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses","parameters":{"value":[{"Chaddr":"AA:BB:CC:00:00:01","Yiaddr":"192.0.2.50","Enable":true}]}}]}],"events":[]}}"#;
+
 /// Hold the synthesized `dhcp leases` reply with its two actions.
 const CLI_DHCP_LEASES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -195,6 +210,18 @@ const CLI_DMZ_SHOW: &str = include_str!(concat!(
 const CLI_FIREWALL_SHOW: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/python-sagemcom-api/cli_firewall_show.json"
+));
+
+/// Hold the synthesized `firewall ping` interface list.
+const CLI_FIREWALL_INTERFACES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_firewall_interfaces.json"
+));
+
+/// Hold the synthesized `diag ping` interface uid.
+const CLI_DIAG_IFACE_UID: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_iface_uid.json"
 ));
 
 /// Hold the synthesized `ddns show` reply.
@@ -313,6 +340,8 @@ pub enum Fixture {
     WanIpData,
     /// Answer the `fiber` read with its synthesized two-action reply.
     CliFiber,
+    /// Answer the `fiber` read with a failed optical action.
+    CliFiberMissing,
     /// Answer the `lan` read with its synthesized three-action reply.
     CliLan,
     /// Answer the `dns` read with its synthesized reply.
@@ -337,16 +366,26 @@ pub enum Fixture {
     CliWifiClients,
     /// Answer the `wifi neighbors` read with its synthesized reply.
     CliWifiNeighbors,
+    /// Answer the `SSIDs` read with a network that has no `Alias`.
+    CliWifiSsidsNoAlias,
+    /// Answer the `AccessPoints` read with an access point that has no `Alias`.
+    CliWifiApsNoAlias,
     /// Answer the `dhcp leases` read with its synthesized two-action reply.
     CliDhcpLeases,
     /// Answer the `dhcp reservations` read with its synthesized reply.
     CliDhcpReservations,
+    /// Answer the `StaticAddresses` read with a row that has no `Alias`.
+    CliDhcpReservationNoAlias,
     /// Answer the `portfw list` read with its synthesized reply.
     CliPortfwList,
     /// Answer the `dmz show` read with its synthesized reply.
     CliDmzShow,
     /// Answer the `firewall show` read with its synthesized reply.
     CliFirewallShow,
+    /// Answer the `firewall ping` interface read with its synthesized reply.
+    CliFirewallInterfaces,
+    /// Answer the `diag ping` interface uid read with its synthesized reply.
+    CliDiagIfaceUid,
     /// Answer the `ddns show` read with its synthesized reply.
     CliDdnsShow,
     /// Answer the `upnp show` read with its synthesized two-action reply.
@@ -381,6 +420,10 @@ pub enum Fixture {
 impl Fixture {
     /// Return the reply body.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per fixture reply body keeps the registry exhaustive"
+    )]
     pub fn body(self) -> &'static str {
         match self {
             Self::LoginSuccess => LOGIN_SUCCESS,
@@ -395,6 +438,7 @@ impl Fixture {
             Self::CliHosts => CLI_HOSTS,
             Self::WanIpData => WAN_IP_DATA,
             Self::CliFiber => CLI_FIBER,
+            Self::CliFiberMissing => CLI_FIBER_MISSING,
             Self::CliLan => CLI_LAN,
             Self::CliDns => CLI_DNS,
             Self::CliTime => CLI_TIME,
@@ -407,11 +451,16 @@ impl Fixture {
             Self::CliWifiRadios => CLI_WIFI_RADIOS,
             Self::CliWifiClients => CLI_WIFI_CLIENTS,
             Self::CliWifiNeighbors => CLI_WIFI_NEIGHBORS,
+            Self::CliWifiSsidsNoAlias => CLI_WIFI_SSIDS_NO_ALIAS,
+            Self::CliWifiApsNoAlias => CLI_WIFI_APS_NO_ALIAS,
             Self::CliDhcpLeases => CLI_DHCP_LEASES,
             Self::CliDhcpReservations => CLI_DHCP_RESERVATIONS,
+            Self::CliDhcpReservationNoAlias => CLI_DHCP_RESERVATION_NO_ALIAS,
             Self::CliPortfwList => CLI_PORTFW_LIST,
             Self::CliDmzShow => CLI_DMZ_SHOW,
             Self::CliFirewallShow => CLI_FIREWALL_SHOW,
+            Self::CliFirewallInterfaces => CLI_FIREWALL_INTERFACES,
+            Self::CliDiagIfaceUid => CLI_DIAG_IFACE_UID,
             Self::CliDdnsShow => CLI_DDNS_SHOW,
             Self::CliUpnpShow => CLI_UPNP_SHOW,
             Self::CliDiagArp => CLI_DIAG_ARP,
@@ -476,6 +525,8 @@ struct Shared {
     default_get_reply: Arc<Mutex<Option<Fixture>>>,
     /// Set one reply body per `getValue` xpath.
     get_replies: Arc<Mutex<BTreeMap<String, Fixture>>>,
+    /// Set one reply body per `(method, xpath)` write override.
+    write_replies: Arc<Mutex<BTreeMap<(String, String), Fixture>>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
@@ -610,6 +661,19 @@ impl FakeModem {
     /// The xpath is the percent-decoded string that the client sends.
     pub fn set_get_reply_for(&mut self, xpath: &str, fixture: Fixture) {
         lock(&self.shared.get_replies).insert(xpath.to_owned(), fixture);
+    }
+
+    /// Override the reply action for one write method and xpath.
+    ///
+    /// The override answers the sent action of that method and xpath with the
+    /// first reply action of `fixture`, so a test can force a failure. Every
+    /// other write action answers with a synthesized success ack.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the three arguments name the override key and its reply"
+    )]
+    pub fn set_write_reply_for(&mut self, method: &str, xpath: &str, fixture: Fixture) {
+        lock(&self.shared.write_replies).insert((method.to_owned(), xpath.to_owned()), fixture);
     }
 
     /// Answer the next `getValue` with the invalid-session fixture.
@@ -785,8 +849,117 @@ fn reply_body(shared: &Shared, record: &RecordedRequest) -> Option<String> {
         "logOut" => Some(Fixture::LoggedOut.body().to_owned()),
         "getValue" => get_value_body(shared, &record.request),
         "getVendorLogDownloadURI" => Some(Fixture::CliSystemLogs.body().to_owned()),
+        method if is_write_method(method) => write_body(shared, &record.request),
         _ => None,
     }
+}
+
+/// Return whether one method is a write or an RPC that a write leaf sends.
+///
+/// The methods mirror the oracle's raw tools (`cli.py:376-462`) and the RPC
+/// list that `rpc --help` names (`cli.py:426-430`).
+fn is_write_method(method: &str) -> bool {
+    matches!(
+        method,
+        "setValue"
+            | "addChild"
+            | "deleteChild"
+            | "reboot"
+            | "reinitialize"
+            | "changeClearPassword"
+            | "ping"
+            | "pingCancel"
+            | "traceRoute"
+            | "nslookup"
+            | "arping"
+            | "scanWifi"
+            | "DhcpServerList"
+            | "restoreNodes"
+            | "tcpdump"
+            | "startWPS"
+            | "generatePinCode"
+            | "speedTestClient"
+            | "SpeedTestGetServersList"
+            | "restartConnection"
+            | "testPhones"
+    )
+}
+
+/// Build the write reply with one outcome per sent action.
+fn write_body(shared: &Shared, request: &Value) -> Option<String> {
+    let actions = request.pointer("/request/actions")?.as_array()?;
+    let reply_actions = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| write_reply_action(shared, index, action))
+        .collect::<Vec<Value>>();
+    let failed = reply_actions.iter().any(has_action_error);
+    let (code, description) = if failed {
+        (16_777_236, "XMO_REQUEST_ACTION_ERR")
+    } else {
+        (16_777_216, "XMO_REQUEST_NO_ERR")
+    };
+    Some(
+        json!({
+            "reply": {
+                "uid": 0,
+                "id": 1,
+                "error": {"code": code, "description": description},
+                "actions": reply_actions,
+                "events": [],
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Build one reply action, from its override or from the generic success ack.
+fn write_reply_action(shared: &Shared, index: usize, action: &Value) -> Value {
+    let method = action
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let xpath = action_xpath(action);
+    let key = (method.to_owned(), xpath.clone().unwrap_or_default());
+    let override_reply = lock(&shared.write_replies)
+        .get(&key)
+        .copied()
+        .and_then(|fixture| fixture_action(index, fixture, xpath.as_deref()));
+    override_reply.unwrap_or_else(|| {
+        json!({
+            "uid": index + 1,
+            "id": index,
+            "error": {"code": 16_777_238, "description": "XMO_NO_ERR"},
+            "callbacks": [],
+        })
+    })
+}
+
+/// Build one reply action from the first action of an override fixture.
+fn fixture_action(index: usize, fixture: Fixture, xpath: Option<&str>) -> Option<Value> {
+    let body: Value = serde_json::from_str(fixture.body()).ok()?;
+    let candidates = body.pointer("/reply/actions").and_then(Value::as_array)?;
+    let template = xpath
+        .and_then(|xpath| {
+            candidates
+                .iter()
+                .find(|candidate| action_xpath(candidate).as_deref() == Some(xpath))
+        })
+        .or_else(|| candidates.first())?;
+    let mut chosen = template.clone();
+    if let Value::Object(object) = &mut chosen {
+        object.insert("id".to_owned(), Value::from(index));
+    }
+    Some(chosen)
+}
+
+/// Return whether one reply action carries an action-level error.
+fn has_action_error(action: &Value) -> bool {
+    action
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 16_777_238)
 }
 
 /// Build the `getValue` reply for one request.

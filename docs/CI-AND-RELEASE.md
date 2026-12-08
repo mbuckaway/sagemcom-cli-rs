@@ -291,7 +291,7 @@ generated artifact other than the fixture manifest. That absence is stated so a 
 hunt for a gate that was never meant to exist.
 
 `fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` exists and records all
-15 fixtures (11 oracle + 3 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
+50 fixtures (11 oracle + 38 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
 script verifies them offline; a new fixture must land with its manifest entry in the same PR.
 
 `parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads

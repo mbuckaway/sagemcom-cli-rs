@@ -17,10 +17,13 @@ This prompt is 1:1 with `docs/epic-task-sheets/08-RE8-cli-writes.md`: same `RT80
 
 - **You will not execute `sagemcom system reboot --yes`.** You write the command and its mocked test;
   the live proof is the operator's, per `docs/runbooks/live-acceptance.md`.
-- You do not execute any live destructive command (`delete --yes`, `forget --yes`, `rm --yes`,
+- `[O]` You do not execute any live destructive command (`delete --yes`, `forget --yes`, `rm --yes`,
   `factory-reset --yes`, `password --yes`). Every test uses the fake modem or a mock transport.
 - `--dry-run` is the only shape proof: it prints `{dry_run:true,actions:[…]}` and sends nothing.
 - An agent-run test may not contain a real host or a live socket.
+
+Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
+`system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
 
 Mandates: strict TDD, tests first; `tdd-rust-writer` per task, `pr-fix-rust-writer` for fixes; 90/90
 line+branch non-zero never excluded; the pinned oracle is the only source of behaviour.
@@ -83,6 +86,9 @@ Deliver, in order:
 path. `RE8.P2`: every group write tested; no live action. `RE8.P3`: mocked one-action test; transcript
 recorded or the blocker stands; the no-agent-reboot grep passes.
 
+Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
+`system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
+
 **Entry condition.** `RE7.P3` Exit. For `RE8.P3`, confirm the live-reboot `BLOCKING:` is recorded; do
 not attempt to clear it by running the live command.
 
@@ -96,8 +102,10 @@ not attempt to clear it by running the live command.
   the live execution is the operator's.
 - **Do not invent APIs.** Mirror the source command names, flags and action shapes: `setValue`,
   `addChild`, `deleteChild`, `rpc`, `batch`, `reinitialize`, `changeClearPassword`, `LedPowerSaving`,
-  `UserFriendlyName`, `UserDeviceType`. Destructive methods are `deleteChild`, `reboot`,
-  `reinitialize` (DESIGN.md §12.4).
+  `UserFriendlyName`, `UserDeviceType`. `[O]` Destructive methods are `deleteChild`, `reboot`,
+  `reinitialize` (DESIGN.md §12.4). Reboot testing is deferred until all epics are complete and the
+  operator is onsite. No agent executes `system reboot --yes` or `rpc … reboot --yes`; no live reboot
+  test file is created.
 - **`OPEN:`** — `OPEN: <question> — <options> — <evidence>`; decide, record in the PR, update the
   contract in the same PR.
 - **`BLOCKING:`** — `BLOCKING: <decision/dependency> — <exact decision needed>`; stop, report. The
@@ -144,15 +152,22 @@ cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -161,7 +176,7 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-cli/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-cli/src crates/sagemcom-api/src --glob '!**/tests.rs'
 cargo build --workspace --locked
 ./target/debug/sagemcom system reboot --dry-run
 ./target/debug/sagemcom delete Device/DeviceInfo/SerialNumber; test $? -eq 6

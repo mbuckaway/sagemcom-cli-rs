@@ -152,11 +152,30 @@ fn unknown_body() -> String {
             "id": 3,
             "session-id": 12345,
             "priority": false,
-            "actions": [{"id": 0, "method": "setValue"}],
+            "actions": [{"id": 0, "method": "bogusMethod"}],
             "cnonce": 42,
             "auth-key": "deadbeef"
         }
     }))
+}
+
+/// Build one envelope from an explicit action array.
+fn write_envelope(actions: &Value) -> String {
+    request_body(&json!({
+        "request": {
+            "id": 11,
+            "session-id": 12345,
+            "priority": false,
+            "actions": actions,
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
+/// Build one envelope with one write action.
+fn one_write_body(method: &str, xpath: &str) -> String {
+    write_envelope(&json!([{"id": 0, "method": method, "xpath": xpath}]))
 }
 
 /// Percent-encode the JSON and wrap it in the single `req` form field.
@@ -372,7 +391,7 @@ async fn test_fake_modem_unknown_method_returns_bad_request()
     assert_eq!(reply.status, 400);
     assert_eq!(
         recorded.first().map(|request| request.method.as_str()),
-        Some("setValue")
+        Some("bogusMethod")
     );
     Ok(())
 }
@@ -804,5 +823,271 @@ async fn test_recorded_request_detects_a_write_in_the_second_action()
     assert_eq!(request.methods, ["getValue", "setValue"]);
     assert_eq!(request.action_count, 2);
     assert_eq!(count_writes(&recorded), 1);
+    Ok(())
+}
+
+/// Parse one reply body as JSON.
+fn reply_json(reply: &Reply) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_slice(&reply.body)?)
+}
+
+#[tokio::test]
+async fn test_fake_modem_set_value_returns_one_ack_action() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+    let body = write_envelope(&json!([{
+        "id": 0,
+        "method": "setValue",
+        "xpath": "Device/Firewall/Config",
+        "parameters": {"value": "HIGH"}
+    }]));
+
+    // Act
+    let reply = post(&url, &body).await?;
+    let reply_body = reply_json(&reply)?;
+
+    // Assert — one successful action for the one sent action.
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_body
+            .pointer("/reply/error/description")
+            .and_then(Value::as_str),
+        Some("XMO_REQUEST_NO_ERR")
+    );
+    assert_eq!(
+        reply_body
+            .pointer("/reply/actions")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        reply_body
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_write_batch_returns_one_action_per_sent_action()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+    let body = write_envelope(&json!([
+        {
+            "id": 0,
+            "method": "setValue",
+            "xpath": "Device/A",
+            "parameters": {"value": "a"}
+        },
+        {
+            "id": 1,
+            "method": "addChild",
+            "xpath": "Device/B",
+            "parameters": {"value": {}}
+        }
+    ]));
+
+    // Act
+    let reply = post(&url, &body).await?;
+    let reply_body = reply_json(&reply)?;
+
+    // Assert — the reply keeps the sent order and count.
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_body
+            .pointer("/reply/actions")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        reply_body
+            .pointer("/reply/actions/1/id")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_write_override_returns_the_failure_action()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_write_reply_for(
+        "deleteChild",
+        "Device/NoSuchChild",
+        Fixture::XpathUnknownPathError,
+    );
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &one_write_body("deleteChild", "Device/NoSuchChild")).await?;
+    let reply_body = reply_json(&reply)?;
+
+    // Assert — the override marks the request and the action as failed.
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_body
+            .pointer("/reply/error/description")
+            .and_then(Value::as_str),
+        Some("XMO_REQUEST_ACTION_ERR")
+    );
+    assert_eq!(
+        reply_body
+            .pointer("/reply/actions/0/error/description")
+            .and_then(Value::as_str),
+        Some("XMO_UNKNOWN_PATH_ERR")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_write_override_matches_only_its_method_and_xpath()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut modem = FakeModem::start().await?;
+    modem.set_write_reply_for(
+        "deleteChild",
+        "Device/NoSuchChild",
+        Fixture::XpathUnknownPathError,
+    );
+    let url = modem.url();
+
+    // Act
+    let mapped = post(&url, &one_write_body("deleteChild", "Device/NoSuchChild")).await?;
+    let other = post(&url, &one_write_body("deleteChild", "Device/OtherChild")).await?;
+
+    // Assert
+    assert_eq!(
+        reply_json(&mapped)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_221)
+    );
+    assert_eq!(
+        reply_json(&other)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_reboot_returns_an_ack() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &one_write_body("reboot", "Device")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_json(&reply)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_reinitialize_returns_an_ack() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &one_write_body("reinitialize", "Device")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_json(&reply)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_change_clear_password_returns_an_ack()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(
+        &url,
+        &one_write_body("changeClearPassword", "Device/UserAccounts"),
+    )
+    .await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_json(&reply)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_nslookup_returns_an_ack() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &one_write_body("nslookup", "Device")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply_json(&reply)?
+            .pointer("/reply/actions/0/error/code")
+            .and_then(Value::as_i64),
+        Some(16_777_238)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_records_the_write_parameters() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let modem = FakeModem::start().await?;
+    let url = modem.url();
+    let body = write_envelope(&json!([{
+        "id": 0,
+        "method": "setValue",
+        "xpath": "Device/Firewall/Config",
+        "parameters": {"value": "HIGH"}
+    }]));
+
+    // Act
+    let reply = post(&url, &body).await?;
+    let recorded = modem.recording().await;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        recorded.first().and_then(|request| request
+            .request
+            .pointer("/request/actions/0/parameters/value")),
+        Some(&json!("HIGH"))
+    );
     Ok(())
 }

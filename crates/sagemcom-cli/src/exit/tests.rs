@@ -370,7 +370,7 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
         (
             CliError::Confirmation {
                 message: "m".to_owned(),
-                actions: json!([]),
+                actions: Some(json!([])),
             },
             6,
             "confirmation_required",

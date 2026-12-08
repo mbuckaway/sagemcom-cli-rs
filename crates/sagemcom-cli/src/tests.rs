@@ -228,7 +228,7 @@ fn test_main_write_error_confirmation_envelope_has_actions() {
     let message = "this action is destructive; re-run with --yes";
     let error = CliError::Confirmation {
         message: message.to_owned(),
-        actions: json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+        actions: Some(json!([{"method": "deleteChild", "xpath": "Device.WiFi"}])),
     };
     let mut writer = Vec::new();
 
@@ -240,6 +240,27 @@ fn test_main_write_error_confirmation_envelope_has_actions() {
     assert_eq!(
         writer,
         b"{\"error\":{\"type\":\"confirmation_required\",\"message\":\"this action is destructive; re-run with --yes\",\"actions\":[{\"method\":\"deleteChild\",\"xpath\":\"Device.WiFi\"}]}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_confirmation_without_actions_has_no_actions_key() {
+    // Arrange — the oracle's batch confirmation carries no action list.
+    let message = "batch contains destructive actions; re-run with --yes";
+    let error = CliError::Confirmation {
+        message: message.to_owned(),
+        actions: None,
+    };
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(6));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"confirmation_required\",\"message\":\"batch contains destructive actions; re-run with --yes\"}}\n"
     );
 }
 

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:630 host_rename; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]/UserFriendlyName",
+        "parameters": {"value": "desk"}
+      }
+    ]
+  }
+}

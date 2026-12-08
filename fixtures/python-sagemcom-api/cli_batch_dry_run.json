@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:442 batch_cmd; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/DeviceInfo/SerialNumber",
+        "parameters": {"value": "X"}
+      },
+      {
+        "method": "deleteChild",
+        "xpath": "Device/NAT/PortMappings/PortMapping"
+      }
+    ]
+  }
+}

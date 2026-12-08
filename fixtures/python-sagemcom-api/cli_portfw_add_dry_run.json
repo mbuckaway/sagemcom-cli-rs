@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1166 portfw_add; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "addChild",
+        "xpath": "Device/NAT/PortMappings",
+        "parameters": {
+          "value": {
+            "PortMapping": {
+              "Enable": true,
+              "Service": "",
+              "Protocol": "BOTH",
+              "RemoteHost": "",
+              "InternalClient": "192.0.2.10",
+              "ExternalPort": 443,
+              "ExternalPortEndRange": 443,
+              "InternalPort": 443,
+              "ExternalInterface": "Device/IP/Interfaces/Interface[IP_DATA]",
+              "Alias": "PORTFW_RULE_2"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

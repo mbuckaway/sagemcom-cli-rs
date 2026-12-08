@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1085 dhcp_set; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/MinAddress",
+        "parameters": {"value": "192.0.2.100"}
+      },
+      {
+        "method": "setValue",
+        "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/MaxAddress",
+        "parameters": {"value": "192.0.2.200"}
+      }
+    ]
+  }
+}

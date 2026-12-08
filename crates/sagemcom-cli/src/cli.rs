@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use sagemcom_api::{
     Action, ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource,
     ReqwestTransport, SessionState, TransportError, decamelize_action_value,
@@ -40,6 +40,31 @@ pub enum Format {
     Raw,
 }
 
+/// Select how one `set` value is parsed (`cli.py:379-387`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ValueKind {
+    /// Parse a JSON literal, or keep the raw text.
+    #[default]
+    Auto,
+    /// Keep the raw text.
+    Str,
+    /// Parse an integer.
+    Int,
+    /// Parse a boolean.
+    Bool,
+    /// Parse JSON.
+    Json,
+}
+
+/// Select the write mode of `leds on|off` (`cli.py:1476-1493`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LedsMode {
+    /// Turn the LEDs on, which disables power saving.
+    On,
+    /// Turn the LEDs off, which enables power saving.
+    Off,
+}
+
 /// Parse one positive, finite number of seconds.
 fn parse_timeout(value: &str) -> Result<f64, String> {
     let seconds: f64 = value
@@ -56,6 +81,49 @@ fn parse_timeout(value: &str) -> Result<f64, String> {
         ));
     }
     Ok(seconds)
+}
+
+/// Hold one secret command-line value so `Debug` never prints it.
+///
+/// The global `--password` propagates to a subcommand by argument id. A leaf
+/// that owns its own `--password` needs a blocker with the global id, so the
+/// global value never reaches the leaf option; the blocker and the leaf value
+/// use this type to stay out of `Debug` output.
+#[derive(Clone)]
+pub struct HiddenValue(String);
+
+impl HiddenValue {
+    /// Return the value.
+    #[must_use]
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Consume the value and return the text.
+    #[must_use]
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::str::FromStr for HiddenValue {
+    type Err = std::convert::Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl From<&str> for HiddenValue {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl fmt::Debug for HiddenValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<redacted>")
+    }
 }
 
 /// Parse the top-level `sagemcom` command line.
@@ -140,6 +208,86 @@ pub enum Command {
         )]
         terms: Vec<String>,
     },
+    /// Write one leaf value.
+    #[command(about = "Write one leaf value with setValue.")]
+    Set {
+        /// Set the path to write.
+        #[arg(value_name = "XPATH", help = "Set the leaf XPath expression to write.")]
+        xpath: String,
+        /// Set the value to write.
+        #[arg(value_name = "VALUE", help = "Set the value to write.")]
+        value: String,
+        /// Select how the value is parsed.
+        #[arg(
+            short = 't',
+            long = "type",
+            value_name = "KIND",
+            value_enum,
+            default_value_t = ValueKind::Auto,
+            help = "Parse VALUE as auto, str, int, bool or json."
+        )]
+        kind: ValueKind,
+    },
+    /// Add one child node.
+    #[command(about = "Add one child node with addChild.")]
+    Add {
+        /// Set the parent path.
+        #[arg(value_name = "XPATH", help = "Set the parent list XPath expression.")]
+        xpath: String,
+        /// Set the JSON value of the new child.
+        #[arg(
+            value_name = "VALUE_JSON",
+            help = "Set the JSON value of the new child."
+        )]
+        value_json: String,
+        /// Set an explicit uid for the new child.
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Set an explicit uid for the new child."
+        )]
+        uid: Option<i64>,
+    },
+    /// Delete one child node.
+    #[command(about = "Delete one child node with deleteChild.")]
+    Delete {
+        /// Set the path to delete.
+        #[arg(value_name = "XPATH", help = "Set the XPath expression to delete.")]
+        xpath: String,
+    },
+    /// Call one RPC method.
+    #[command(about = "Call one RPC method on an XPath expression.")]
+    Rpc {
+        /// Set the target path.
+        #[arg(value_name = "XPATH", help = "Set the XPath expression to call.")]
+        xpath: String,
+        /// Set the method name.
+        #[arg(value_name = "METHOD", help = "Set the RPC method name.")]
+        method: String,
+        /// Set one parameter as key=value.
+        #[arg(
+            value_name = "KEY=VAL",
+            help = "Set one parameter as key=value. Repeatable."
+        )]
+        params: Vec<String>,
+        /// Set all parameters as a JSON object.
+        #[arg(
+            long = "json",
+            value_name = "JSON",
+            help = "Set all parameters as a JSON object."
+        )]
+        params_json: Option<String>,
+    },
+    /// Send a batch of actions from a file.
+    #[command(about = "Send a JSON array of actions in one request.")]
+    Batch {
+        /// Set the file that holds the action array.
+        #[arg(
+            value_name = "FILE",
+            help = "Set the file that holds a JSON array of actions."
+        )]
+        file: PathBuf,
+    },
     /// Verify the credentials and open a session.
     #[command(about = "Verify the credentials and open a session.")]
     Login,
@@ -194,9 +342,17 @@ pub enum Command {
     /// Show the USB state.
     #[command(about = "Return the USB state.")]
     Usb,
-    /// Show the LED power-saving state.
-    #[command(about = "Return the LED power-saving state.")]
-    Leds,
+    /// Show the LED power-saving state, or set it.
+    #[command(about = "Return the LED power-saving state, or set it.")]
+    Leds {
+        /// Set the LEDs on or off; `off` enables power saving.
+        #[arg(
+            value_name = "MODE",
+            value_enum,
+            help = "Set the LEDs on or off (off dims them and enables power saving)."
+        )]
+        mode: Option<LedsMode>,
+    },
     /// Manage the host settings.
     Host {
         /// Select one host command.
@@ -269,6 +425,36 @@ pub enum HostCommand {
         #[arg(help = "Set the uid, MAC, IP or name of the host.")]
         ident: String,
     },
+    /// Rename one host.
+    #[command(about = "Set the friendly name of one host.")]
+    Rename {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+        /// Set the new friendly name.
+        #[arg(help = "Set the new friendly name.")]
+        name: String,
+    },
+    /// Set the device type of one host.
+    #[command(about = "Set the device type of one host.")]
+    SetType {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+        /// Set the device type, such as COMPUTER or TV.
+        #[arg(
+            value_name = "TYPE",
+            help = "Set the device type, such as COMPUTER or TV."
+        )]
+        device_type: String,
+    },
+    /// Forget one host.
+    #[command(about = "Remove one host from the device list.")]
+    Forget {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+    },
 }
 
 /// Select one Wi-Fi command.
@@ -284,9 +470,161 @@ pub enum WifiCommand {
         #[arg(help = "Set the SSID alias, access-point alias or SSID name.")]
         ident: String,
     },
+    /// Change one Wi-Fi network.
+    #[command(about = "Change one network's SSID, password, security or state.")]
+    Set {
+        /// Set the network identifier.
+        #[arg(help = "Set the SSID alias, access-point alias or SSID name.")]
+        ident: String,
+        /// Set the new network name.
+        #[arg(long, value_name = "SSID", help = "Set the new network name.")]
+        ssid: Option<String>,
+        /// Set the new WPA passphrase.
+        #[arg(long, value_name = "PASSPHRASE", help = "Set the new WPA passphrase.")]
+        password: Option<HiddenValue>,
+        /// Hold the blocker for the root `--password` global.
+        #[arg(
+            id = "gui_password",
+            long = "gui-password",
+            value_name = "PASSWORD",
+            hide = true,
+            help = "Set the GUI password. Prefer an environment variable."
+        )]
+        gui_password: Option<HiddenValue>,
+        /// Set the security mode.
+        #[arg(
+            long,
+            value_name = "MODE",
+            help = "Set the security mode, such as WPA2_PERSONAL or NONE."
+        )]
+        security: Option<String>,
+        /// Turn the network on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn the network on."
+        )]
+        enable: bool,
+        /// Turn the network off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn the network off."
+        )]
+        disable: bool,
+        /// Hide the SSID.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "visible",
+            help = "Hide the SSID."
+        )]
+        hidden: bool,
+        /// Broadcast the SSID.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "hidden",
+            help = "Broadcast the SSID."
+        )]
+        visible: bool,
+        /// Enable client isolation.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "no_isolation",
+            help = "Enable client isolation."
+        )]
+        isolation: bool,
+        /// Disable client isolation.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "isolation",
+            help = "Disable client isolation."
+        )]
+        no_isolation: bool,
+        /// Allow WPS.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "no_wps",
+            help = "Allow WPS."
+        )]
+        wps: bool,
+        /// Disallow WPS.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "wps",
+            help = "Disallow WPS."
+        )]
+        no_wps: bool,
+    },
     /// List the radio settings.
     #[command(about = "Return the radio settings.")]
     Radios,
+    /// Change one radio.
+    #[command(about = "Change a radio's channel, bandwidth, power or state.")]
+    RadioSet {
+        /// Set the radio alias, such as RADIO2G4 or RADIO5G.
+        #[arg(value_name = "RADIO", help = "Set the radio alias, such as RADIO2G4.")]
+        radio: String,
+        /// Set the channel number or `auto`.
+        #[arg(long, value_name = "CHANNEL", help = "Set the channel number or auto.")]
+        channel: Option<String>,
+        /// Set the channel bandwidth.
+        #[arg(
+            long,
+            value_name = "BANDWIDTH",
+            help = "Set the channel bandwidth, such as 20MHZ or AUTO."
+        )]
+        bandwidth: Option<String>,
+        /// Turn the whole radio on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn the whole radio on."
+        )]
+        enable: bool,
+        /// Turn the whole radio off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn the whole radio off."
+        )]
+        disable: bool,
+        /// Set the transmit power percent.
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            allow_hyphen_values = true,
+            help = "Set the transmit power percent (-1 = auto)."
+        )]
+        power: Option<i64>,
+    },
+    /// Start WPS pairing on one network.
+    #[command(about = "Start WPS push-button pairing on one network.")]
+    Wps {
+        /// Set the network identifier.
+        #[arg(help = "Set the SSID alias, access-point alias or SSID name.")]
+        ident: String,
+    },
+    /// Trigger a neighbor scan on one radio.
+    #[command(about = "Trigger a neighbor AP scan on one radio.")]
+    Scan {
+        /// Set the radio alias.
+        #[arg(
+            value_name = "RADIO",
+            default_value = "RADIO2G4",
+            help = "Set the radio alias, such as RADIO2G4."
+        )]
+        radio: String,
+    },
     /// List the wireless clients.
     #[command(about = "Return the wireless clients with their host names.")]
     Clients {
@@ -312,6 +650,63 @@ pub enum DhcpCommand {
     /// List the static reservations.
     #[command(about = "Return the static IP reservations.")]
     Reservations,
+    /// Reserve one address for one MAC.
+    #[command(about = "Reserve one address for one MAC or known host.")]
+    Reserve {
+        /// Set the MAC, or a host name or IP known to the router.
+        #[arg(value_name = "MAC", help = "Set the MAC, or a known host name or IP.")]
+        mac: String,
+        /// Set the reserved IPv4 address.
+        #[arg(value_name = "IP", help = "Set the reserved IPv4 address.")]
+        ip: String,
+    },
+    /// Delete one reservation.
+    #[command(about = "Delete one reservation by alias, MAC or IP.")]
+    Unreserve {
+        /// Set the reservation alias, MAC or IP.
+        #[arg(help = "Set the reservation alias, MAC or IP.")]
+        ident: String,
+    },
+    /// Change the DHCP server and pool settings.
+    #[command(about = "Change the DHCP server and pool settings.")]
+    Set {
+        /// Turn the DHCP server on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn the DHCP server on."
+        )]
+        enable: bool,
+        /// Turn the DHCP server off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn the DHCP server off."
+        )]
+        disable: bool,
+        /// Set the first address of the pool.
+        #[arg(long, value_name = "ADDRESS", help = "Set the first pool address.")]
+        start: Option<String>,
+        /// Set the last address of the pool.
+        #[arg(long, value_name = "ADDRESS", help = "Set the last pool address.")]
+        end: Option<String>,
+        /// Set the lease time in seconds.
+        #[arg(
+            long = "lease-time",
+            value_name = "SECONDS",
+            allow_hyphen_values = true,
+            help = "Set the lease time in seconds."
+        )]
+        lease_time: Option<i64>,
+        /// Set the DNS servers handed out.
+        #[arg(long, value_name = "SERVERS", help = "Set the DNS servers handed out.")]
+        dns: Option<String>,
+        /// Set the domain name handed out.
+        #[arg(long, value_name = "DOMAIN", help = "Set the domain name handed out.")]
+        domain: Option<String>,
+    },
 }
 
 /// Select one port-forwarding command.
@@ -328,6 +723,96 @@ pub enum PortfwCommand {
         )]
         all: bool,
     },
+    /// Create one port-forwarding rule.
+    #[command(about = "Create one port-forwarding rule.")]
+    Add {
+        /// Set the LAN target: an IP, or a host known to the router.
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            help = "Set the LAN target IP or known host."
+        )]
+        ip: String,
+        /// Set the external port or range.
+        #[arg(
+            long = "ext-port",
+            value_name = "PORT",
+            help = "Set the external port or range, such as 443 or 5000-5010."
+        )]
+        ext_port: String,
+        /// Set the internal start port.
+        #[arg(
+            long = "int-port",
+            value_name = "PORT",
+            allow_hyphen_values = true,
+            help = "Set the internal start port; defaults to the external start."
+        )]
+        int_port: Option<i64>,
+        /// Set the protocol.
+        #[arg(
+            long,
+            value_name = "PROTO",
+            default_value = "BOTH",
+            value_parser = parse_proto,
+            help = "Set the protocol: TCP, UDP or BOTH."
+        )]
+        proto: String,
+        /// Set the description.
+        #[arg(
+            long,
+            value_name = "TEXT",
+            default_value = "",
+            help = "Set the description."
+        )]
+        desc: String,
+        /// Allow only one source address.
+        #[arg(
+            long = "remote-host",
+            value_name = "ADDRESS",
+            default_value = "",
+            help = "Allow only this source IP address."
+        )]
+        remote_host: String,
+        /// Create the rule disabled.
+        #[arg(long, action = ArgAction::SetTrue, help = "Create the rule disabled.")]
+        disabled: bool,
+    },
+    /// Delete rules by uid.
+    #[command(about = "Delete rules by uid.")]
+    Rm {
+        /// Set the rule uids.
+        #[arg(
+            value_name = "UID",
+            required = true,
+            num_args = 1..,
+            help = "Set the rule uids."
+        )]
+        uids: Vec<i64>,
+    },
+    /// Enable rules by uid.
+    #[command(about = "Enable rules by uid.")]
+    Enable {
+        /// Set the rule uids.
+        #[arg(
+            value_name = "UID",
+            required = true,
+            num_args = 1..,
+            help = "Set the rule uids."
+        )]
+        uids: Vec<i64>,
+    },
+    /// Disable rules by uid.
+    #[command(about = "Disable rules by uid.")]
+    Disable {
+        /// Set the rule uids.
+        #[arg(
+            value_name = "UID",
+            required = true,
+            num_args = 1..,
+            help = "Set the rule uids."
+        )]
+        uids: Vec<i64>,
+    },
 }
 
 /// Select one DMZ command.
@@ -336,6 +821,16 @@ pub enum DmzCommand {
     /// Show the DMZ state.
     #[command(about = "Return the current DMZ state.")]
     Show,
+    /// Expose one target and enable DMZ.
+    #[command(about = "Expose one target and enable DMZ.")]
+    Set {
+        /// Set the target IP, or a host known to the router.
+        #[arg(value_name = "TARGET", help = "Set the target IP or known host.")]
+        target: String,
+    },
+    /// Disable DMZ.
+    #[command(about = "Disable DMZ.")]
+    Off,
 }
 
 /// Select one `UPnP` command.
@@ -344,6 +839,12 @@ pub enum UpnpCommand {
     /// Show the `UPnP` state and its mappings.
     #[command(about = "Return the UPnP state and its mappings.")]
     Show,
+    /// Enable `UPnP`.
+    #[command(about = "Enable UPnP IGD.")]
+    On,
+    /// Disable `UPnP`.
+    #[command(about = "Disable UPnP IGD.")]
+    Off,
 }
 
 /// Select one firewall command.
@@ -352,6 +853,39 @@ pub enum FirewallCommand {
     /// Show the firewall settings.
     #[command(about = "Return the firewall level, config and interface settings.")]
     Show,
+    /// Set the firewall level.
+    #[command(about = "Set the firewall level.")]
+    Level {
+        /// Set the firewall level.
+        #[arg(
+            value_name = "LEVEL",
+            value_parser = parse_firewall_level,
+            help = "Set the firewall level: off, low, medium, high, advanced, custom or blocked."
+        )]
+        level: String,
+    },
+    /// Answer or drop ICMP echo on one interface.
+    #[command(about = "Answer or drop ICMP echo on one interface.")]
+    Ping {
+        /// Set the ping state.
+        #[arg(
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set the ping state: on or off."
+        )]
+        state: String,
+        /// Set the interface alias.
+        #[arg(
+            long,
+            value_name = "IFACE",
+            default_value = "IP_DATA",
+            help = "Set the interface alias."
+        )]
+        iface: String,
+        /// Use IPv6 instead of IPv4.
+        #[arg(long, help = "Use RespondToPing6 instead of RespondToPing4.")]
+        v6: bool,
+    },
 }
 
 /// Select one dynamic DNS command.
@@ -360,6 +894,47 @@ pub enum DdnsCommand {
     /// Show the dynamic DNS clients and providers.
     #[command(about = "Return the dynamic DNS clients and providers.")]
     Show,
+    /// Configure the first dynamic DNS client.
+    #[command(about = "Configure the first dynamic DNS client.")]
+    Set {
+        /// Turn the client on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn the client on."
+        )]
+        enable: bool,
+        /// Turn the client off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn the client off."
+        )]
+        disable: bool,
+        /// Set the provider name.
+        #[arg(long, value_name = "SERVICE", help = "Set the provider name.")]
+        service: Option<String>,
+        /// Set the user name.
+        #[arg(long, value_name = "NAME", help = "Set the user name.")]
+        username: Option<String>,
+        /// Set the password.
+        #[arg(long, value_name = "PASSWORD", help = "Set the password.")]
+        password: Option<HiddenValue>,
+        /// Hold the blocker for the root `--password` global.
+        #[arg(
+            id = "gui_password",
+            long = "gui-password",
+            value_name = "PASSWORD",
+            hide = true,
+            help = "Set the GUI password. Prefer an environment variable."
+        )]
+        gui_password: Option<HiddenValue>,
+        /// Set the host name.
+        #[arg(long, value_name = "NAME", help = "Set the host name.")]
+        hostname: Option<String>,
+    },
 }
 
 /// Select one diagnostic command.
@@ -368,6 +943,84 @@ pub enum DiagCommand {
     /// Show the ARP table.
     #[command(about = "Return the ARP table.")]
     Arp,
+    /// Ping one host from the router.
+    #[command(about = "Ping one host from the router.")]
+    Ping {
+        /// Set the host to ping.
+        #[arg(
+            id = "target_host",
+            value_name = "HOST",
+            help = "Set the host to ping."
+        )]
+        host: String,
+        /// Set the probe count.
+        #[arg(
+            short = 'c',
+            long,
+            value_name = "N",
+            default_value_t = 4,
+            allow_hyphen_values = true,
+            help = "Set the probe count."
+        )]
+        count: i64,
+        /// Set the source interface alias.
+        #[arg(
+            long,
+            value_name = "IFACE",
+            default_value = "IP_DATA",
+            help = "Set the source interface alias."
+        )]
+        iface: String,
+    },
+    /// Trace the route to one host from the router.
+    #[command(about = "Trace the route to one host from the router.")]
+    Traceroute {
+        /// Set the target host.
+        #[arg(id = "target_host", value_name = "HOST", help = "Set the target host.")]
+        host: String,
+        /// Set the probes per hop.
+        #[arg(
+            short = 'c',
+            long,
+            value_name = "N",
+            default_value_t = 3,
+            allow_hyphen_values = true,
+            help = "Set the probes per hop."
+        )]
+        count: i64,
+        /// Set the source interface alias.
+        #[arg(
+            long,
+            value_name = "IFACE",
+            default_value = "IP_DATA",
+            help = "Set the source interface alias."
+        )]
+        iface: String,
+    },
+    /// Resolve one host with the router resolver.
+    #[command(about = "Resolve one host with the router resolver.")]
+    Nslookup {
+        /// Set the host to resolve.
+        #[arg(
+            id = "target_host",
+            value_name = "HOST",
+            help = "Set the host to resolve."
+        )]
+        host: String,
+    },
+    /// ARP-scan the LAN from the router.
+    #[command(about = "ARP-scan the LAN from the router.")]
+    Arping,
+    /// Detect other DHCP servers on the LAN.
+    #[command(about = "Detect other DHCP servers on the LAN.")]
+    DhcpServers,
+    /// Start a router-side speed test.
+    #[command(about = "Start a router-side speed test.")]
+    Speedtest {
+        /// List the speed-test servers instead of running a test.
+        #[arg(long, help = "List the speed-test servers instead of running a test.")]
+        servers: bool,
+    },
     /// Show the last speed-test results.
     #[command(about = "Return the last speed-test status and history.")]
     SpeedtestResults,
@@ -393,6 +1046,78 @@ pub enum SystemCommand {
     /// List the account profiles.
     #[command(about = "Return the account profiles and their permissions.")]
     Accounts,
+    /// Reboot the router (needs `--yes`); operator-only live.
+    #[command(about = "Reboot the router (needs --yes). Operator-only live.")]
+    Reboot,
+    /// Factory reset the router (needs `--yes`); operator-only live.
+    #[command(about = "Factory reset the router with reinitialize (needs --yes).")]
+    FactoryReset {
+        /// Set the optional `RestoreMode` passed to `reinitialize`.
+        #[arg(
+            long,
+            value_name = "MODE",
+            help = "Set the optional RestoreMode passed to reinitialize."
+        )]
+        mode: Option<String>,
+    },
+    /// Change the GUI password (needs `--yes`).
+    #[command(about = "Change the GUI password (needs --yes).")]
+    Password {
+        /// Set the current password; defaults to the resolved one.
+        #[arg(
+            long,
+            value_name = "PASSWORD",
+            help = "Set the current password; defaults to the configured one."
+        )]
+        old: Option<HiddenValue>,
+        /// Set the new password.
+        #[arg(
+            long,
+            value_name = "PASSWORD",
+            required = true,
+            help = "Set the new password."
+        )]
+        new: HiddenValue,
+    },
+}
+
+/// Resolve one Click flag pair to a three-state boolean.
+///
+/// The oracle's `--enable/--disable` pair defaults to `None`, so a leaf sends
+/// only the parameters that the caller supplied (`cli.py:734-737`).
+pub(crate) fn flag_pair(on: bool, off: bool) -> Option<bool> {
+    match (on, off) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse one firewall level the way the oracle canonicalises it
+/// (`cli.py:1315`).
+///
+/// `advanced` keeps its mixed-case spelling; every other level is upper case.
+fn parse_firewall_level(raw: &str) -> Result<String, String> {
+    match raw.to_lowercase().as_str() {
+        "off" => Ok("OFF".to_owned()),
+        "low" => Ok("LOW".to_owned()),
+        "medium" => Ok("MEDIUM".to_owned()),
+        "high" => Ok("HIGH".to_owned()),
+        "advanced" => Ok("Advanced".to_owned()),
+        "custom" => Ok("CUSTOM".to_owned()),
+        "blocked" => Ok("BLOCKED".to_owned()),
+        _ => Err(format!("invalid firewall level: {raw}")),
+    }
+}
+
+/// Parse one port-forwarding protocol (`cli.py:1170-1172`).
+fn parse_proto(raw: &str) -> Result<String, String> {
+    match raw.to_uppercase().as_str() {
+        "TCP" => Ok("TCP".to_owned()),
+        "UDP" => Ok("UDP".to_owned()),
+        "BOTH" => Ok("BOTH".to_owned()),
+        _ => Err(format!("invalid protocol: {raw}")),
+    }
 }
 
 /// Hold the global flags that every command shares.
@@ -412,8 +1137,14 @@ pub struct GlobalArgs {
 
     /// Set the GUI password. The value is visible in the process list. Prefer
     /// an environment variable or a .env file.
-    #[arg(long, short = 'p', value_name = "PASSWORD", global = true)]
-    pub password: Option<String>,
+    #[arg(
+        id = "gui_password",
+        long = "password",
+        short = 'p',
+        value_name = "PASSWORD",
+        global = true
+    )]
+    pub password: Option<HiddenValue>,
 
     /// Read settings from this TOML file.
     #[arg(long, value_name = "PATH", global = true)]
@@ -503,7 +1234,10 @@ impl fmt::Debug for GlobalArgs {
             .debug_struct("GlobalArgs")
             .field("host", &self.host)
             .field("user", &self.user)
-            .field("password", &HiddenPassword(self.password.as_deref()))
+            .field(
+                "password",
+                &HiddenPassword(self.password.as_ref().map(HiddenValue::expose)),
+            )
             .field("config", &self.config)
             .field("env_file", &self.env_file)
             .field("ca_cert", &self.ca_cert)
@@ -528,7 +1262,10 @@ impl GlobalArgs {
         ConfigFlags {
             host: self.host.clone(),
             user: self.user.clone(),
-            password: self.password.clone(),
+            password: self
+                .password
+                .as_ref()
+                .map(|value| value.expose().to_owned()),
             output: self.output,
             ca_cert: self.ca_cert.clone(),
             insecure: self.insecure,
@@ -563,7 +1300,10 @@ pub enum CliError {
         /// Set the message that explains the missing confirmation.
         message: String,
         /// Hold the actions that the confirmed run would send.
-        actions: Value,
+        ///
+        /// The oracle's batch confirmation carries none, so the envelope omits
+        /// the key without a null sentinel.
+        actions: Option<Value>,
     },
     /// Report that a named entity does not exist.
     #[error("no {what} matching '{ident}'")]
@@ -632,6 +1372,7 @@ pub(crate) struct RunContext<'a> {
 /// Return the error of the command handler.
 #[expect(
     clippy::cognitive_complexity,
+    clippy::too_many_lines,
     reason = "the flat dispatch table mirrors the registered command tree"
 )]
 async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput, CliError> {
@@ -641,6 +1382,25 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Describe { xpaths } => crate::commands::run_describe(context, &xpaths).await,
         Command::Commands => crate::commands::run_commands(context),
         Command::Paths { terms } => crate::commands::run_paths(context, &terms),
+        Command::Set { xpath, value, kind } => {
+            crate::commands::run_set(context, &xpath, &value, kind).await
+        }
+        Command::Add {
+            xpath,
+            value_json,
+            uid,
+        } => crate::commands::run_add(context, &xpath, &value_json, uid).await,
+        Command::Delete { xpath } => crate::commands::run_delete(context, &xpath).await,
+        Command::Rpc {
+            xpath,
+            method,
+            params,
+            params_json,
+        } => {
+            crate::commands::run_rpc(context, &xpath, &method, &params, params_json.as_deref())
+                .await
+        }
+        Command::Batch { file } => crate::commands::run_batch(context, &file).await,
         Command::Login => run_login(context).await,
         Command::Logout => run_logout(context).await,
         Command::Status => crate::commands::run_status(context).await,
@@ -653,7 +1413,11 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Time => crate::commands::run_time(context).await,
         Command::Voice => crate::commands::run_voice(context).await,
         Command::Usb => crate::commands::run_usb(context).await,
-        Command::Leds => crate::commands::run_leds(context).await,
+        Command::Leds { mode } => match mode {
+            Some(LedsMode::Off) => crate::commands::run_leds_set(context, true).await,
+            Some(LedsMode::On) => crate::commands::run_leds_set(context, false).await,
+            None => crate::commands::run_leds(context).await,
+        },
         Command::Host { command } => run_host_command(context, command).await,
         Command::Wifi { command } => run_wifi_command(context, command).await,
         Command::Dhcp { command } => run_dhcp_command(context, command).await,
@@ -678,6 +1442,13 @@ async fn run_host_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         HostCommand::Show { ident } => crate::commands::run_host_show(context, &ident).await,
+        HostCommand::Rename { ident, name } => {
+            crate::commands::run_host_rename(context, &ident, &name).await
+        }
+        HostCommand::SetType { ident, device_type } => {
+            crate::commands::run_host_set_type(context, &ident, &device_type).await
+        }
+        HostCommand::Forget { ident } => crate::commands::run_host_forget(context, &ident).await,
     }
 }
 
@@ -686,6 +1457,10 @@ async fn run_host_command(
 /// # Errors
 ///
 /// Return the error of the Wi-Fi handler.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the flat dispatch arms mirror the Wi-Fi leaves"
+)]
 async fn run_wifi_command(
     context: &RunContext<'_>,
     command: WifiCommand,
@@ -693,7 +1468,59 @@ async fn run_wifi_command(
     match command {
         WifiCommand::List => crate::commands::run_wifi_list(context).await,
         WifiCommand::Show { ident } => crate::commands::run_wifi_show(context, &ident).await,
+        WifiCommand::Set {
+            ident,
+            ssid,
+            password,
+            gui_password: _,
+            security,
+            enable,
+            disable,
+            hidden,
+            visible,
+            isolation,
+            no_isolation,
+            wps,
+            no_wps,
+        } => {
+            crate::commands::run_wifi_set(
+                context,
+                &ident,
+                &crate::commands::WifiSetOptions {
+                    ssid,
+                    password: password.map(HiddenValue::into_string),
+                    security,
+                    enable: flag_pair(enable, disable),
+                    hidden: flag_pair(hidden, visible),
+                    isolation: flag_pair(isolation, no_isolation),
+                    wps: flag_pair(wps, no_wps),
+                },
+            )
+            .await
+        }
         WifiCommand::Radios => crate::commands::run_wifi_radios(context).await,
+        WifiCommand::RadioSet {
+            radio,
+            channel,
+            bandwidth,
+            enable,
+            disable,
+            power,
+        } => {
+            crate::commands::run_wifi_radio_set(
+                context,
+                &radio,
+                &crate::commands::WifiRadioSetOptions {
+                    channel,
+                    bandwidth,
+                    enable: flag_pair(enable, disable),
+                    power,
+                },
+            )
+            .await
+        }
+        WifiCommand::Wps { ident } => crate::commands::run_wifi_wps(context, &ident).await,
+        WifiCommand::Scan { radio } => crate::commands::run_wifi_scan(context, &radio).await,
         WifiCommand::Clients { all } => crate::commands::run_wifi_clients(context, all).await,
         WifiCommand::Neighbors => crate::commands::run_wifi_neighbors(context).await,
     }
@@ -711,6 +1538,34 @@ async fn run_dhcp_command(
     match command {
         DhcpCommand::Leases { all } => crate::commands::run_dhcp_leases(context, all).await,
         DhcpCommand::Reservations => crate::commands::run_dhcp_reservations(context).await,
+        DhcpCommand::Reserve { mac, ip } => {
+            crate::commands::run_dhcp_reserve(context, &mac, &ip).await
+        }
+        DhcpCommand::Unreserve { ident } => {
+            crate::commands::run_dhcp_unreserve(context, &ident).await
+        }
+        DhcpCommand::Set {
+            enable,
+            disable,
+            start,
+            end,
+            lease_time,
+            dns,
+            domain,
+        } => {
+            crate::commands::run_dhcp_set(
+                context,
+                &crate::commands::DhcpSetOptions {
+                    enable: flag_pair(enable, disable),
+                    start,
+                    end,
+                    lease_time,
+                    dns,
+                    domain,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -725,6 +1580,34 @@ async fn run_portfw_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         PortfwCommand::List { all } => crate::commands::run_portfw_list(context, all).await,
+        PortfwCommand::Add {
+            ip,
+            ext_port,
+            int_port,
+            proto,
+            desc,
+            remote_host,
+            disabled,
+        } => {
+            crate::commands::run_portfw_add(
+                context,
+                &crate::commands::PortfwAddOptions {
+                    ip,
+                    ext_port,
+                    int_port,
+                    proto,
+                    desc,
+                    remote_host,
+                    disabled,
+                },
+            )
+            .await
+        }
+        PortfwCommand::Rm { uids } => crate::commands::run_portfw_rm(context, &uids).await,
+        PortfwCommand::Enable { uids } => crate::commands::run_portfw_enable(context, &uids).await,
+        PortfwCommand::Disable { uids } => {
+            crate::commands::run_portfw_disable(context, &uids).await
+        }
     }
 }
 
@@ -739,6 +1622,8 @@ async fn run_dmz_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         DmzCommand::Show => crate::commands::run_dmz_show(context).await,
+        DmzCommand::Set { target } => crate::commands::run_dmz_set(context, &target).await,
+        DmzCommand::Off => crate::commands::run_dmz_off(context).await,
     }
 }
 
@@ -753,6 +1638,8 @@ async fn run_upnp_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         UpnpCommand::Show => crate::commands::run_upnp_show(context).await,
+        UpnpCommand::On => crate::commands::run_upnp_on(context).await,
+        UpnpCommand::Off => crate::commands::run_upnp_off(context).await,
     }
 }
 
@@ -767,6 +1654,20 @@ async fn run_firewall_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         FirewallCommand::Show => crate::commands::run_firewall_show(context).await,
+        FirewallCommand::Level { level } => {
+            crate::commands::run_firewall_level(context, &level).await
+        }
+        FirewallCommand::Ping { state, iface, v6 } => {
+            crate::commands::run_firewall_ping(
+                context,
+                &crate::commands::FirewallPingOptions {
+                    state_on: state == "on",
+                    iface,
+                    v6,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -781,6 +1682,27 @@ async fn run_ddns_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         DdnsCommand::Show => crate::commands::run_ddns_show(context).await,
+        DdnsCommand::Set {
+            enable,
+            disable,
+            service,
+            username,
+            password,
+            gui_password: _,
+            hostname,
+        } => {
+            crate::commands::run_ddns_set(
+                context,
+                &crate::commands::DdnsSetOptions {
+                    enable: flag_pair(enable, disable),
+                    service,
+                    username,
+                    password: password.map(HiddenValue::into_string),
+                    hostname,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -795,6 +1717,26 @@ async fn run_diag_command(
 ) -> Result<RunOutput, CliError> {
     match command {
         DiagCommand::Arp => crate::commands::run_diag_arp(context).await,
+        DiagCommand::Ping { host, count, iface } => {
+            crate::commands::run_diag_ping(
+                context,
+                &crate::commands::DiagProbe { host, count, iface },
+            )
+            .await
+        }
+        DiagCommand::Traceroute { host, count, iface } => {
+            crate::commands::run_diag_traceroute(
+                context,
+                &crate::commands::DiagProbe { host, count, iface },
+            )
+            .await
+        }
+        DiagCommand::Nslookup { host } => crate::commands::run_diag_nslookup(context, &host).await,
+        DiagCommand::Arping => crate::commands::run_diag_arping(context).await,
+        DiagCommand::DhcpServers => crate::commands::run_diag_dhcp_servers(context).await,
+        DiagCommand::Speedtest { servers } => {
+            crate::commands::run_diag_speedtest(context, servers).await
+        }
         DiagCommand::SpeedtestResults => crate::commands::run_diag_speedtest_results(context).await,
     }
 }
@@ -813,6 +1755,18 @@ async fn run_system_command(
             crate::commands::run_system_logs(context, save.as_deref(), tail).await
         }
         SystemCommand::Accounts => crate::commands::run_system_accounts(context).await,
+        SystemCommand::Reboot => crate::commands::run_system_reboot(context).await,
+        SystemCommand::FactoryReset { mode } => {
+            crate::commands::run_system_factory_reset(context, mode.as_deref()).await
+        }
+        SystemCommand::Password { old, new } => {
+            crate::commands::run_system_password(
+                context,
+                old.as_ref().map(HiddenValue::expose),
+                &new.into_string(),
+            )
+            .await
+        }
     }
 }
 

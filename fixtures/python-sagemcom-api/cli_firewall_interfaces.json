@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1319 firewall_ping (interfaces read :1327)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Firewall/Interfaces",
+            "parameters": {
+              "value": [
+                {
+                  "uid": 1,
+                  "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]",
+                  "RespondToPing4": false,
+                  "RespondToPing6": true,
+                  "EnableIpSourceCheck": true
+                },
+                {
+                  "uid": 2,
+                  "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]",
+                  "RespondToPing4": true,
+                  "RespondToPing6": false,
+                  "EnableIpSourceCheck": true
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

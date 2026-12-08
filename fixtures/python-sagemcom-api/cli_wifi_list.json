@@ -83,12 +83,6 @@
                   "OperatingFrequencyBand": "5GHz",
                   "Channel": 36,
                   "OperatingChannelBandwidth": "80MHz"
-                },
-                {
-                  "Alias": "RADIO2G4",
-                  "OperatingFrequencyBand": "2.4GHz",
-                  "Channel": 6,
-                  "OperatingChannelBandwidth": "20MHz"
                 }
               ]
             }
