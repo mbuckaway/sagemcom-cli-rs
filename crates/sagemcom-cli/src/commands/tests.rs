@@ -14,14 +14,21 @@ use sagemcom_api::{
 use serde_json::{Value, json};
 
 use super::{
-    WriteGate, accounts_rows, action_error, action_method, apply_tail, arp_rows, command_row,
-    command_rows_in, ddns_row, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row,
-    dns_row, fiber_row, firewall_row, host_row, hosts_read_options, info_row, is_destructive,
-    is_truthy, lan_row, leds_row, list, multi_value, outcome_row, parse_batch_actions, parse_kv,
-    parse_value, pm_row, portfw_rows, python_str, raw_host_rows, redact_log_text, reference_tail,
-    resolve_host, resolve_wifi, run_paths, scalars, status_row, summarize, unwrap_single, upnp_row,
-    voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wire_hosts, write_gate,
-    write_payload, write_private_file,
+    DdnsSetOptions, DhcpSetOptions, DiagProbe, PortfwAddOptions, WifiRadioSetOptions,
+    WifiSetOptions, WriteGate, accounts_rows, action_error, action_method, apply_tail, arp_rows,
+    command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
+    dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
+    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row, fiber_row,
+    find_reservation, firewall_interface_uid, firewall_ping_action, firewall_row, host_row,
+    host_uid, hosts_read_options, info_row, interface_reference, interface_uid_xpath,
+    is_destructive, is_ipv4_literal, is_truthy, lan_row, leds_row, list, mac_for_reservation,
+    multi_value, next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range,
+    parse_value, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
+    radio_set_actions, raw_host_rows, redact_log_text, reference_tail, reservation_xpath,
+    reserve_action, resolve_host, resolve_wifi, run_paths, scalars, static_addresses_xpath,
+    status_row, summarize, unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row,
+    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts,
+    write_gate, write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 
@@ -3002,6 +3009,92 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
     ("system accounts", "test_cli_system_accounts"),
 ];
 
+/// Set the three write leaves that a later RE8 task registers.
+const UNREGISTERED_WRITE_LEAVES: [&str; 3] =
+    ["system reboot", "system factory-reset", "system password"];
+
+/// Map every registered write leaf to the functional test that proves it
+/// (`PARITY.md` §4.2, §4.3).
+const WRITE_LEAF_TESTS: [(&str, &str); 32] = [
+    ("set", "test_cli_set_str_emits_a_string_set_value"),
+    ("add", "test_cli_add_emits_an_add_child_action"),
+    (
+        "delete",
+        "test_cli_delete_with_yes_sends_exactly_one_action",
+    ),
+    ("rpc", "test_cli_rpc_key_value_parameters"),
+    ("batch", "test_cli_batch_reports_per_action_outcomes"),
+    ("host rename", "test_cli_host_rename_sets_the_friendly_name"),
+    (
+        "host set-type",
+        "test_cli_host_set_type_sets_the_device_type",
+    ),
+    ("host forget", "test_cli_host_forget_deletes_the_host"),
+    (
+        "wifi set",
+        "test_cli_wifi_set_sends_only_the_supplied_parameters",
+    ),
+    (
+        "wifi radio-set",
+        "test_cli_wifi_radio_set_auto_channel_sets_the_auto_flag",
+    ),
+    (
+        "wifi wps",
+        "test_cli_wifi_wps_starts_wps_on_the_access_point",
+    ),
+    ("wifi scan", "test_cli_wifi_scan_returns_the_scan_action"),
+    (
+        "dhcp reserve",
+        "test_cli_dhcp_reserve_adds_a_static_address",
+    ),
+    (
+        "dhcp unreserve",
+        "test_cli_dhcp_unreserve_deletes_the_reservation",
+    ),
+    ("dhcp set", "test_cli_dhcp_set_sends_the_pool_changes"),
+    ("portfw add", "test_cli_portfw_add_creates_the_rule"),
+    ("portfw rm", "test_cli_portfw_rm_deletes_the_rules"),
+    (
+        "portfw enable",
+        "test_cli_portfw_enable_sets_the_enable_flag",
+    ),
+    (
+        "portfw disable",
+        "test_cli_portfw_disable_clears_the_enable_flag",
+    ),
+    ("dmz set", "test_cli_dmz_set_enables_the_dmz"),
+    ("dmz off", "test_cli_dmz_off_disables_the_dmz"),
+    (
+        "firewall level",
+        "test_cli_firewall_level_canonicalises_advanced",
+    ),
+    (
+        "firewall ping",
+        "test_cli_firewall_ping_sets_the_interface_flag",
+    ),
+    ("ddns set", "test_cli_ddns_set_sends_the_client_changes"),
+    ("upnp on", "test_cli_upnp_on_enables_upnp"),
+    ("upnp off", "test_cli_upnp_off_disables_upnp"),
+    ("diag ping", "test_cli_diag_ping_sends_the_ping_rpc"),
+    (
+        "diag traceroute",
+        "test_cli_diag_traceroute_sends_the_trace_route_rpc",
+    ),
+    (
+        "diag nslookup",
+        "test_cli_diag_nslookup_sends_the_nslookup_rpc",
+    ),
+    ("diag arping", "test_cli_diag_arping_sends_the_arping_rpc"),
+    (
+        "diag dhcp-servers",
+        "test_cli_diag_dhcp_servers_sends_the_dhcp_server_list_rpc",
+    ),
+    (
+        "diag speedtest",
+        "test_cli_diag_speedtest_sends_the_speed_test_rpc",
+    ),
+];
+
 /// Set the functional test source, checked for every named test.
 const FUNCTIONAL_SOURCE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -3077,19 +3170,27 @@ fn test_commands_leaf_rows_lists_every_read_leaf() {
 }
 
 #[test]
-fn test_commands_leaf_rows_excludes_every_unregistered_write_leaf() {
+fn test_commands_leaf_rows_lists_every_registered_write_leaf() {
     // Arrange
-    let paths = leaf_paths();
-
-    // Act
-    let writes: Vec<&str> = WRITE_LEAVES
+    let mut expected: Vec<String> = WRITE_LEAVES
         .iter()
         .copied()
-        .filter(|leaf| paths.iter().any(|path| path == leaf))
+        .filter(|leaf| !UNREGISTERED_WRITE_LEAVES.contains(leaf))
+        .map(str::to_owned)
         .collect();
+    expected.sort();
 
-    // Assert — only the five raw tools exist in RE8.P1.
-    assert_eq!(writes, ["set", "add", "delete", "rpc", "batch"]);
+    // Act
+    let mut registered: Vec<String> = WRITE_LEAVES
+        .iter()
+        .copied()
+        .filter(|leaf| leaf_paths().iter().any(|path| path == leaf))
+        .map(str::to_owned)
+        .collect();
+    registered.sort();
+
+    // Assert
+    assert_eq!(registered, expected);
 }
 
 #[test]
@@ -3098,7 +3199,8 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
     let allowed: Vec<String> = READ_LEAVES
         .iter()
         .copied()
-        .chain(["login", "logout", "set", "add", "delete", "rpc", "batch"])
+        .chain(WRITE_LEAVES)
+        .chain(["login", "logout"])
         .map(str::to_owned)
         .collect();
 
@@ -3110,6 +3212,41 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
 
     // Assert
     assert_eq!(unexpected, Vec::<String>::new());
+}
+
+#[test]
+fn test_write_leaf_table_covers_every_registered_write_leaf() {
+    // Arrange
+    let mut expected: Vec<String> = WRITE_LEAVES
+        .iter()
+        .copied()
+        .filter(|leaf| !UNREGISTERED_WRITE_LEAVES.contains(leaf))
+        .map(str::to_owned)
+        .collect();
+    expected.sort();
+
+    // Act
+    let mut mapped: Vec<String> = WRITE_LEAF_TESTS
+        .iter()
+        .map(|(leaf, _)| (*leaf).to_owned())
+        .collect();
+    mapped.sort();
+
+    // Assert
+    assert_eq!(mapped, expected);
+}
+
+#[test]
+fn test_write_leaf_table_names_an_existing_functional_test() {
+    // Arrange
+    let missing: Vec<&str> = WRITE_LEAF_TESTS
+        .iter()
+        .map(|(_, test)| *test)
+        .filter(|test| !FUNCTIONAL_SOURCE.contains(&format!("fn {test}(")))
+        .collect();
+
+    // Act and Assert
+    assert_eq!(missing, Vec::<&str>::new());
 }
 
 #[test]
@@ -3982,5 +4119,1042 @@ fn test_action_method_names_every_action_variant() {
             "logIn",
             "logOut",
         ]
+    );
+}
+
+// ---------------------------------------------------------------- RE8.P2 helpers
+
+#[test]
+fn test_quote_predicate_drops_double_quotes() {
+    // Arrange
+    let value = "a\"b";
+
+    // Act
+    let quoted = quote_predicate(value);
+
+    // Assert
+    assert_eq!(quoted, "\"ab\"");
+}
+
+#[test]
+fn test_host_uid_returns_the_uid() {
+    // Arrange
+    let host = Device {
+        uid: Some(7),
+        ..Device::default()
+    };
+
+    // Act
+    let uid = host_uid(&host);
+
+    // Assert
+    assert_eq!(uid, Ok(7));
+}
+
+#[test]
+fn test_host_uid_missing_is_a_protocol_error() {
+    // Arrange
+    let host = Device::default();
+
+    // Act
+    let error = host_uid(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no uid".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_mac_for_reservation_upper_cases_and_uses_colons() {
+    // Arrange
+    let mac = "aa-bb-cc-00-00-01";
+
+    // Act
+    let normalized = mac_for_reservation(mac);
+
+    // Assert
+    assert_eq!(normalized, "AA:BB:CC:00:00:01");
+}
+
+#[test]
+fn test_is_ipv4_literal_accepts_a_dotted_quad() {
+    // Arrange
+    let text = "192.0.2.10";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_three_parts() {
+    // Arrange
+    let text = "192.0.2";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_letters() {
+    // Arrange
+    let text = "a.b.c.d";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_an_empty_octet() {
+    // Arrange
+    let text = "192..2.10";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_is_ipv4_literal_rejects_five_parts() {
+    // Arrange
+    let text = "192.0.2.10.1";
+
+    // Act
+    let result = is_ipv4_literal(text);
+
+    // Assert
+    assert!(!result);
+}
+
+#[test]
+fn test_parse_port_range_single_port_uses_it_for_both_bounds() {
+    // Arrange
+    let spec = "443";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((443, 443)));
+}
+
+#[test]
+fn test_parse_port_range_reads_a_range() {
+    // Arrange
+    let spec = "5000-5010";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((5000, 5010)));
+}
+
+#[test]
+fn test_parse_port_range_open_end_uses_the_start() {
+    // Arrange
+    let spec = "5000-";
+
+    // Act
+    let range = parse_port_range(spec);
+
+    // Assert
+    assert_eq!(range, Ok((5000, 5000)));
+}
+
+#[test]
+fn test_parse_port_range_non_integer_is_usage() {
+    // Arrange
+    let spec = "web";
+
+    // Act
+    let error = parse_port_range(spec).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Usage("not an integer: web".to_owned()))
+    );
+}
+
+/// Build one port-mapping array with the given aliases.
+fn mapping_aliases(aliases: &[&str]) -> Value {
+    Value::Array(
+        aliases
+            .iter()
+            .map(|alias| json!({"Alias": alias}))
+            .collect(),
+    )
+}
+
+#[test]
+fn test_next_portfw_number_after_one_rule_is_two() {
+    // Arrange
+    let mappings = mapping_aliases(&["PORTFW_RULE_1", "DMZ"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 2);
+}
+
+#[test]
+fn test_next_portfw_number_without_a_rule_is_one() {
+    // Arrange
+    let mappings = mapping_aliases(&["DMZ", "UPNP_1"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 1);
+}
+
+#[test]
+fn test_next_portfw_number_ignores_an_unparseable_alias() {
+    // Arrange
+    let mappings = mapping_aliases(&["PORTFW_RULE_x", "PORTFW_RULE_4"]);
+
+    // Act
+    let number = next_portfw_number(&mappings);
+
+    // Assert
+    assert_eq!(number, 5);
+}
+
+/// Build the default `portfw add` options.
+fn add_options() -> PortfwAddOptions {
+    PortfwAddOptions {
+        ip: "192.0.2.10".to_owned(),
+        ext_port: "443".to_owned(),
+        proto: "BOTH".to_owned(),
+        ..PortfwAddOptions::default()
+    }
+}
+
+#[test]
+fn test_portfw_rule_projects_the_oracle_fields() {
+    // Arrange
+    let options = add_options();
+    let mappings = mapping_aliases(&["PORTFW_RULE_1"]);
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &mappings);
+
+    // Assert
+    assert_eq!(
+        rule,
+        Ok(json!({
+            "Enable": true,
+            "Service": "",
+            "Protocol": "BOTH",
+            "RemoteHost": "",
+            "InternalClient": "192.0.2.10",
+            "ExternalPort": 443,
+            "ExternalPortEndRange": 443,
+            "InternalPort": 443,
+            "ExternalInterface": "Device/IP/Interfaces/Interface[IP_DATA]",
+            "Alias": "PORTFW_RULE_2",
+        }))
+    );
+}
+
+#[test]
+fn test_portfw_rule_defaults_the_internal_port_to_the_start() {
+    // Arrange
+    let options = PortfwAddOptions {
+        ext_port: "5000-5010".to_owned(),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("InternalPort").cloned()),
+        Ok(Some(json!(5000)))
+    );
+}
+
+#[test]
+fn test_portfw_rule_keeps_an_explicit_internal_port() {
+    // Arrange
+    let options = PortfwAddOptions {
+        int_port: Some(8443),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("InternalPort").cloned()),
+        Ok(Some(json!(8443)))
+    );
+}
+
+#[test]
+fn test_portfw_rule_omits_an_empty_description() {
+    // Arrange
+    let options = add_options();
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(rule.map(|rule| rule.get("Description").cloned()), Ok(None));
+}
+
+#[test]
+fn test_portfw_rule_keeps_a_description() {
+    // Arrange
+    let options = PortfwAddOptions {
+        desc: "web".to_owned(),
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| rule.get("Description").cloned()),
+        Ok(Some(json!("web")))
+    );
+}
+
+#[test]
+fn test_portfw_rule_disabled_and_upper_cases_the_proto() {
+    // Arrange
+    let options = PortfwAddOptions {
+        proto: "tcp".to_owned(),
+        disabled: true,
+        ..add_options()
+    };
+
+    // Act
+    let rule = portfw_rule("192.0.2.10", &options, &Value::Array(Vec::new()));
+
+    // Assert
+    assert_eq!(
+        rule.map(|rule| (rule.get("Enable").cloned(), rule.get("Protocol").cloned())),
+        Ok((Some(json!(false)), Some(json!("TCP"))))
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_sends_only_the_supplied_parameters() {
+    // Arrange
+    let options = WifiSetOptions {
+        ssid: Some("home".to_owned()),
+        ..WifiSetOptions::default()
+    };
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]/SSID",
+            json!("home")
+        )]
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_builds_every_option() {
+    // Arrange
+    let options = WifiSetOptions {
+        ssid: Some("home".to_owned()),
+        password: Some("secret".to_owned()),
+        security: Some("wpa2_personal".to_owned()),
+        enable: Some(true),
+        hidden: Some(true),
+        isolation: Some(false),
+        wps: Some(true),
+    };
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    let ssid = "Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]";
+    let ap = "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]";
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(&format!("{ssid}/SSID"), json!("home")),
+            Action::set_value(&format!("{ap}/Security/KeyPassphrase"), json!("secret")),
+            Action::set_value(
+                &format!("{ap}/Security/ModeEnabled"),
+                json!("WPA2_PERSONAL")
+            ),
+            Action::set_value(&format!("{ssid}/Enable"), json!(true)),
+            Action::set_value(&format!("{ap}/SSIDAdvertisementEnabled"), json!(false)),
+            Action::set_value(&format!("{ap}/IsolationEnable"), json!(false)),
+            Action::set_value(&format!("{ap}/WPS/Enable"), json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = WifiSetOptions::default();
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+#[test]
+fn test_radio_set_actions_auto_channel_sets_the_auto_flag() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("auto".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/AutoChannelEnable",
+            json!(true)
+        )])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_numeric_channel_clears_the_auto_flag() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("36".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(
+                "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/AutoChannelEnable",
+                json!(false)
+            ),
+            Action::set_value(
+                "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]/Channel",
+                json!(36)
+            ),
+        ])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_non_integer_channel_is_usage() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        channel: Some("wide".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let error = radio_set_actions("RADIO5G", &options).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Usage("not an integer: wide".to_owned()))
+    );
+}
+
+#[test]
+fn test_radio_set_actions_bandwidth_enable_and_power() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        bandwidth: Some("80mhz".to_owned()),
+        enable: Some(false),
+        power: Some(-1),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    let radio = "Device/WiFi/Radios/Radio[Alias=\"RADIO5G\"]";
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(
+                &format!("{radio}/OperatingChannelBandwidth"),
+                json!("80MHZ")
+            ),
+            Action::set_value(&format!("{radio}/Enable"), json!(false)),
+            Action::set_value(&format!("{radio}/TransmitPower"), json!(-1)),
+        ])
+    );
+}
+
+#[test]
+fn test_radio_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = WifiRadioSetOptions::default();
+
+    // Act
+    let actions = radio_set_actions("RADIO5G", &options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_dhcp_set_actions_projects_every_option() {
+    // Arrange
+    let options = DhcpSetOptions {
+        enable: Some(true),
+        start: Some("192.0.2.100".to_owned()),
+        end: Some("192.0.2.200".to_owned()),
+        lease_time: Some(3600),
+        dns: Some("192.0.2.53".to_owned()),
+        domain: Some("example.test".to_owned()),
+    };
+    let pool = r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]"#;
+
+    // Act
+    let actions = dhcp_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/DHCPv4/Server/Enable", json!(true)),
+            Action::set_value(&format!("{pool}/MinAddress"), json!("192.0.2.100")),
+            Action::set_value(&format!("{pool}/MaxAddress"), json!("192.0.2.200")),
+            Action::set_value(&format!("{pool}/LeaseTime"), json!(3600)),
+            Action::set_value(&format!("{pool}/DNSServers"), json!("192.0.2.53")),
+            Action::set_value(&format!("{pool}/DomainName"), json!("example.test")),
+        ]
+    );
+}
+
+#[test]
+fn test_dhcp_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = DhcpSetOptions::default();
+
+    // Act
+    let actions = dhcp_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+#[test]
+fn test_ddns_set_actions_projects_every_option() {
+    // Arrange
+    let options = DdnsSetOptions {
+        enable: Some(true),
+        service: Some("dyndns".to_owned()),
+        username: Some("user".to_owned()),
+        password: Some("secret".to_owned()),
+        hostname: Some("home.example".to_owned()),
+    };
+    let client = r#"Device/Services/DynamicDNS/Clients/Client[@uid="1"]"#;
+
+    // Act
+    let actions = ddns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                &format!("{client}/ServiceReference"),
+                json!("Device/Services/DynamicDNS/Services/Service[Name='dyndns']")
+            ),
+            Action::set_value(&format!("{client}/Username"), json!("user")),
+            Action::set_value(&format!("{client}/Password"), json!("secret")),
+            Action::set_value(
+                &format!("{client}/Hostnames/Hostname[@uid=\"1\"]/Name"),
+                json!("home.example")
+            ),
+            Action::set_value(&format!("{client}/Enable"), json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_ddns_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = DdnsSetOptions::default();
+
+    // Act
+    let actions = ddns_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+/// Build one static-address array.
+fn reservations() -> Value {
+    json!([
+        {"Alias": "RES_1", "Chaddr": "AA:BB:CC:00:00:01", "Yiaddr": "192.0.2.50"},
+        {"Alias": "RES_2", "Chaddr": "AA:BB:CC:00:00:02", "Yiaddr": "192.0.2.51"},
+    ])
+}
+
+#[test]
+fn test_find_reservation_matches_the_alias() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("RES_2", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Yiaddr").cloned()),
+        Some(json!("192.0.2.51"))
+    );
+}
+
+#[test]
+fn test_find_reservation_matches_the_ip() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("192.0.2.50", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Alias").cloned()),
+        Some(json!("RES_1"))
+    );
+}
+
+#[test]
+fn test_find_reservation_matches_the_normalized_mac() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("aa-bb-cc-00-00-02", &addresses);
+
+    // Assert
+    assert_eq!(
+        found.and_then(|address| address.get("Alias").cloned()),
+        Some(json!("RES_2"))
+    );
+}
+
+#[test]
+fn test_find_reservation_miss_is_none() {
+    // Arrange
+    let addresses = reservations();
+
+    // Act
+    let found = find_reservation("nobody", &addresses);
+
+    // Assert
+    assert_eq!(found, None);
+}
+
+#[test]
+fn test_reservation_xpath_quotes_the_alias() {
+    // Arrange
+    let alias = "RES_1";
+
+    // Act
+    let xpath = reservation_xpath(alias);
+
+    // Assert
+    assert_eq!(
+        xpath,
+        r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses/StaticAddress[Alias="RES_1"]"#
+    );
+}
+
+#[test]
+fn test_static_addresses_xpath_appends_the_list() {
+    // Arrange and Act
+    let xpath = static_addresses_xpath();
+
+    // Assert
+    assert_eq!(
+        xpath,
+        r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses"#
+    );
+}
+
+#[test]
+fn test_reserve_action_wraps_the_static_address() {
+    // Arrange
+    let mac = "AA:BB:CC:00:00:01";
+    let ip = "192.0.2.50";
+
+    // Act
+    let action = reserve_action(mac, ip);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::add_child(
+            r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"]/StaticAddresses"#,
+            json!({"StaticAddress": {"Enable": true, "Yiaddr": ip, "Chaddr": mac}}),
+            None
+        )
+    );
+}
+
+/// Build one firewall interface list.
+fn firewall_interfaces() -> Value {
+    json!([
+        {
+            "uid": 1,
+            "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]",
+            "RespondToPing4": false,
+            "RespondToPing6": true,
+        },
+        {
+            "uid": 2,
+            "Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]",
+            "RespondToPing4": true,
+            "RespondToPing6": false,
+        },
+    ])
+}
+
+#[test]
+fn test_firewall_interface_uid_matches_the_alias() {
+    // Arrange
+    let interfaces = firewall_interfaces();
+
+    // Act
+    let uid = firewall_interface_uid(&interfaces, "IP_DATA");
+
+    // Assert
+    assert_eq!(uid, Ok(1));
+}
+
+#[test]
+fn test_firewall_interface_uid_miss_is_not_found() {
+    // Arrange
+    let interfaces = firewall_interfaces();
+
+    // Act
+    let error = firewall_interface_uid(&interfaces, "nope").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::NotFound {
+            what: "firewall interface".to_owned(),
+            ident: "nope".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_firewall_interface_uid_missing_uid_is_a_protocol_error() {
+    // Arrange
+    let interfaces = json!([{"Interface": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]"}]);
+
+    // Act
+    let error = firewall_interface_uid(&interfaces, "IP_DATA").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "firewall interface has no uid".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_firewall_ping_action_v4_sets_respond_to_ping4() {
+    // Arrange and Act
+    let action = firewall_ping_action(1, true, false);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::set_value(
+            "Device/Firewall/Interfaces/Interface[@uid=\"1\"]/RespondToPing4",
+            json!(true)
+        )
+    );
+}
+
+#[test]
+fn test_firewall_ping_action_v6_sets_respond_to_ping6() {
+    // Arrange and Act
+    let action = firewall_ping_action(2, false, true);
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::set_value(
+            "Device/Firewall/Interfaces/Interface[@uid=\"2\"]/RespondToPing6",
+            json!(false)
+        )
+    );
+}
+
+#[test]
+fn test_interface_reference_formats_a_number() {
+    // Arrange
+    let value = json!(4);
+
+    // Act
+    let reference = interface_reference(&value);
+
+    // Assert
+    assert_eq!(reference, "Device.IP.Interface.4");
+}
+
+#[test]
+fn test_interface_reference_formats_a_string() {
+    // Arrange
+    let value = json!("7");
+
+    // Act
+    let reference = interface_reference(&value);
+
+    // Assert
+    assert_eq!(reference, "Device.IP.Interface.7");
+}
+
+#[test]
+fn test_interface_uid_xpath_quotes_the_alias() {
+    // Arrange
+    let iface = "IP_DATA";
+
+    // Act
+    let xpath = interface_uid_xpath(iface);
+
+    // Assert
+    assert_eq!(
+        xpath,
+        "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]/@uid"
+    );
+}
+
+#[test]
+fn test_diag_ping_parameters_projects_the_oracle_fields() {
+    // Arrange and Act
+    let parameters = diag_ping_parameters("example.com", 4, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        parameters,
+        json!({
+            "Host": "example.com",
+            "Count": 4,
+            "Protocol": "AUTO",
+            "Interface": "<IP_DATA>",
+        })
+    );
+}
+
+#[test]
+fn test_diag_traceroute_parameters_projects_the_oracle_fields() {
+    // Arrange and Act
+    let parameters = diag_traceroute_parameters("example.com", 3, "Device.IP.Interface.4");
+
+    // Assert
+    assert_eq!(
+        parameters,
+        json!({
+            "Host": "example.com",
+            "Protocol": "AUTO",
+            "Count": 3,
+            "Interface": "Device.IP.Interface.4",
+        })
+    );
+}
+
+#[test]
+fn test_diag_rpc_action_ping_uses_the_ping_parameters() {
+    // Arrange
+    let probe = DiagProbe {
+        host: "example.com".to_owned(),
+        count: 4,
+        iface: "IP_DATA".to_owned(),
+    };
+
+    // Act
+    let action = diag_rpc_action("ping", &probe, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::rpc(
+            Some("Device"),
+            "ping",
+            Some(diag_ping_parameters("example.com", 4, "<IP_DATA>"))
+        )
+    );
+}
+
+#[test]
+fn test_diag_rpc_action_traceroute_uses_the_trace_parameters() {
+    // Arrange
+    let probe = DiagProbe {
+        host: "example.com".to_owned(),
+        count: 3,
+        iface: "IP_DATA".to_owned(),
+    };
+
+    // Act
+    let action = diag_rpc_action("traceRoute", &probe, "<IP_DATA>");
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::rpc(
+            Some("Device"),
+            "traceRoute",
+            Some(diag_traceroute_parameters("example.com", 3, "<IP_DATA>"))
+        )
+    );
+}
+
+#[test]
+fn test_dmz_set_actions_sets_the_client_and_enables() {
+    // Arrange
+    let ip = json!("192.0.2.20");
+
+    // Act
+    let actions = dmz_set_actions(ip);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/InternalClient",
+                json!("192.0.2.20")
+            ),
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/Enable",
+                json!(true)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_dmz_off_actions_disables_the_dmz() {
+    // Arrange and Act
+    let actions = dmz_off_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/Enable",
+            json!(false)
+        )]
+    );
+}
+
+#[test]
+fn test_upnp_on_actions_enables_both_leaves() {
+    // Arrange and Act
+    let actions = upnp_on_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/UPnP/Device/Enable", json!(true)),
+            Action::set_value("Device/UPnP/Device/UPnPIGD", json!(true)),
+        ]
+    );
+}
+
+#[test]
+fn test_upnp_off_actions_disables_both_leaves() {
+    // Arrange and Act
+    let actions = upnp_off_actions();
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/UPnP/Device/UPnPIGD", json!(false)),
+            Action::set_value("Device/UPnP/Device/Enable", json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_portfw_uid_actions_enable_sets_the_flag() {
+    // Arrange
+    let uids = [1, 3];
+
+    // Act
+    let actions = portfw_uid_actions(&uids, true);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[@uid=\"1\"]/Enable",
+                json!(true)
+            ),
+            Action::set_value(
+                "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]/Enable",
+                json!(true)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_portfw_uid_actions_disable_clears_the_flag() {
+    // Arrange
+    let uids = [2];
+
+    // Act
+    let actions = portfw_uid_actions(&uids, false);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [Action::set_value(
+            "Device/NAT/PortMappings/PortMapping[@uid=\"2\"]/Enable",
+            json!(false)
+        )]
     );
 }

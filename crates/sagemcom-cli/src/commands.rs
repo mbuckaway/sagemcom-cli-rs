@@ -2162,27 +2162,29 @@ fn or_null(value: Value) -> Value {
 /// Set the description that stands in for a failed action without one.
 const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
 
-/// List the inherited options that `commands` omits (`cli.py:278-279`).
+/// List the inherited option ids that `commands` omits (`cli.py:278-279`).
 ///
 /// The oracle filters the five output options; the target also omits the
-/// root-global flags, because clap marks them global on every leaf.
+/// root-global flags, because clap marks them global on every leaf. The check
+/// reads the clap id, so a leaf option that reuses a global long name, such as
+/// `wifi set --password`, still appears in the row.
 const INHERITED_OPTIONS: [&str; 16] = [
     "host",
     "user",
-    "password",
+    "gui_password",
     "config",
-    "env-file",
-    "ca-cert",
+    "env_file",
+    "ca_cert",
     "insecure",
     "output",
     "fields",
-    "where",
+    "where_",
     "limit",
-    "show-secrets",
-    "dry-run",
+    "show_secrets",
+    "dry_run",
     "yes",
     "timeout",
-    "no-cache",
+    "no_cache",
 ];
 
 /// Read several xpaths through the raw action primitive.
@@ -2474,10 +2476,7 @@ fn command_row(command: &clap::Command, prefix: &str) -> Value {
     let mut args = Vec::new();
     let mut opts = Vec::new();
     for argument in command.get_arguments() {
-        if argument
-            .get_long()
-            .is_some_and(|long| INHERITED_OPTIONS.contains(&long))
-        {
+        if INHERITED_OPTIONS.contains(&argument.get_id().as_str()) {
             continue;
         }
         if argument.is_positional() {
@@ -2495,8 +2494,14 @@ fn command_row(command: &clap::Command, prefix: &str) -> Value {
 }
 
 /// Return the oracle's label for one positional argument (`cli.py:285`).
+///
+/// A `target_` prefix marks a positional whose clap id must not collide with a
+/// root-global flag, so the label drops it. The `diag` host is such a
+/// positional, because the root owns `--host`.
 fn positional_label(argument: &clap::Arg) -> String {
-    let mut label = argument.get_id().as_str().to_uppercase();
+    let id = argument.get_id().as_str();
+    let id = id.strip_prefix("target_").unwrap_or(id);
+    let mut label = id.to_uppercase();
     if argument
         .get_num_args()
         .is_some_and(|range| range.max_values() > 1)
@@ -2933,6 +2938,1228 @@ async fn read_batch_file(path: &Path) -> Result<String, CliError> {
         .map_err(|error| CliError::Usage(format!("cannot read {label}: {error}")))
 }
 
+// ---------------------------------------------------------------- group writes
+
+/// Set the WAN interface predicate of a port-forwarding rule (`cli.py:1116`).
+const WAN_INTERFACE: &str = "Device/IP/Interfaces/Interface[IP_DATA]";
+/// Set the firewall interface list xpath (`cli.py:1327`).
+const FIREWALL_INTERFACES_XPATH: &str = "Device/Firewall/Interfaces";
+/// Set the dynamic DNS client xpath (`cli.py:1386`).
+const DDNS_CLIENT_XPATH: &str = r#"Device/Services/DynamicDNS/Clients/Client[@uid="1"]"#;
+/// Set the usage text of a leaf without any change option (`cli.py:761`).
+const NOTHING_TO_CHANGE: &str = "nothing to change; pass at least one option";
+
+/// Hold the optional parameters of `wifi set` (`cli.py:729-762`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WifiSetOptions {
+    /// Set the new network name.
+    pub(crate) ssid: Option<String>,
+    /// Set the new WPA passphrase.
+    pub(crate) password: Option<String>,
+    /// Set the security mode.
+    pub(crate) security: Option<String>,
+    /// Set the network enable state.
+    pub(crate) enable: Option<bool>,
+    /// Set whether the SSID is hidden.
+    pub(crate) hidden: Option<bool>,
+    /// Set client isolation.
+    pub(crate) isolation: Option<bool>,
+    /// Set whether WPS is allowed.
+    pub(crate) wps: Option<bool>,
+}
+
+/// Hold the optional parameters of `wifi radio-set` (`cli.py:788-813`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WifiRadioSetOptions {
+    /// Set the channel number or `auto`.
+    pub(crate) channel: Option<String>,
+    /// Set the channel bandwidth.
+    pub(crate) bandwidth: Option<String>,
+    /// Set the radio enable state.
+    pub(crate) enable: Option<bool>,
+    /// Set the transmit power percent.
+    pub(crate) power: Option<i64>,
+}
+
+/// Hold the optional parameters of `dhcp set` (`cli.py:1085-1110`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DhcpSetOptions {
+    /// Set the DHCP server enable state.
+    pub(crate) enable: Option<bool>,
+    /// Set the first pool address.
+    pub(crate) start: Option<String>,
+    /// Set the last pool address.
+    pub(crate) end: Option<String>,
+    /// Set the lease time in seconds.
+    pub(crate) lease_time: Option<i64>,
+    /// Set the DNS servers handed out.
+    pub(crate) dns: Option<String>,
+    /// Set the domain name handed out.
+    pub(crate) domain: Option<String>,
+}
+
+/// Hold the parameters of `portfw add` (`cli.py:1166-1199`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PortfwAddOptions {
+    /// Set the LAN target IP or known host.
+    pub(crate) ip: String,
+    /// Set the external port or range.
+    pub(crate) ext_port: String,
+    /// Set the internal start port.
+    pub(crate) int_port: Option<i64>,
+    /// Set the protocol.
+    pub(crate) proto: String,
+    /// Set the description.
+    pub(crate) desc: String,
+    /// Set the one allowed source address.
+    pub(crate) remote_host: String,
+    /// Set whether the rule starts disabled.
+    pub(crate) disabled: bool,
+}
+
+/// Hold the parameters of `firewall ping` (`cli.py:1319-1334`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FirewallPingOptions {
+    /// Set whether ICMP echo is answered.
+    pub(crate) state_on: bool,
+    /// Set the interface alias.
+    pub(crate) iface: String,
+    /// Set whether the IPv6 leaf is written.
+    pub(crate) v6: bool,
+}
+
+/// Hold the optional parameters of `ddns set` (`cli.py:1376-1402`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DdnsSetOptions {
+    /// Set the client enable state.
+    pub(crate) enable: Option<bool>,
+    /// Set the provider name.
+    pub(crate) service: Option<String>,
+    /// Set the user name.
+    pub(crate) username: Option<String>,
+    /// Set the password.
+    pub(crate) password: Option<String>,
+    /// Set the host name.
+    pub(crate) hostname: Option<String>,
+}
+
+/// Hold the target and options of one diagnostic probe (`cli.py:1509-1556`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DiagProbe {
+    /// Set the target host.
+    pub(crate) host: String,
+    /// Set the probe count.
+    pub(crate) count: i64,
+    /// Set the source interface alias.
+    pub(crate) iface: String,
+}
+
+/// Return the usage error of a leaf without any change option (`cli.py:761`).
+fn nothing_to_change() -> CliError {
+    CliError::Usage(NOTHING_TO_CHANGE.to_owned())
+}
+
+/// Quote one value for an xpath predicate, dropping any double quote
+/// (`cli.py:155-157`).
+fn quote_predicate(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', ""))
+}
+
+/// Return the uid of one resolved host.
+///
+/// # Errors
+///
+/// Return [`ApiError::Protocol`] when the host carries no uid.
+fn host_uid(host: &Device) -> Result<i64, CliError> {
+    host.uid
+        .ok_or_else(|| CliError::Api(ApiError::Protocol("host has no uid".to_owned())))
+}
+
+/// Return the reservation MAC in the oracle's upper-case colon form
+/// (`cli.py:1059`).
+fn mac_for_reservation(mac: &str) -> String {
+    mac.to_uppercase().replace('-', ":")
+}
+
+/// Return whether one text is a dotted IPv4 literal (`cli.py:1180,1263`).
+fn is_ipv4_literal(text: &str) -> bool {
+    let mut parts = text.split('.');
+    (0..4).all(|_| parts.next().is_some_and(is_ipv4_octet)) && parts.next().is_none()
+}
+
+/// Return whether one text is a non-empty run of ASCII digits.
+fn is_ipv4_octet(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Parse one external port or range (`cli.py:1161-1163`).
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a bound is not an integer.
+fn parse_port_range(spec: &str) -> Result<(i64, i64), CliError> {
+    let (start, end) = match spec.split_once('-') {
+        Some((start, end)) => (start, Some(end)),
+        None => (spec, None),
+    };
+    let start = parse_port(start)?;
+    let end = match end.filter(|end| !end.is_empty()) {
+        Some(end) => parse_port(end)?,
+        None => start,
+    };
+    Ok((start, end))
+}
+
+/// Parse one port bound.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not an integer.
+fn parse_port(raw: &str) -> Result<i64, CliError> {
+    raw.trim()
+        .parse::<i64>()
+        .map_err(|_| CliError::Usage(format!("not an integer: {raw}")))
+}
+
+/// Return the next `PORTFW_RULE_n` number, or 1 when none exists
+/// (`cli.py:1183,1195`).
+fn next_portfw_number(mappings: &Value) -> i64 {
+    let highest = list(Some(mappings))
+        .into_iter()
+        .filter_map(|mapping| {
+            let alias = mapping.get("Alias")?.as_str()?;
+            alias.strip_prefix("PORTFW_RULE_")?.parse::<i64>().ok()
+        })
+        .max();
+    highest.unwrap_or(0).saturating_add(1)
+}
+
+/// Build the `addChild` value of one port-forwarding rule (`cli.py:1184-1199`).
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when `--ext-port` is not an integer range.
+fn portfw_rule(ip: &str, options: &PortfwAddOptions, mappings: &Value) -> Result<Value, CliError> {
+    let (start, end) = parse_port_range(&options.ext_port)?;
+    let mut rule = Map::new();
+    rule.insert("Enable".to_owned(), Value::Bool(!options.disabled));
+    rule.insert("Service".to_owned(), Value::String(options.desc.clone()));
+    rule.insert(
+        "Protocol".to_owned(),
+        Value::String(options.proto.to_uppercase()),
+    );
+    if !options.desc.is_empty() {
+        rule.insert(
+            "Description".to_owned(),
+            Value::String(options.desc.clone()),
+        );
+    }
+    rule.insert(
+        "RemoteHost".to_owned(),
+        Value::String(options.remote_host.clone()),
+    );
+    rule.insert("InternalClient".to_owned(), Value::String(ip.to_owned()));
+    rule.insert("ExternalPort".to_owned(), Value::from(start));
+    rule.insert("ExternalPortEndRange".to_owned(), Value::from(end));
+    rule.insert(
+        "InternalPort".to_owned(),
+        Value::from(options.int_port.unwrap_or(start)),
+    );
+    rule.insert(
+        "ExternalInterface".to_owned(),
+        Value::String(WAN_INTERFACE.to_owned()),
+    );
+    rule.insert(
+        "Alias".to_owned(),
+        Value::String(format!("PORTFW_RULE_{}", next_portfw_number(mappings))),
+    );
+    Ok(Value::Object(rule))
+}
+
+/// Build the `wifi set` actions from the supplied options (`cli.py:743-759`).
+fn wifi_set_actions(ssid_alias: &str, ap_alias: &str, options: &WifiSetOptions) -> Vec<Action> {
+    let ssid = format!(
+        "Device/WiFi/SSIDs/SSID[Alias={}]",
+        quote_predicate(ssid_alias)
+    );
+    let ap = format!(
+        "Device/WiFi/AccessPoints/AccessPoint[Alias={}]",
+        quote_predicate(ap_alias)
+    );
+    let mut actions = Vec::new();
+    if let Some(value) = &options.ssid {
+        actions.push(Action::set_value(
+            &format!("{ssid}/SSID"),
+            Value::String(value.clone()),
+        ));
+    }
+    actions.extend(wifi_security_actions(&ap, options));
+    if let Some(value) = options.enable {
+        actions.push(Action::set_value(
+            &format!("{ssid}/Enable"),
+            Value::Bool(value),
+        ));
+    }
+    actions.extend(wifi_feature_actions(&ap, options));
+    actions
+}
+
+/// Build the password and security actions of `wifi set` (`cli.py:748-751`).
+fn wifi_security_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(value) = &options.password {
+        actions.push(Action::set_value(
+            &format!("{ap}/Security/KeyPassphrase"),
+            Value::String(value.clone()),
+        ));
+    }
+    if let Some(value) = &options.security {
+        actions.push(Action::set_value(
+            &format!("{ap}/Security/ModeEnabled"),
+            Value::String(value.to_uppercase()),
+        ));
+    }
+    actions
+}
+
+/// Build the hidden, isolation and WPS actions of `wifi set`
+/// (`cli.py:754-759`).
+fn wifi_feature_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(value) = options.hidden {
+        actions.push(Action::set_value(
+            &format!("{ap}/SSIDAdvertisementEnabled"),
+            Value::Bool(!value),
+        ));
+    }
+    if let Some(value) = options.isolation {
+        actions.push(Action::set_value(
+            &format!("{ap}/IsolationEnable"),
+            Value::Bool(value),
+        ));
+    }
+    if let Some(value) = options.wps {
+        actions.push(Action::set_value(
+            &format!("{ap}/WPS/Enable"),
+            Value::Bool(value),
+        ));
+    }
+    actions
+}
+
+/// Build the `wifi radio-set` actions (`cli.py:798-812`).
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when `--channel` is neither `auto` nor an
+/// integer.
+fn radio_set_actions(radio: &str, options: &WifiRadioSetOptions) -> Result<Vec<Action>, CliError> {
+    let xpath = format!("Device/WiFi/Radios/Radio[Alias={}]", quote_predicate(radio));
+    let mut actions = Vec::new();
+    if let Some(channel) = options.channel.as_deref() {
+        if channel.to_lowercase() == "auto" {
+            actions.push(Action::set_value(
+                &format!("{xpath}/AutoChannelEnable"),
+                Value::Bool(true),
+            ));
+        } else {
+            actions.push(Action::set_value(
+                &format!("{xpath}/AutoChannelEnable"),
+                Value::Bool(false),
+            ));
+            actions.push(Action::set_value(
+                &format!("{xpath}/Channel"),
+                parse_value(channel, ValueKind::Int)?,
+            ));
+        }
+    }
+    if let Some(bandwidth) = options.bandwidth.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{xpath}/OperatingChannelBandwidth"),
+            Value::String(bandwidth.to_uppercase()),
+        ));
+    }
+    if let Some(enable) = options.enable {
+        actions.push(Action::set_value(
+            &format!("{xpath}/Enable"),
+            Value::Bool(enable),
+        ));
+    }
+    if let Some(power) = options.power {
+        actions.push(Action::set_value(
+            &format!("{xpath}/TransmitPower"),
+            Value::from(power),
+        ));
+    }
+    Ok(actions)
+}
+
+/// Build the `dhcp set` actions in the oracle's order (`cli.py:1096-1108`).
+fn dhcp_set_actions(options: &DhcpSetOptions) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(enable) = options.enable {
+        actions.push(Action::set_value(DHCP_ENABLE_XPATH, Value::Bool(enable)));
+    }
+    if let Some(start) = &options.start {
+        actions.push(Action::set_value(
+            &format!("{POOL_XPATH}/MinAddress"),
+            Value::String(start.clone()),
+        ));
+    }
+    if let Some(end) = &options.end {
+        actions.push(Action::set_value(
+            &format!("{POOL_XPATH}/MaxAddress"),
+            Value::String(end.clone()),
+        ));
+    }
+    if let Some(lease) = options.lease_time {
+        actions.push(Action::set_value(
+            &format!("{POOL_XPATH}/LeaseTime"),
+            Value::from(lease),
+        ));
+    }
+    if let Some(dns) = &options.dns {
+        actions.push(Action::set_value(
+            &format!("{POOL_XPATH}/DNSServers"),
+            Value::String(dns.clone()),
+        ));
+    }
+    if let Some(domain) = &options.domain {
+        actions.push(Action::set_value(
+            &format!("{POOL_XPATH}/DomainName"),
+            Value::String(domain.clone()),
+        ));
+    }
+    actions
+}
+
+/// Build the `ddns set` actions in the oracle's order (`cli.py:1387-1399`).
+fn ddns_set_actions(options: &DdnsSetOptions) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(service) = &options.service {
+        actions.push(Action::set_value(
+            &format!("{DDNS_CLIENT_XPATH}/ServiceReference"),
+            Value::String(format!(
+                "Device/Services/DynamicDNS/Services/Service[Name='{service}']"
+            )),
+        ));
+    }
+    if let Some(username) = &options.username {
+        actions.push(Action::set_value(
+            &format!("{DDNS_CLIENT_XPATH}/Username"),
+            Value::String(username.clone()),
+        ));
+    }
+    if let Some(password) = &options.password {
+        actions.push(Action::set_value(
+            &format!("{DDNS_CLIENT_XPATH}/Password"),
+            Value::String(password.clone()),
+        ));
+    }
+    if let Some(hostname) = &options.hostname {
+        actions.push(Action::set_value(
+            &format!("{DDNS_CLIENT_XPATH}/Hostnames/Hostname[@uid=\"1\"]/Name"),
+            Value::String(hostname.clone()),
+        ));
+    }
+    if let Some(enable) = options.enable {
+        actions.push(Action::set_value(
+            &format!("{DDNS_CLIENT_XPATH}/Enable"),
+            Value::Bool(enable),
+        ));
+    }
+    actions
+}
+
+/// Return the static-address list xpath (`cli.py:1031`).
+fn static_addresses_xpath() -> String {
+    format!("{POOL_XPATH}/StaticAddresses")
+}
+
+/// Find one reservation by alias, IP or normalized MAC (`cli.py:1073-1074`).
+fn find_reservation<'a>(ident: &str, addresses: &'a Value) -> Option<&'a Value> {
+    let wanted = mac_norm(ident);
+    list(Some(addresses)).into_iter().find(|address| {
+        let alias = address.get("Alias").and_then(Value::as_str);
+        let ip = address.get("Yiaddr").and_then(Value::as_str);
+        let mac = address.get("Chaddr").and_then(Value::as_str);
+        alias == Some(ident) || ip == Some(ident) || mac.is_some_and(|mac| mac_norm(mac) == wanted)
+    })
+}
+
+/// Build the delete xpath of one reservation (`cli.py:1076`).
+fn reservation_xpath(alias: &str) -> String {
+    format!(
+        "{POOL_XPATH}/StaticAddresses/StaticAddress[Alias={}]",
+        quote_predicate(alias)
+    )
+}
+
+/// Return the uid of one firewall interface row (`cli.py:1327-1330`).
+///
+/// # Errors
+///
+/// Return [`CliError::NotFound`] when no interface matches, or
+/// [`ApiError::Protocol`] when the row carries no uid.
+fn firewall_interface_uid(interfaces: &Value, iface: &str) -> Result<i64, CliError> {
+    let found = list(Some(interfaces))
+        .into_iter()
+        .find(|row| reference_tail(row.get("Interface").unwrap_or(&Value::Null)) == iface);
+    let Some(row) = found else {
+        return Err(CliError::NotFound {
+            what: "firewall interface".to_owned(),
+            ident: iface.to_owned(),
+        });
+    };
+    row.get("uid").and_then(Value::as_i64).ok_or_else(|| {
+        CliError::Api(ApiError::Protocol(
+            "firewall interface has no uid".to_owned(),
+        ))
+    })
+}
+
+/// Build the `firewall ping` action for one interface (`cli.py:1331-1334`).
+fn firewall_ping_action(uid: i64, state_on: bool, v6: bool) -> Action {
+    let key = if v6 {
+        "RespondToPing6"
+    } else {
+        "RespondToPing4"
+    };
+    Action::set_value(
+        &format!("Device/Firewall/Interfaces/Interface[@uid=\"{uid}\"]/{key}"),
+        Value::Bool(state_on),
+    )
+}
+
+/// Return the `@uid` xpath of one interface alias (`cli.py:1500-1501`).
+fn interface_uid_xpath(iface: &str) -> String {
+    format!(
+        "Device/IP/Interfaces/Interface[Alias={}]/@uid",
+        quote_predicate(iface)
+    )
+}
+
+/// Return the diagnostics interface reference (`cli.py:1501`).
+fn interface_reference(value: &Value) -> String {
+    format!("Device.IP.Interface.{}", python_str(Some(value)))
+}
+
+/// Build the `ping` parameters (`cli.py:1522-1527`).
+fn diag_ping_parameters(host: &str, count: i64, interface: &str) -> Value {
+    json!({
+        "Host": host,
+        "Count": count,
+        "Protocol": "AUTO",
+        "Interface": interface,
+    })
+}
+
+/// Build the `traceRoute` parameters (`cli.py:1546-1552`).
+fn diag_traceroute_parameters(host: &str, count: i64, interface: &str) -> Value {
+    json!({
+        "Host": host,
+        "Protocol": "AUTO",
+        "Count": count,
+        "Interface": interface,
+    })
+}
+
+/// Build one diagnostics RPC action (`cli.py:1517-1529,1542-1554`).
+fn diag_rpc_action(method: &str, probe: &DiagProbe, interface: &str) -> Action {
+    let parameters = if method == "ping" {
+        diag_ping_parameters(&probe.host, probe.count, interface)
+    } else {
+        diag_traceroute_parameters(&probe.host, probe.count, interface)
+    };
+    Action::rpc(Some("Device"), method, Some(parameters))
+}
+
+/// Build the `addChild` action of one reservation (`cli.py:1055-1062`).
+fn reserve_action(mac: &str, ip: &str) -> Action {
+    Action::add_child(
+        &static_addresses_xpath(),
+        json!({"StaticAddress": {"Enable": true, "Yiaddr": ip, "Chaddr": mac}}),
+        None,
+    )
+}
+
+/// Build the two `dmz set` actions (`cli.py:1264`).
+fn dmz_set_actions(ip: Value) -> Vec<Action> {
+    vec![
+        Action::set_value(&format!("{DMZ_XPATH}/InternalClient"), ip),
+        Action::set_value(&format!("{DMZ_XPATH}/Enable"), Value::Bool(true)),
+    ]
+}
+
+/// Build the `dmz off` action (`cli.py:1272`).
+fn dmz_off_actions() -> Vec<Action> {
+    vec![Action::set_value(
+        &format!("{DMZ_XPATH}/Enable"),
+        Value::Bool(false),
+    )]
+}
+
+/// Build the `upnp on` actions (`cli.py:1430`).
+fn upnp_on_actions() -> Vec<Action> {
+    vec![
+        Action::set_value("Device/UPnP/Device/Enable", Value::Bool(true)),
+        Action::set_value("Device/UPnP/Device/UPnPIGD", Value::Bool(true)),
+    ]
+}
+
+/// Build the `upnp off` actions (`cli.py:1438-1440`).
+fn upnp_off_actions() -> Vec<Action> {
+    vec![
+        Action::set_value("Device/UPnP/Device/UPnPIGD", Value::Bool(false)),
+        Action::set_value("Device/UPnP/Device/Enable", Value::Bool(false)),
+    ]
+}
+
+/// Build the `portfw enable` or `portfw disable` actions (`cli.py:1221-1231`).
+fn portfw_uid_actions(uids: &[i64], enabled: bool) -> Vec<Action> {
+    uids.iter()
+        .map(|uid| {
+            Action::set_value(
+                &format!("{PORT_MAPPINGS_XPATH}/PortMapping[@uid=\"{uid}\"]/Enable"),
+                Value::Bool(enabled),
+            )
+        })
+        .collect()
+}
+
+/// Read the host table and return the typed hosts.
+///
+/// # Errors
+///
+/// Return the read or protocol error.
+async fn read_hosts(session: &mut Session) -> Result<Vec<Device>, CliError> {
+    let raw = session.read_hosts_wire().await?;
+    wire_hosts(&raw)
+}
+
+/// Run `host rename IDENT NAME` (`cli.py:630-638`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_host_rename(
+    context: &RunContext<'_>,
+    ident: &str,
+    name: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let hosts = read_hosts(&mut session).await?;
+    let uid = host_uid(resolve_host(ident, &hosts)?)?;
+    let xpath = format!(r#"Device/Hosts/Hosts/Host[@uid="{uid}"]/UserFriendlyName"#);
+    let actions = vec![Action::set_value(&xpath, Value::String(name.to_owned()))];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "host rename"),
+        )
+        .await
+}
+
+/// Run `host set-type IDENT TYPE` (`cli.py:641-649`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_host_set_type(
+    context: &RunContext<'_>,
+    ident: &str,
+    device_type: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let hosts = read_hosts(&mut session).await?;
+    let uid = host_uid(resolve_host(ident, &hosts)?)?;
+    let xpath = format!(r#"Device/Hosts/Hosts/Host[@uid="{uid}"]/UserDeviceType"#);
+    let actions = vec![Action::set_value(
+        &xpath,
+        Value::String(device_type.to_owned()),
+    )];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "host set-type"),
+        )
+        .await
+}
+
+/// Run `host forget IDENT` (`cli.py:652-660`).
+///
+/// # Errors
+///
+/// Return the confirmation, client-build, login, read, resolve, write or
+/// pipeline error.
+pub(crate) async fn run_host_forget(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let hosts = read_hosts(&mut session).await?;
+    let uid = host_uid(resolve_host(ident, &hosts)?)?;
+    let actions = vec![Action::delete_child(&format!(
+        r#"Device/Hosts/Hosts/Host[@uid="{uid}"]"#
+    ))];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "host forget"),
+        )
+        .await
+}
+
+/// Run `wifi set IDENT [OPTIONS]` (`cli.py:729-762`).
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, read, resolve, write or pipeline
+/// error.
+pub(crate) async fn run_wifi_set(
+    context: &RunContext<'_>,
+    ident: &str,
+    options: &WifiSetOptions,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let rows = wifi_rows(&wifi_read(&mut session).await?);
+    let row = resolve_wifi(ident, &rows)?;
+    let alias = row.get("alias").and_then(Value::as_str).unwrap_or_default();
+    let ap = row.get("ap").and_then(Value::as_str).unwrap_or_default();
+    let actions = wifi_set_actions(alias, ap, options);
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "wifi set"),
+        )
+        .await
+}
+
+/// Run `wifi radio-set RADIO [OPTIONS]` (`cli.py:788-813`).
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_wifi_radio_set(
+    context: &RunContext<'_>,
+    radio: &str,
+    options: &WifiRadioSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = radio_set_actions(radio, options)?;
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "wifi radio-set"),
+    )
+    .await
+}
+
+/// Run `wifi wps IDENT` (`cli.py:851-858`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_wifi_wps(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let rows = wifi_rows(&wifi_read(&mut session).await?);
+    let row = resolve_wifi(ident, &rows)?;
+    let ap = row.get("ap").and_then(Value::as_str).unwrap_or_default();
+    let xpath = format!(
+        "Device/WiFi/AccessPoints/AccessPoint[Alias={}]",
+        quote_predicate(ap)
+    );
+    let actions = vec![Action::rpc(
+        Some(xpath.as_str()),
+        "startWPS",
+        Some(json!({})),
+    )];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "startWPS"),
+        )
+        .await
+}
+
+/// Run `wifi scan [RADIO]` (`cli.py:861-867`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_wifi_scan(
+    context: &RunContext<'_>,
+    radio: &str,
+) -> Result<RunOutput, CliError> {
+    let action = Action::rpc(Some("Device"), "scanWifi", Some(json!({"Radio": radio})));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, "scanWifi"),
+    )
+    .await
+}
+
+/// Run `dhcp reserve MAC IP` (`cli.py:1046-1063`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_dhcp_reserve(
+    context: &RunContext<'_>,
+    mac: &str,
+    ip: &str,
+) -> Result<RunOutput, CliError> {
+    if !mac_like(mac) {
+        let mut session = Session::open(context).await?;
+        let hosts = read_hosts(&mut session).await?;
+        let host = resolve_host(mac, &hosts)?;
+        let resolved = mac_for_reservation(host.phys_address.as_deref().unwrap_or(""));
+        let actions = vec![reserve_action(&resolved, ip)];
+        return session
+            .write_with(
+                context,
+                actions,
+                WriteGate::from_context(context, "dhcp reserve"),
+            )
+            .await;
+    }
+    let actions = vec![reserve_action(mac, ip)];
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "dhcp reserve"),
+    )
+    .await
+}
+
+/// Run `dhcp unreserve IDENT` (`cli.py:1066-1082`).
+///
+/// # Errors
+///
+/// Return the confirmation, client-build, login, read, resolve, write or
+/// pipeline error.
+pub(crate) async fn run_dhcp_unreserve(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let addresses = session.read_wire_one(&static_addresses_xpath()).await?;
+    let Some(reservation) = find_reservation(ident, &addresses) else {
+        return Err(CliError::NotFound {
+            what: "reservation".to_owned(),
+            ident: ident.to_owned(),
+        });
+    };
+    let alias = reservation
+        .get("Alias")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let actions = vec![Action::delete_child(&reservation_xpath(alias))];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "dhcp unreserve"),
+        )
+        .await
+}
+
+/// Run `dhcp set [OPTIONS]` (`cli.py:1085-1110`).
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_dhcp_set(
+    context: &RunContext<'_>,
+    options: &DhcpSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = dhcp_set_actions(options);
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "dhcp set"),
+    )
+    .await
+}
+
+/// Run `portfw add [OPTIONS]` (`cli.py:1166-1199`).
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, read, resolve, write or pipeline
+/// error.
+pub(crate) async fn run_portfw_add(
+    context: &RunContext<'_>,
+    options: &PortfwAddOptions,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let ip = if is_ipv4_literal(&options.ip) {
+        options.ip.clone()
+    } else {
+        let hosts = read_hosts(&mut session).await?;
+        resolve_host(&options.ip, &hosts)?
+            .ip_address
+            .clone()
+            .unwrap_or_default()
+    };
+    let mappings = session.read_wire_one(PORT_MAPPINGS_XPATH).await?;
+    let rule = portfw_rule(&ip, options, &mappings)?;
+    let actions = vec![Action::add_child(
+        PORT_MAPPINGS_XPATH,
+        json!({"PortMapping": rule}),
+        None,
+    )];
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "portfw add"),
+        )
+        .await
+}
+
+/// Run `portfw rm UID...` (`cli.py:1206-1213`).
+///
+/// # Errors
+///
+/// Return the confirmation, client-build, login, write or pipeline error.
+pub(crate) async fn run_portfw_rm(
+    context: &RunContext<'_>,
+    uids: &[i64],
+) -> Result<RunOutput, CliError> {
+    let actions = uids
+        .iter()
+        .map(|uid| {
+            Action::delete_child(&format!(
+                "{PORT_MAPPINGS_XPATH}/PortMapping[@uid=\"{uid}\"]"
+            ))
+        })
+        .collect();
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "portfw rm"),
+    )
+    .await
+}
+
+/// Run `portfw enable UID...` (`cli.py:1216-1222`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_portfw_enable(
+    context: &RunContext<'_>,
+    uids: &[i64],
+) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        portfw_uid_actions(uids, true),
+        WriteGate::from_context(context, "portfw enable"),
+    )
+    .await
+}
+
+/// Run `portfw disable UID...` (`cli.py:1225-1231`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_portfw_disable(
+    context: &RunContext<'_>,
+    uids: &[i64],
+) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        portfw_uid_actions(uids, false),
+        WriteGate::from_context(context, "portfw disable"),
+    )
+    .await
+}
+
+/// Run `dmz set TARGET` (`cli.py:1257-1264`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_dmz_set(
+    context: &RunContext<'_>,
+    target: &str,
+) -> Result<RunOutput, CliError> {
+    if is_ipv4_literal(target) {
+        let actions = dmz_set_actions(Value::String(target.to_owned()));
+        return Session::write(
+            context,
+            actions,
+            WriteGate::from_context(context, "dmz set"),
+        )
+        .await;
+    }
+    let mut session = Session::open(context).await?;
+    let hosts = read_hosts(&mut session).await?;
+    let host = resolve_host(target, &hosts)?;
+    let ip = host.ip_address.clone().map_or(Value::Null, Value::String);
+    session
+        .write_with(
+            context,
+            dmz_set_actions(ip),
+            WriteGate::from_context(context, "dmz set"),
+        )
+        .await
+}
+
+/// Run `dmz off` (`cli.py:1267-1272`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_dmz_off(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        dmz_off_actions(),
+        WriteGate::from_context(context, "dmz off"),
+    )
+    .await
+}
+
+/// Run `firewall level LEVEL` (`cli.py:1307-1316`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_firewall_level(
+    context: &RunContext<'_>,
+    level: &str,
+) -> Result<RunOutput, CliError> {
+    let action = Action::set_value("Device/Firewall/Config", Value::String(level.to_owned()));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, "firewall level"),
+    )
+    .await
+}
+
+/// Run `firewall ping STATE [--iface] [--v6]` (`cli.py:1319-1334`).
+///
+/// # Errors
+///
+/// Return the not-found, client-build, login, read, write or pipeline error.
+pub(crate) async fn run_firewall_ping(
+    context: &RunContext<'_>,
+    options: &FirewallPingOptions,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let interfaces = session.read_wire_one(FIREWALL_INTERFACES_XPATH).await?;
+    let uid = firewall_interface_uid(&interfaces, &options.iface)?;
+    let action = firewall_ping_action(uid, options.state_on, options.v6);
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, "firewall ping"),
+        )
+        .await
+}
+
+/// Run `ddns set [OPTIONS]` (`cli.py:1376-1402`).
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_ddns_set(
+    context: &RunContext<'_>,
+    options: &DdnsSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = ddns_set_actions(options);
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "ddns set"),
+    )
+    .await
+}
+
+/// Run `upnp on` (`cli.py:1425-1430`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_upnp_on(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        upnp_on_actions(),
+        WriteGate::from_context(context, "upnp on"),
+    )
+    .await
+}
+
+/// Run `upnp off` (`cli.py:1433-1440`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_upnp_off(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    Session::write(
+        context,
+        upnp_off_actions(),
+        WriteGate::from_context(context, "upnp off"),
+    )
+    .await
+}
+
+/// Run one interface-aware diagnostic RPC (`cli.py:1509-1556`).
+///
+/// A dry run prints the `<IFACE>` placeholder without a read; a live run reads
+/// the interface uid first, exactly like the oracle (`cli.py:1526`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, write or pipeline error.
+async fn run_diag_interface_rpc(
+    context: &RunContext<'_>,
+    probe: &DiagProbe,
+    method: &str,
+) -> Result<RunOutput, CliError> {
+    if context.global.dry_run {
+        let interface = format!("<{}>", probe.iface);
+        let action = diag_rpc_action(method, probe, &interface);
+        return Session::write(
+            context,
+            vec![action],
+            WriteGate::from_context(context, method),
+        )
+        .await;
+    }
+    let mut session = Session::open(context).await?;
+    let uid = session
+        .read_wire_one(&interface_uid_xpath(&probe.iface))
+        .await?;
+    let action = diag_rpc_action(method, probe, &interface_reference(&uid));
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, method),
+        )
+        .await
+}
+
+/// Run `diag ping HOST [-c N] [--iface]` (`cli.py:1509-1531`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, write or pipeline error.
+pub(crate) async fn run_diag_ping(
+    context: &RunContext<'_>,
+    probe: &DiagProbe,
+) -> Result<RunOutput, CliError> {
+    run_diag_interface_rpc(context, probe, "ping").await
+}
+
+/// Run `diag traceroute HOST [-c N] [--iface]` (`cli.py:1534-1556`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read, write or pipeline error.
+pub(crate) async fn run_diag_traceroute(
+    context: &RunContext<'_>,
+    probe: &DiagProbe,
+) -> Result<RunOutput, CliError> {
+    run_diag_interface_rpc(context, probe, "traceRoute").await
+}
+
+/// Run `diag nslookup HOST` (`cli.py:1559-1565`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_diag_nslookup(
+    context: &RunContext<'_>,
+    host: &str,
+) -> Result<RunOutput, CliError> {
+    let action = Action::rpc(Some("Device"), "nslookup", Some(json!({"Host": host})));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, "nslookup"),
+    )
+    .await
+}
+
+/// Run `diag arping` (`cli.py:1568-1573`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_diag_arping(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let action = Action::rpc(Some("Device"), "arping", Some(json!({})));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, "arping"),
+    )
+    .await
+}
+
+/// Run `diag dhcp-servers` (`cli.py:1576-1581`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_diag_dhcp_servers(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let action = Action::rpc(Some("Device"), "DhcpServerList", Some(json!({})));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, "DhcpServerList"),
+    )
+    .await
+}
+
+/// Run `diag speedtest [--servers]` (`cli.py:1594-1601`).
+///
+/// # Errors
+///
+/// Return the client-build, login, write or pipeline error.
+pub(crate) async fn run_diag_speedtest(
+    context: &RunContext<'_>,
+    servers: bool,
+) -> Result<RunOutput, CliError> {
+    let method = if servers {
+        "SpeedTestGetServersList"
+    } else {
+        "speedTestClient"
+    };
+    let action = Action::rpc(Some(SPEED_TEST_XPATH), method, Some(json!({})));
+    Session::write(
+        context,
+        vec![action],
+        WriteGate::from_context(context, method),
+    )
+    .await
+}
+
 impl Session {
     /// Send one write batch, or render its preview or confirmation error.
     ///
@@ -2950,12 +4177,34 @@ impl Session {
         gate: WriteGate,
     ) -> Result<RunOutput, CliError> {
         let Some(preview) = write_gate(&actions, &gate)? else {
-            let mut session = Self::open(context).await?;
-            let outcomes = session.execute(actions).await?;
-            let payload = write_payload(&outcomes)?;
-            return session.render(context, &payload);
+            let session = Self::open(context).await?;
+            return session.send(context, actions).await;
         };
         finish(&preview, Vec::new(), context.options)
+    }
+
+    /// Send one write batch on an already open session, or render its preview.
+    ///
+    /// A leaf that resolves an identifier first reuses its read session here,
+    /// so one command sends one login, like the oracle's cached client.
+    ///
+    /// # Errors
+    ///
+    /// Return the confirmation, write or pipeline error.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the three inputs mirror Session::write plus self"
+    )]
+    async fn write_with(
+        self,
+        context: &RunContext<'_>,
+        actions: Vec<Action>,
+        gate: WriteGate,
+    ) -> Result<RunOutput, CliError> {
+        let Some(preview) = write_gate(&actions, &gate)? else {
+            return self.send(context, actions).await;
+        };
+        finish(&preview, self.warnings, context.options)
     }
 
     /// Send one batch and render one row per action (`cli.py:456-462`).
@@ -2975,6 +4224,21 @@ impl Session {
             return session.render(context, &rows);
         };
         finish(&preview, Vec::new(), context.options)
+    }
+
+    /// Send one write batch on this session and render the success payload.
+    ///
+    /// # Errors
+    ///
+    /// Return the write or pipeline error.
+    async fn send(
+        mut self,
+        context: &RunContext<'_>,
+        actions: Vec<Action>,
+    ) -> Result<RunOutput, CliError> {
+        let outcomes = self.execute(actions).await?;
+        let payload = write_payload(&outcomes)?;
+        self.render(context, &payload)
     }
 
     /// Send one write batch and return one outcome per sent action.

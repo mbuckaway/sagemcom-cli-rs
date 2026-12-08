@@ -203,6 +203,18 @@ const CLI_FIREWALL_SHOW: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_firewall_show.json"
 ));
 
+/// Hold the synthesized `firewall ping` interface list.
+const CLI_FIREWALL_INTERFACES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_firewall_interfaces.json"
+));
+
+/// Hold the synthesized `diag ping` interface uid.
+const CLI_DIAG_IFACE_UID: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_iface_uid.json"
+));
+
 /// Hold the synthesized `ddns show` reply.
 const CLI_DDNS_SHOW: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -355,6 +367,10 @@ pub enum Fixture {
     CliDmzShow,
     /// Answer the `firewall show` read with its synthesized reply.
     CliFirewallShow,
+    /// Answer the `firewall ping` interface read with its synthesized reply.
+    CliFirewallInterfaces,
+    /// Answer the `diag ping` interface uid read with its synthesized reply.
+    CliDiagIfaceUid,
     /// Answer the `ddns show` read with its synthesized reply.
     CliDdnsShow,
     /// Answer the `upnp show` read with its synthesized two-action reply.
@@ -421,6 +437,8 @@ impl Fixture {
             Self::CliPortfwList => CLI_PORTFW_LIST,
             Self::CliDmzShow => CLI_DMZ_SHOW,
             Self::CliFirewallShow => CLI_FIREWALL_SHOW,
+            Self::CliFirewallInterfaces => CLI_FIREWALL_INTERFACES,
+            Self::CliDiagIfaceUid => CLI_DIAG_IFACE_UID,
             Self::CliDdnsShow => CLI_DDNS_SHOW,
             Self::CliUpnpShow => CLI_UPNP_SHOW,
             Self::CliDiagArp => CLI_DIAG_ARP,
