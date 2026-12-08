@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1433 upnp_off; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/UPnP/Device/UPnPIGD",
+        "parameters": {"value": false}
+      },
+      {
+        "method": "setValue",
+        "xpath": "Device/UPnP/Device/Enable",
+        "parameters": {"value": false}
+      }
+    ]
+  }
+}

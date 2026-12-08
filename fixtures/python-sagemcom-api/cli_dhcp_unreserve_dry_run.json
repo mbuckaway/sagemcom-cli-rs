@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1066 dhcp_unreserve; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "deleteChild",
+        "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses/StaticAddress[Alias=\"RES_1\"]"
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1559 diag_nslookup; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "nslookup",
+        "xpath": "Device",
+        "parameters": {"Host": "example.com"}
+      }
+    ]
+  }
+}

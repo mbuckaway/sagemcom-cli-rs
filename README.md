@@ -6,20 +6,21 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE8 in progress.** The workspace builds, and the `sagemcom` CLI covers the oracle's
-> 70-command surface: the flat reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`,
-> `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`, `leds`), the group reads
-> (`host show`, `wifi list/show/radios/clients/neighbors`, `dhcp leases/reservations`,
-> `portfw list`, `dmz show`, `firewall show`, `ddns show`, `upnp show`, `diag arp/speedtest-results`,
-> `system logs/accounts`), `login`/`logout`, five output formats (`json`, `pretty`, `jsonl`, `tsv`,
-> `raw`), four-layer config resolution and the XDG session cache. RE8 adds the write surface: the
+> **Status: RE8 complete; the daemon (RE10) is next.** The workspace builds, and the `sagemcom` CLI
+> covers the oracle's 70-command surface: the flat reads (`get`, `tree`, `describe`, `commands`,
+> `paths`, `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
+> the group reads (`host show`, `wifi list/show/radios/clients/neighbors`,
+> `dhcp leases/reservations`, `portfw list`, `dmz show`, `firewall show`, `ddns show`,
+> `upnp show`, `diag arp/speedtest-results`, `system logs/accounts`), `login`/`logout`, five output
+> formats (`json`, `pretty`, `jsonl`, `tsv`,
+> `raw`), four-layer config resolution and the XDG session cache. RE8 added the write surface: the
 > root writes (`set`, `add`, `delete`, `rpc`, `batch`), the group writes
 > (`host rename/set-type/forget`, `wifi set/radio-set/wps/scan`, `dhcp reserve/unreserve/set`,
 > `portfw add/rm/enable/disable`, `dmz set/off`, `firewall level/ping`, `ddns set`, `upnp on/off`,
 > `diag ping/traceroute/nslookup/arping/dhcp-servers/speedtest`, `leds on/off`,
 > `system reboot/factory-reset/password`), every destructive command behind `--yes` and
-> `--dry-run`. There is no daemon behaviour yet. The live-modem reboot test is deferred until every
-> epic is complete and the operator is onsite.
+> `--dry-run`. The daemon has no behaviour yet; RE10 starts it. The live-modem reboot test is
+> deferred until every epic is complete and the operator is onsite.
 
 ## Layout
 
@@ -83,7 +84,7 @@ sends nothing, and every destructive leaf (`delete`, `batch`, `rpc … reboot/re
 to a live modem or reboots one: the live-modem reboot test is deferred until every epic is complete
 and the operator is onsite.
 
-There is no daemon behaviour yet.
+The daemon is not implemented yet; RE10 is the next epic.
 
 ## Quality gate
 

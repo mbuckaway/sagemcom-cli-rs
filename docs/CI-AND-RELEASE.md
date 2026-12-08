@@ -291,7 +291,7 @@ generated artifact other than the fixture manifest. That absence is stated so a 
 hunt for a gate that was never meant to exist.
 
 `fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` exists and records all
-50 fixtures (11 oracle + 38 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
+90 fixtures (11 oracle + 78 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
 script verifies them offline; a new fixture must land with its manifest entry in the same PR.
 
 `parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads
@@ -310,7 +310,7 @@ release gates; `DESIGN.md` §15.3 now states the same schedule (the former confl
 | `unit` | merge gate, `coverage` | `cargo nextest run -P unit --locked` |
 | `functional` | release gate, run locally by the operator or an agent (fake modem, no hardware) | `cargo nextest run -P functional --locked --no-fail-fast` |
 | `integration` | release gate, run locally (real UDS/loopback, no modem) | `cargo nextest run -P integration --locked --no-fail-fast` |
-| `smoke` | operator only, live hardware; never CI | `cargo nextest run -P smoke --locked`, one test: `operator_live_reboot` |
+| `smoke` | operator only, live hardware; never CI | `cargo nextest run -P smoke --locked` — the profile is `kind(test)`, the same functional/integration set; no operator live test exists |
 
 "Release gate" means the pre-tag checklist in `docs/runbooks/release.md` requires the functional and
 integration suites green on the candidate SHA. It does not mean a GitHub Actions job. The owner
@@ -803,9 +803,12 @@ daemon's `POST /v1/reboot` (`AGENTS.md`, plan Decision 8, `ARCHITECTURE.md` C1/A
 
 Agent-run tests prove the request shape and the response parsing: `-P unit: api_reboot_action`,
 `-P unit: api_reboot_connector_only`, `-P unit: api_reboot_post_send_io_not_resent`, with a mock
-client that records the call. The CLI/daemon confirm tests `control_reboot_requires_confirm` and
-`cli_system_reboot_confirm` are **RE8/RE12-planned** and do not exist yet; when written they join
-their suites. None of these proves the modem accepts a reboot and recovers.
+client that records the call. The CLI tests
+`test_cli_system_reboot_with_yes_sends_one_reboot_action`,
+`test_cli_system_reboot_without_yes_exits_six_and_sends_nothing` and
+`test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing` run against the loopback fake
+modem in the functional gate; the daemon's `control_reboot_requires_confirm` is **RE12-planned** and
+does not exist yet. None of these proves the modem accepts a reboot and recovers.
 
 ### 8.1 How it gates a release
 
@@ -984,6 +987,6 @@ Recorded gaps and decisions:
   carry an `os-version min`. Decide before the first public release; do not guess a floor.
 - **OPEN — `CHANGELOG.md`.** It does not exist and is not required at v0.1.0. Release notes come
   from `--generate-notes` plus §10. Adding a CHANGELOG is a documentation decision, not a CI gate.
-- **Documentation-only today.** No `Cargo.toml`, `.config/nextest.toml`, `deny.toml`,
-  `scripts/validate-rust.sh`, or `.github/workflows/` exists. Every path and command above is a
-  requirement for the PR that lands it, not a description of the current tree.
+- **Recorded gap — `scripts/validate-rust.sh`.** `Cargo.toml`, `.config/nextest.toml`, `deny.toml`
+  and `.github/workflows/` exist; only the one-command wrapper `scripts/validate-rust.sh` is absent.
+  Every command above is otherwise a description of the current tree.

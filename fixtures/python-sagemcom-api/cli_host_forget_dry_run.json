@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:652 host_forget; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "deleteChild",
+        "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]"
+      }
+    ]
+  }
+}

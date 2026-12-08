@@ -15,8 +15,9 @@
 
 An operator can point the daemon at a modem and get a correct ladder decision: a strict `daemon.toml`
 with defaults and validation, the secret loaded from the environment, the local-link/TCP/site probes,
-and a pure `decide` function that implements rules 1–9. Why it matters: a local link fault must never
-reboot, and the pure decision function is the only place that can guarantee it.
+and a pure `decide` function that implements rules 1–6 (policy rules 7–9 are RE11). Why it matters: a
+local link fault must never reboot, and the pure decision function is the only place that can
+guarantee it.
 
 Exact ownership: `crates/sagemcom-daemon/src/{config,probes,ladder}.rs` and their unit tests.
 
@@ -93,9 +94,9 @@ Non-goals: no scheduler, no policy actuator (RE11), no control plane (RE12), no 
 
 ### RT99 — Pure ladder decision [PORT]
 
-- **Build:** Implement `decide` over the link/modem/WAN/site outcomes with rules 1–9: link-down skip,
-  modem short-circuit, WAN `Down`/transport counts, WAN `Unknown` alone does not, one failure per
-  cycle, success resets.
+- **Build:** Implement `decide` over the link/modem/WAN/site outcomes with rules 1–6 (policy rules
+  7–9 are RE11): link-down skip, modem short-circuit, WAN `Down`/transport counts, WAN `Unknown`
+  alone does not, one failure per cycle, success resets.
 - **Dev-steps:**
   - Red: one test per rule and per §6.2 row.
   - Green: implement the pure function.

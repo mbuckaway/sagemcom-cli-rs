@@ -182,6 +182,9 @@ const CLI_WIFI_APS_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":
 /// Hold a synthesized `StaticAddresses` reply whose row has no `Alias`.
 const CLI_DHCP_RESERVATION_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses","parameters":{"value":[{"Chaddr":"AA:BB:CC:00:00:01","Yiaddr":"192.0.2.50","Enable":true}]}}]}],"events":[]}}"#;
 
+/// Hold a synthesized `hosts` reply whose resolved host has no `PhysAddress`.
+const CLI_HOSTS_NO_PHYS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/Hosts/Hosts","parameters":{"value":[{"uid":5,"UserFriendlyName":"tablet","IPAddress":"192.0.2.60","Active":true,"AddressSource":"DHCP","LeaseTimeRemaining":3600}]}}]}],"events":[]}}"#;
+
 /// Hold the synthesized `dhcp leases` reply with its two actions.
 const CLI_DHCP_LEASES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -336,6 +339,8 @@ pub enum Fixture {
     CliInfo,
     /// Answer the `hosts` read with its synthesized reply.
     CliHosts,
+    /// Answer the `hosts` read with a host that has no `PhysAddress`.
+    CliHostsNoPhys,
     /// Answer the `wan` read with the committed live `IP_DATA` fixture.
     WanIpData,
     /// Answer the `fiber` read with its synthesized two-action reply.
@@ -436,6 +441,7 @@ impl Fixture {
             Self::CliStatus => CLI_STATUS,
             Self::CliInfo => CLI_INFO,
             Self::CliHosts => CLI_HOSTS,
+            Self::CliHostsNoPhys => CLI_HOSTS_NO_PHYS,
             Self::WanIpData => WAN_IP_DATA,
             Self::CliFiber => CLI_FIBER,
             Self::CliFiberMissing => CLI_FIBER_MISSING,

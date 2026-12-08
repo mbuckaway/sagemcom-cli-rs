@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE7 are merged (RE7 at `66007db`); RE8 is in progress on
-`topic/re8-cli-writes`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE8 are merged (RE8 at `07a8cdf`); RE10 is next on
+`topic/re10-daemon-ladder-inputs`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 
@@ -405,7 +405,8 @@ requires `--yes` for `reboot`/`reinitialize`; `batch` runs per-action and gates 
 `--dry-run`; exit 6 is asserted for each destructive path.
 **Status (2026-12-08):** RT80–RT82 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
 mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
-PR pending.
+merged at `07a8cdf`. Post-merge audit corrections (follow-up PR): 1008 unit / 252 functional /
+1 doc test; 90 fixtures.
 
 ### RE8.P2 — Group writes
 
@@ -419,7 +420,8 @@ diag actions, `leds on/off`, `system factory-reset/password` each emit the oracl
 executes a live action.
 **Status (2026-12-08):** RT83–RT88 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
 mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
-PR pending.
+merged at `07a8cdf`. Post-merge audit corrections (follow-up PR): 1008 unit / 252 functional /
+1 doc test; 90 fixtures.
 
 ### RE8.P3 — System reboot (operator-gated)
 
@@ -433,7 +435,8 @@ script captures pre/post `reboot_count`/uptime and the modem's return.
 recorded or the cutover blocker stands; `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
 **Status (2026-12-08):** RT89 green. 999 unit / 230 functional / 1 doc test; 71 fixtures; mocked
 reboot only; live reboot deferred until all epics are complete and the operator is onsite;
-PR pending.
+merged at `07a8cdf`. Post-merge audit corrections (follow-up PR): 1008 unit / 252 functional /
+1 doc test; 90 fixtures.
 
 ### RE9.P1 — Control client and daemon commands
 
@@ -1315,9 +1318,10 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 #### RE10.P2 — Ladder decision
 
 - **RT99 [PORT]** Pure ladder decision. Implement `decide` over the link/modem/WAN/site outcomes with
-  rules 1–9: link-down skip, modem short-circuit, WAN `Down`/transport counts, WAN `Unknown` alone
-  does not, one failure per cycle, success resets. *Acceptance:* each §6.2 row has a named unit test;
-  the function is pure and clock-free; the WAN step consumes `get_wan_status` (`DESIGN.md` §10.2).
+  rules 1–6 (policy rules 7–9 are RE11): link-down skip, modem short-circuit, WAN `Down`/transport
+  counts, WAN `Unknown` alone does not, one failure per cycle, success resets. *Acceptance:* each
+  §6.2 row has a named unit test; the function is pure and clock-free; the WAN step consumes
+  `get_wan_status` (`DESIGN.md` §10.2).
   *RFR-67.* `tdd-rust-writer`.
 - **RT100 [TEST]** Config/probe/ladder suite. Add boundary tables for every config field, probe
   fixtures, and the ladder decision matrix; include a Kani harness for `validate`. *Acceptance:* all

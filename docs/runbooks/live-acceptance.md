@@ -23,10 +23,13 @@ gate this test arms), `docs/PARITY.md` §5.5 (the cutover row),
 
 The repo's tests prove the request shape and the response parsing with a mock client:
 `-P unit: api_reboot_action`, `-P unit: api_reboot_connector_only`,
-`-P unit: api_reboot_post_send_io_not_resent`. The CLI/daemon confirm tests
-`-P integration: control_reboot_requires_confirm` and `-P functional: cli_system_reboot_confirm` are
-**RE8/RE12-planned** and do not exist yet. None of the current in-gate tests opens a connection to
-the real modem. The `--dry-run` capture proves the action shape only; it sends nothing.
+`-P unit: api_reboot_post_send_io_not_resent`. The CLI's three reboot tests
+(`-P functional: test_cli_system_reboot_with_yes_sends_one_reboot_action`,
+`test_cli_system_reboot_without_yes_exits_six_and_sends_nothing`, and
+`test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing`) run against the loopback fake
+modem; the daemon's `-P integration: control_reboot_requires_confirm` is **RE12-planned** and does not
+exist yet. None of the current in-gate tests opens a connection to the real modem. The `--dry-run`
+capture proves the action shape only; it sends nothing.
 
 This test drops the link. It cannot run in CI, it cannot be automated, and it cannot be delegated.
 The release workflow cannot run it either; it only checks that the operator recorded it

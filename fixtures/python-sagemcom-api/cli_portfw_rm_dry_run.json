@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1206 portfw_rm; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "deleteChild",
+        "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"1\"]"
+      },
+      {
+        "method": "deleteChild",
+        "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"2\"]"
+      }
+    ]
+  }
+}

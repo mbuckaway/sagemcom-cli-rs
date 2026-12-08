@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:406 delete_cmd; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "deleteChild",
+        "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]"
+      }
+    ]
+  }
+}

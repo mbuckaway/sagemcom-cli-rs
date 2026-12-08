@@ -2702,6 +2702,44 @@ pub(crate) fn run_paths(
 /// Name the batch gate in its confirmation message (`cli.py:460`).
 const BATCH_WHAT: &str = "batch";
 
+/// Name the methods that a default write gate confirms (`cli.py:459`).
+///
+/// `batch`, `delete` and every other single write use this set. `rpc` narrows
+/// it to [`RPC_GUARDED_METHODS`], because the oracle never confirms
+/// `deleteChild` for that leaf (`cli.py:433`; `DESIGN.md` §12.4).
+pub(crate) const GUARDED_METHODS: [&str; 3] = ["deleteChild", "reboot", "reinitialize"];
+
+/// Name the methods that the `rpc` gate confirms (`cli.py:433`).
+pub(crate) const RPC_GUARDED_METHODS: [&str; 2] = ["reboot", "reinitialize"];
+
+/// Select whether a dry-run preview prints a secret value.
+///
+/// `--show-secrets` is the explicit opt-in; without it the preview replaces the
+/// value with `***`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewSecrets {
+    /// Replace the secret value with `***`.
+    Redact,
+    /// Print the real value because the operator passed `--show-secrets`.
+    Reveal,
+}
+
+impl PreviewSecrets {
+    /// Select the policy from the global `--show-secrets` flag.
+    fn from_flag(show_secrets: bool) -> Self {
+        if show_secrets {
+            Self::Reveal
+        } else {
+            Self::Redact
+        }
+    }
+
+    /// Return whether the preview prints the real value.
+    fn reveals(self) -> bool {
+        matches!(self, Self::Reveal)
+    }
+}
+
 /// Select the confirmation shape of one write run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteKind {
@@ -2728,6 +2766,13 @@ pub(crate) struct WriteGate {
     /// `system password` gates even though `changeClearPassword` is not in the
     /// destructive method set (`cli.py:1643-1664`).
     pub(crate) requires_confirmation: bool,
+    /// Set the methods that this run confirms without `--yes`.
+    ///
+    /// The default and the batch gate use [`GUARDED_METHODS`]; `rpc` uses
+    /// [`RPC_GUARDED_METHODS`] (`DESIGN.md` §12.4).
+    pub(crate) guarded_methods: &'static [&'static str],
+    /// Set whether a dry-run preview prints a secret value.
+    pub(crate) secrets: PreviewSecrets,
     /// Select the confirmation shape, so no string comparison picks it.
     pub(crate) kind: WriteKind,
 }
@@ -2740,7 +2785,18 @@ impl WriteGate {
             yes: context.global.yes,
             what: what.to_owned(),
             requires_confirmation: false,
+            guarded_methods: &GUARDED_METHODS,
+            secrets: PreviewSecrets::from_flag(context.options.show_secrets),
             kind: WriteKind::Other,
+        }
+    }
+
+    /// Build the gate of the `rpc` leaf, which confirms only the two disruptive
+    /// methods (`cli.py:433`).
+    fn rpc(context: &RunContext<'_>, what: &str) -> Self {
+        Self {
+            guarded_methods: &RPC_GUARDED_METHODS,
+            ..Self::from_context(context, what)
         }
     }
 
@@ -2769,6 +2825,11 @@ impl WriteGate {
         }
     }
 
+    /// Return whether this run confirms one wire method.
+    fn guards(&self, method: &str) -> bool {
+        self.guarded_methods.contains(&method)
+    }
+
     /// Return the confirmation message for a destructive action.
     fn message(&self) -> String {
         if self.kind == WriteKind::Batch {
@@ -2781,23 +2842,18 @@ impl WriteGate {
     }
 }
 
-/// Return whether one method needs explicit confirmation (`cli.py:433`).
-pub(crate) fn is_destructive(method: &str) -> bool {
-    matches!(method, "deleteChild" | "reboot" | "reinitialize")
-}
-
 /// Render the dry-run preview or raise the confirmation error.
 ///
 /// The preview comes first, because the oracle previews a destructive action
 /// without `--yes` (`cli.py:129-140`).
 fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, CliError> {
     if gate.dry_run {
-        return write_preview(actions).map(Some);
+        return write_preview(actions, gate.secrets).map(Some);
     }
     let destructive = gate.requires_confirmation
         || actions
             .iter()
-            .any(|action| is_destructive(action_method(action)));
+            .any(|action| gate.guards(action_method(action)));
     if destructive && !gate.yes {
         let actions = if gate.kind == WriteKind::Batch {
             None
@@ -2819,10 +2875,13 @@ fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, Cli
 ///
 /// The output pipeline redacts key-suffixed secrets, but a `setValue` carries
 /// its secret as `parameters.value` under an xpath that names it. Replace that
-/// value here, so a preview never prints a new Wi-Fi or DDNS secret.
-fn write_preview(actions: &[Action]) -> Result<Value, CliError> {
+/// value here, so a preview never prints a new Wi-Fi or DDNS secret, unless the
+/// operator passed `--show-secrets` as the explicit opt-in.
+fn write_preview(actions: &[Action], secrets: PreviewSecrets) -> Result<Value, CliError> {
     let mut values = write_action_values(actions)?;
-    redact_xpath_secrets(&mut values);
+    if !secrets.reveals() {
+        redact_xpath_secrets(&mut values);
+    }
     Ok(json!({"dry_run": true, "actions": values}))
 }
 
@@ -3117,7 +3176,7 @@ pub(crate) async fn run_rpc(
         parameters
     };
     let actions = vec![Action::rpc(Some(xpath), method, Some(parameters))];
-    Session::write(context, actions, WriteGate::from_context(context, method)).await
+    Session::write(context, actions, WriteGate::rpc(context, method)).await
 }
 
 /// Run `batch FILE [--dry-run] [--yes]` (`cli.py:442-462`).
@@ -3299,6 +3358,23 @@ fn host_ipv4(host: &Device) -> Result<&str, CliError> {
         .as_deref()
         .filter(|address| !address.is_empty())
         .ok_or_else(|| CliError::Api(ApiError::Protocol("host has no IPv4 address".to_owned())))
+}
+
+/// Return the physical address of one resolved host.
+///
+/// # Errors
+///
+/// Return [`ApiError::Protocol`] when the host carries no physical address, so a
+/// reservation never sends an empty `Chaddr`.
+fn host_phys_address(host: &Device) -> Result<&str, CliError> {
+    host.phys_address
+        .as_deref()
+        .filter(|address| !address.is_empty())
+        .ok_or_else(|| {
+            CliError::Api(ApiError::Protocol(
+                "host has no physical address".to_owned(),
+            ))
+        })
 }
 
 /// Return the reservation MAC in the oracle's upper-case colon form
@@ -3953,7 +4029,7 @@ pub(crate) async fn run_dhcp_reserve(
         let mut session = Session::open(context).await?;
         let hosts = read_hosts(&mut session).await?;
         let host = resolve_host(mac, &hosts)?;
-        let resolved = mac_for_reservation(host.phys_address.as_deref().unwrap_or(""));
+        let resolved = mac_for_reservation(host_phys_address(host)?);
         let actions = vec![reserve_action(&resolved, ip)];
         return session
             .write_with(
@@ -3963,7 +4039,7 @@ pub(crate) async fn run_dhcp_reserve(
             )
             .await;
     }
-    let actions = vec![reserve_action(mac, ip)];
+    let actions = vec![reserve_action(&mac_for_reservation(mac), ip)];
     Session::write(
         context,
         actions,

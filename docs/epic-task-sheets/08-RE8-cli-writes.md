@@ -7,7 +7,7 @@
 | Milestone | `M5` |
 | Size | L (10 tasks) |
 | Owner role(s) | `tdd-rust-writer`; operator (RT89 live proof only) |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re8-cli-writes` |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE8, §4 RE8, §4.0 (`RFR-39`, `RFR-40`, `RFR-41`–`RFR-50`, `RFR-53`, `RFR-59`, `RFR-7`); `PARITY.md` §4.2, §4.3, §4.4, §4.5, §5.5; `DESIGN.md` §12.3, §12.4, §15.4 |
 
@@ -224,8 +224,9 @@ is `BLOCKING:` for this epic's exit.
 ## 5 CI updates
 
 No new workflow or context. The `unit` profile grows with every write test; `coverage` covers the
-write paths. The `smoke` profile still has no test; `operator_live_reboot` is operator-only and never
-CI (`CI-AND-RELEASE.md` §4.9).
+write paths. `-P smoke` is `kind(test)`, so it selects the same functional/integration set as
+`-P functional`; the operator live-reboot test does not exist and is not created
+(`CI-AND-RELEASE.md` §4.9).
 
 ## 6 Coding standards
 
@@ -349,10 +350,9 @@ this epic does not run it.
 Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
 `system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
 
-Status line: `2026-12-06 — RE8 pending; live reboot remains operator-only and unexecuted.`
-`2026-12-08 — RE8 tasks RT80–RT89 green; 999 unit / 230 functional / 1 doc test; 97.92 % lines /
-94.29 % branches (sagemcom-cli crate, merged unit+functional); 71 fixtures; mocked reboot only; live
-reboot deferred until all epics complete and the operator is onsite; PR pending.`
+Status line: `2026-12-08 — RE8 merged as squash 07a8cdf (PR #24); 999 unit / 230 functional at merge;
+98.20 % lines / 94.26 % branches; 71 fixtures at merge. Post-merge corrections (1008/252, 90
+fixtures) land in a follow-up PR.`
 
 ## 12 Open questions & risks
 
