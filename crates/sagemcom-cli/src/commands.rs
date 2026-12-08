@@ -6,12 +6,10 @@
 //! `tree`, `describe`, `commands`, `paths`).
 //!
 //! Each handler opens one cached session, performs the oracle's read(s), then
-//! projects the reply into the oracle row shape (`cli.py:272-1710`). A
-//! `get_value_by_xpath` value is decamelized by the client, so its inner keys
-//! are `snake_case`; a `get_many` value keeps the wire keys and is unwrapped
-//! by the client. Every projection mirrors the oracle's row field names; the
-//! one recorded rename is `link_up_s` to `last_change_secs`
-//! (`REVIEW-FINDINGS.md`, `PARITY.md` §4.2).
+//! projects the reply into the oracle row shape (`cli.py:272-1710`). The
+//! leaves that print an oracle wire object read through the raw seam, so their
+//! inner keys stay as the wire spells them; a typed summary keeps the model's
+//! field names.
 //!
 //! No command here sends a write action. `leds` registers the read form only;
 //! the `system logs --save` path writes a local file, never the modem; RE8
@@ -24,6 +22,7 @@ use std::path::Path;
 use clap::CommandFactory;
 use sagemcom_api::{
     Action, ActionOutcome, ApiError, Client, Device, ReqwestTransport, RouterError, WanStatus,
+    decamelize_action_value,
 };
 use serde_json::{Map, Value, json};
 
@@ -223,6 +222,29 @@ impl Session {
             .unwrap_or(Value::Null))
     }
 
+    /// Read the host table through the raw action primitive, asking for the
+    /// interface capability that the oracle sends (`cli.py:594-598`).
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn read_hosts_wire(&mut self) -> Result<Value, CliError> {
+        let action = Action::get_value_with_options(HOSTS_XPATH, Some(hosts_read_options()));
+        let mut outcomes = match self.client.execute_actions(vec![action]).await {
+            Ok(outcomes) => outcomes,
+            Err(error) => return Err(self.fail(error)),
+        };
+        let Some(outcome) = outcomes.pop() else {
+            return Err(CliError::Api(ApiError::Protocol(
+                "expected one getValue outcome".to_owned(),
+            )));
+        };
+        if !outcome.ok {
+            return Err(CliError::Api(action_error(&outcome)));
+        }
+        Ok(outcome.value.unwrap_or(Value::Null))
+    }
+
     /// Read the host table through the typed accessor.
     ///
     /// # Errors
@@ -296,17 +318,6 @@ impl Session {
     }
 }
 
-/// Serialize one value, mapping a failure to the typed protocol error.
-///
-/// A failed serialization must never render a successful `null`.
-fn to_json_value<T: serde::Serialize>(value: &T, what: &str) -> Result<Value, CliError> {
-    serde_json::to_value(value).map_err(|error| {
-        CliError::Api(ApiError::Protocol(format!(
-            "cannot serialize {what}: {error}"
-        )))
-    })
-}
-
 /// Build the `status` read pairs in the oracle's request order
 /// (`cli.py:521-528`).
 fn status_xpaths() -> Vec<(String, String)> {
@@ -344,7 +355,7 @@ pub(crate) async fn run_info(
     processes: bool,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let info = unwrap_single(session.read_one(DEVICE_INFO_XPATH).await?);
+    let info = session.read_wire_one(DEVICE_INFO_XPATH).await?;
     let row = info_row(&info, processes);
     session.render(context, &row)
 }
@@ -360,10 +371,11 @@ pub(crate) async fn run_hosts(
     raw: bool,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let hosts = session.hosts(!all).await?;
     let row = if raw {
-        to_json_value(&hosts, "hosts")?
+        let hosts = session.read_hosts_wire().await?;
+        Value::Array(raw_host_rows(&hosts, all))
     } else {
+        let hosts = session.hosts(!all).await?;
         Value::Array(hosts.iter().map(host_row).collect())
     };
     session.render(context, &row)
@@ -378,7 +390,7 @@ pub(crate) async fn run_hosts(
 pub(crate) async fn run_wan(context: &RunContext<'_>, raw: bool) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
     let row = if raw {
-        unwrap_single(session.read_one(WAN_XPATH).await?)
+        session.read_wire_one(WAN_XPATH).await?
     } else {
         wan_row(&session.wan_status().await?)
     };
@@ -437,7 +449,7 @@ pub(crate) async fn run_lan(context: &RunContext<'_>) -> Result<RunOutput, CliEr
 /// Return the client-build, login, read or pipeline error.
 pub(crate) async fn run_dns(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let dns = unwrap_single(session.read_one(DNS_XPATH).await?);
+    let dns = session.read_wire_one(DNS_XPATH).await?;
     let row = dns_row(&dns);
     session.render(context, &row)
 }
@@ -449,7 +461,7 @@ pub(crate) async fn run_dns(context: &RunContext<'_>) -> Result<RunOutput, CliEr
 /// Return the client-build, login, read or pipeline error.
 pub(crate) async fn run_time(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let time = unwrap_single(session.read_one(TIME_XPATH).await?);
+    let time = session.read_wire_one(TIME_XPATH).await?;
     let row = Value::Object(scalars(&time));
     session.render(context, &row)
 }
@@ -473,7 +485,7 @@ pub(crate) async fn run_voice(context: &RunContext<'_>) -> Result<RunOutput, Cli
 /// Return the client-build, login, read or pipeline error.
 pub(crate) async fn run_usb(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let value = unwrap_single(session.read_one(USB_XPATH).await?);
+    let value = session.read_wire_one(USB_XPATH).await?;
     session.render(context, &value)
 }
 
@@ -673,12 +685,12 @@ fn info_row(info: &Value, processes: bool) -> Value {
     let mut row = scalars(info);
     row.insert(
         "MemoryStatus".to_owned(),
-        info.get("memory_status").cloned().unwrap_or(Value::Null),
+        info.get("MemoryStatus").cloned().unwrap_or(Value::Null),
     );
     row.insert(
         "CPUUsage".to_owned(),
-        info.get("process_status")
-            .and_then(|status| status.get("cpu_usage"))
+        info.get("ProcessStatus")
+            .and_then(|status| status.get("CPUUsage"))
             .cloned()
             .unwrap_or(Value::Null),
     );
@@ -692,8 +704,8 @@ fn info_row(info: &Value, processes: bool) -> Value {
 /// Project the temperature sensor values (`cli.py:578`).
 fn temperatures(info: &Value) -> Value {
     let sensors = info
-        .get("temperature_status")
-        .and_then(|status| status.get("temperature_sensors"))
+        .get("TemperatureStatus")
+        .and_then(|status| status.get("TemperatureSensors"))
         .and_then(Value::as_array);
     sensors.map_or_else(
         || json!([]),
@@ -701,7 +713,7 @@ fn temperatures(info: &Value) -> Value {
             Value::Array(
                 sensors
                     .iter()
-                    .map(|sensor| sensor.get("value").cloned().unwrap_or(Value::Null))
+                    .map(|sensor| sensor.get("Value").cloned().unwrap_or(Value::Null))
                     .collect(),
             )
         },
@@ -711,8 +723,8 @@ fn temperatures(info: &Value) -> Value {
 /// Project the process table (`cli.py:580-585`).
 fn process_rows(info: &Value) -> Value {
     let processes = info
-        .get("process_status")
-        .and_then(|status| status.get("processes"))
+        .get("ProcessStatus")
+        .and_then(|status| status.get("Processes"))
         .and_then(Value::as_array);
     processes.map_or_else(
         || json!([]),
@@ -725,10 +737,10 @@ fn process_row(process: &Value) -> Value {
     let process = process.as_object();
     json!({
         "PID": field_value(process, "PID"),
-        "Command": field_value(process, "command"),
-        "Size": field_value(process, "size"),
-        "CPUTime": field_value(process, "cpu_time"),
-        "State": field_value(process, "state"),
+        "Command": field_value(process, "Command"),
+        "Size": field_value(process, "Size"),
+        "CPUTime": field_value(process, "CPUTime"),
+        "State": field_value(process, "State"),
     })
 }
 
@@ -756,6 +768,31 @@ fn host_row(host: &Device) -> Value {
         "type": host_type(host),
         "lease_s": host.lease_time_remaining,
     })
+}
+
+/// Return the raw hosts read options, which ask for the interface capability
+/// that the oracle sends (`cli.py:594-598`).
+fn hosts_read_options() -> Value {
+    json!({"capability-flags": {"interface": true}})
+}
+
+/// Filter the raw host objects the way `hosts [-a]` does (`cli.py:597`).
+fn raw_host_rows(hosts: &Value, all: bool) -> Vec<Value> {
+    list(Some(hosts))
+        .into_iter()
+        .filter(|host| all || host.get("Active").is_some_and(is_truthy))
+        .cloned()
+        .collect()
+}
+
+/// Map the raw host objects to the typed model that resolution reads.
+///
+/// The resolved object stays the raw one, so the reply keeps the wire keys.
+fn wire_hosts(hosts: &Value) -> Result<Vec<Device>, CliError> {
+    let mut walked = hosts.clone();
+    decamelize_action_value(&mut walked);
+    serde_json::from_value(walked)
+        .map_err(|error| CliError::Api(ApiError::Protocol(format!("cannot read hosts: {error}"))))
 }
 
 /// Return the host display name (`cli.py:492-497`).
@@ -825,7 +862,7 @@ fn wan_row(wan: &WanStatus) -> Value {
     json!({
         "status": wan.status,
         "ifname": wan.ifname,
-        "last_change_secs": wan.last_change_secs,
+        "link_up_s": wan.last_change_secs,
         "ipv4": wan.ipv4.iter().map(|address| json!({
             "IPAddress": address.ip_address,
             "SubnetMask": address.subnet_mask,
@@ -856,8 +893,17 @@ fn wan_row(wan: &WanStatus) -> Value {
 }
 
 /// Project the optical module (`cli.py:926-949`).
+///
+/// A missing or empty module emits an empty object, not an all-null row.
 fn fiber_row(optical: Option<&Value>, g988: Option<&Value>) -> Value {
-    let optical = object(optical);
+    let Some(optical) = optical.filter(|value| !value.is_null()) else {
+        return Value::Object(Map::new());
+    };
+    let optical_object = optical.as_object();
+    if optical_object.is_some_and(Map::is_empty) {
+        return Value::Object(Map::new());
+    }
+    let optical = optical_object;
     let g988 = object(g988);
     let general = object(field(g988, "General"));
     let olt = object(field(general, "OltG"));
@@ -931,15 +977,15 @@ fn lan_address_row(address: &Value) -> Value {
 
 /// Project the DNS settings (`cli.py:1341-1355`).
 fn dns_row(dns: &Value) -> Value {
-    let client = object(dns.get("client"));
-    let servers = field(client, "servers")
+    let client = object(dns.get("Client"));
+    let servers = field(client, "Servers")
         .and_then(Value::as_array)
         .map(|servers| servers.iter().map(dns_server_row).collect::<Vec<Value>>())
         .unwrap_or_default();
-    let relay = dns.get("relay").map_or_else(Map::new, scalars);
+    let relay = dns.get("Relay").map_or_else(Map::new, scalars);
     json!({
-        "hostnames": field_value(client, "host_name"),
-        "local_domains": field_value(client, "local_domains"),
+        "hostnames": field_value(client, "HostName"),
+        "local_domains": field_value(client, "LocalDomains"),
         "servers": servers,
         "relay": Value::Object(relay),
     })
@@ -949,11 +995,11 @@ fn dns_row(dns: &Value) -> Value {
 fn dns_server_row(server: &Value) -> Value {
     let server = server.as_object();
     json!({
-        "Alias": field_value(server, "alias"),
-        "Enable": field_value(server, "enable"),
-        "Status": field_value(server, "status"),
-        "DNSServer": field_value(server, "dns_server"),
-        "Type": field_value(server, "type"),
+        "Alias": field_value(server, "Alias"),
+        "Enable": field_value(server, "Enable"),
+        "Status": field_value(server, "Status"),
+        "DNSServer": field_value(server, "DNSServer"),
+        "Type": field_value(server, "Type"),
     })
 }
 
@@ -1088,9 +1134,16 @@ pub(crate) async fn run_host_show(
     ident: &str,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let hosts = session.hosts(false).await?;
+    let raw = session.read_hosts_wire().await?;
+    let hosts = wire_hosts(&raw)?;
     let host = resolve_host(ident, &hosts)?;
-    let row = to_json_value(host, "host")?;
+    let index = hosts
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate, host));
+    let row = index
+        .and_then(|index| list(Some(&raw)).get(index).copied())
+        .cloned()
+        .unwrap_or(Value::Null);
     session.render(context, &row)
 }
 
@@ -1323,22 +1376,47 @@ fn wifi_join_row<'a>(
             })
             .count()
     });
-    json!({
-        "alias": field_value(ssid_object, "Alias"),
-        "ap": field_value(ap, "Alias"),
-        "radio": field_value(radio, "Alias"),
-        "band": field_value(radio, "OperatingFrequencyBand"),
-        "ssid": field_value(ssid_object, "SSID"),
-        "enabled": field_value(ssid_object, "Enable"),
-        "status": field_value(ssid_object, "Status"),
-        "hidden": hidden,
-        "security": field_value(security, "ModeEnabled"),
-        "password": field_value(security, "KeyPassphrase"),
-        "channel": field_value(radio, "Channel"),
-        "bandwidth": field_value(radio, "OperatingChannelBandwidth"),
-        "clients": clients,
-        "bssid": field_value(ssid_object, "BSSID"),
-    })
+    let mut row = Map::new();
+    row.insert("alias".to_owned(), field_value(ssid_object, "Alias"));
+    row.insert("ap".to_owned(), field_value(ap, "Alias"));
+    insert_radio_identity(&mut row, radio);
+    row.insert("ssid".to_owned(), field_value(ssid_object, "SSID"));
+    row.insert("enabled".to_owned(), field_value(ssid_object, "Enable"));
+    row.insert("status".to_owned(), field_value(ssid_object, "Status"));
+    row.insert("hidden".to_owned(), Value::Bool(hidden));
+    row.insert("security".to_owned(), field_value(security, "ModeEnabled"));
+    row.insert(
+        "password".to_owned(),
+        field_value(security, "KeyPassphrase"),
+    );
+    insert_radio_channel(&mut row, radio);
+    row.insert("clients".to_owned(), Value::from(clients));
+    row.insert("bssid".to_owned(), field_value(ssid_object, "BSSID"));
+    Value::Object(row)
+}
+
+/// Insert the alias and band of the SSID's radio, when one is present.
+fn insert_radio_identity(row: &mut Map<String, Value>, radio: Option<&Map<String, Value>>) {
+    let Some(radio) = radio else {
+        return;
+    };
+    row.insert("radio".to_owned(), field_value(Some(radio), "Alias"));
+    row.insert(
+        "band".to_owned(),
+        field_value(Some(radio), "OperatingFrequencyBand"),
+    );
+}
+
+/// Insert the channel and bandwidth of the SSID's radio, when one is present.
+fn insert_radio_channel(row: &mut Map<String, Value>, radio: Option<&Map<String, Value>>) {
+    let Some(radio) = radio else {
+        return;
+    };
+    row.insert("channel".to_owned(), field_value(Some(radio), "Channel"));
+    row.insert(
+        "bandwidth".to_owned(),
+        field_value(Some(radio), "OperatingChannelBandwidth"),
+    );
 }
 
 /// Resolve one Wi-Fi network by alias, access-point alias or SSID name
@@ -1833,7 +1911,7 @@ pub(crate) async fn run_diag_speedtest_results(
     context: &RunContext<'_>,
 ) -> Result<RunOutput, CliError> {
     let mut session = Session::open(context).await?;
-    let speed_test = session.read_one(SPEED_TEST_XPATH).await?;
+    let speed_test = session.read_wire_one(SPEED_TEST_XPATH).await?;
     session.render(context, &speed_test)
 }
 

@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE6 are merged (RE6 at `47acebf`); RE7 is in progress on
-`topic/re7-cli-read-surface`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE7 are merged (RE7 at `66007db`); RE8 is in progress on
+`topic/re8-cli-writes`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 

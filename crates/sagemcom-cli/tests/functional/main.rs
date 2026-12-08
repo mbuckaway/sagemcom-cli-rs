@@ -1028,9 +1028,9 @@ fn test_cli_status() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Set the expected compact stdout of `info` without `--processes`.
 const INFO_STDOUT: &str = concat!(
-    r#"{"model_name":"FAST3896","software_version":"sw1.2.3","serial_number":"SER-1","#,
-    r#""up_time":3600,"simple_logs":true,"country":"CH","MemoryStatus":{"total":200,"#,
-    r#""available":50},"CPUUsage":12,"Temperatures":[42]}"#,
+    r#"{"ModelName":"FAST3896","SoftwareVersion":"sw1.2.3","SerialNumber":"SER-1","#,
+    r#""UpTime":3600,"SimpleLogs":true,"Country":"CH","MemoryStatus":{"Total":200,"#,
+    r#""Available":50},"CPUUsage":12,"Temperatures":[42]}"#,
     "\n"
 );
 
@@ -1057,9 +1057,9 @@ fn test_cli_info() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Set the expected compact stdout of `info --processes`.
 const INFO_PROCESSES_STDOUT: &str = concat!(
-    r#"{"model_name":"FAST3896","software_version":"sw1.2.3","serial_number":"SER-1","#,
-    r#""up_time":3600,"simple_logs":true,"country":"CH","MemoryStatus":{"total":200,"#,
-    r#""available":50},"CPUUsage":12,"Temperatures":[42],"Processes":[{"PID":11,"#,
+    r#"{"ModelName":"FAST3896","SoftwareVersion":"sw1.2.3","SerialNumber":"SER-1","#,
+    r#""UpTime":3600,"SimpleLogs":true,"Country":"CH","MemoryStatus":{"Total":200,"#,
+    r#""Available":50},"CPUUsage":12,"Temperatures":[42],"Processes":[{"PID":11,"#,
     r#""Command":"xmo","Size":100,"CPUTime":7,"State":"Running"},{"PID":12,"#,
     r#""Command":"ntpd","Size":200,"CPUTime":3,"State":"Sleeping"}]}"#,
     "\n"
@@ -1147,7 +1147,7 @@ fn test_cli_hosts_all_includes_inactive() -> Result<(), Box<dyn std::error::Erro
 #[test]
 fn test_cli_hosts_raw_returns_full_objects() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let (_runtime, mut modem) = start_modem()?;
+    let (runtime, mut modem) = start_modem()?;
     modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliHosts);
     let url = modem.url();
     let cache = TempCacheRoot::new("cli-hosts-raw")?;
@@ -1155,7 +1155,7 @@ fn test_cli_hosts_raw_returns_full_objects() -> Result<(), Box<dyn std::error::E
     // Act
     let output = run_leaf(&cache, &url, &["hosts", "--raw"])?;
 
-    // Assert — the typed objects keep every model field.
+    // Assert — the raw wire objects keep only the keys the router sent.
     assert_eq!(output.status.code(), Some(0));
     let rows = stdout_json(&output)?;
     let rows = rows.as_array().ok_or("hosts --raw prints a list")?;
@@ -1163,14 +1163,39 @@ fn test_cli_hosts_raw_returns_full_objects() -> Result<(), Box<dyn std::error::E
     let first = rows.first().ok_or("one active host")?;
     assert_eq!(first.get("uid"), Some(&serde_json::json!(1)));
     assert_eq!(
-        first.get("phys_address"),
+        first.get("PhysAddress"),
         Some(&serde_json::json!("AA:BB:CC:00:00:01"))
     );
     assert_eq!(
-        first.get("user_friendly_name"),
+        first.get("IPAddress"),
+        Some(&serde_json::json!("192.0.2.10"))
+    );
+    assert_eq!(
+        first.get("UserFriendlyName"),
         Some(&serde_json::json!("laptop"))
     );
-    assert_eq!(object_keys(first).len(), 37);
+    let second = rows.get(1).ok_or("the second active host")?;
+    assert_eq!(
+        object_keys(second),
+        vec![
+            "Active",
+            "AddressSource",
+            "LeaseTimeRemaining",
+            "PhysAddress",
+            "uid",
+        ]
+    );
+    assert_eq!(second.get("IPAddress"), None);
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    let read = recorded
+        .iter()
+        .find(|request| request.method == "getValue")
+        .ok_or("one getValue request")?;
+    assert_eq!(
+        read.request.pointer("/request/actions/0/options"),
+        Some(&serde_json::json!({"capability-flags": {"interface": true}}))
+    );
     Ok(())
 }
 
@@ -1219,14 +1244,14 @@ fn test_cli_wan() -> Result<(), Box<dyn std::error::Error>> {
             "ipv4",
             "ipv6",
             "ipv6_prefixes",
-            "last_change_secs",
+            "link_up_s",
             "stats",
             "status",
         ]
     );
     assert_eq!(row.get("status"), Some(&serde_json::json!("UP")));
     assert_eq!(row.get("ifname"), Some(&serde_json::json!("ppp0")));
-    assert_eq!(row.get("last_change_secs"), Some(&serde_json::json!(88255)));
+    assert_eq!(row.get("link_up_s"), Some(&serde_json::json!(88255)));
     assert_eq!(
         row.pointer("/ipv4/0/IPAddress"),
         Some(&serde_json::json!("<redacted-ipv4>"))
@@ -1259,12 +1284,13 @@ fn test_cli_wan_raw() -> Result<(), Box<dyn std::error::Error>> {
     // Act
     let output = run_leaf(&cache, &url, &["wan", "--raw"])?;
 
-    // Assert — the raw read is the unwrapped interface object.
+    // Assert — the raw read is the unwrapped interface object with wire keys.
     assert_eq!(output.status.code(), Some(0));
     let row = stdout_json(&output)?;
-    assert_eq!(row.get("status"), Some(&serde_json::json!("UP")));
-    assert_eq!(row.get("ifc_name"), Some(&serde_json::json!("ppp0")));
-    assert!(!object_keys(&row).contains(&"interface"));
+    assert_eq!(row.get("Status"), Some(&serde_json::json!("UP")));
+    assert_eq!(row.get("IfcName"), Some(&serde_json::json!("ppp0")));
+    assert_eq!(row.get("LastChange"), Some(&serde_json::json!(88255)));
+    assert!(!object_keys(&row).contains(&"Interface"));
     Ok(())
 }
 
@@ -1295,6 +1321,27 @@ fn test_cli_fiber() -> Result<(), Box<dyn std::error::Error>> {
     // Assert
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout.as_slice(), FIBER_STDOUT.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn test_cli_fiber_missing_module_is_an_empty_object() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the optical read fails, so the module is absent (`cli.py:920-957`).
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliFiberMissing,
+    );
+    modem.set_get_reply_for("Device/Optical/G988", Fixture::CliFiberMissing);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-fiber-missing")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["fiber"])?;
+
+    // Assert — no all-null object is emitted.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{}\n");
     Ok(())
 }
 
@@ -1338,7 +1385,7 @@ fn test_cli_lan() -> Result<(), Box<dyn std::error::Error>> {
 const DNS_STDOUT: &str = concat!(
     r#"{"hostnames":"router","local_domains":"lan","servers":[{"Alias":"Cloudflare","#,
     r#""Enable":true,"Status":"Enabled","DNSServer":"1.1.1.1","Type":"Static"}],"#,
-    r#""relay":{"enable":false,"status":"Disabled","forwarded_queries":0}}"#,
+    r#""relay":{"Enable":false,"Status":"Disabled","ForwardedQueries":0}}"#,
     "\n"
 );
 
@@ -1361,8 +1408,8 @@ fn test_cli_dns() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Set the expected compact stdout of `time` (`cli.py:1443-1449`).
 const TIME_STDOUT: &str = concat!(
-    r#"{"current_local_time":"2026-12-07T16:04:58+01:00","time_zone":"CET","#,
-    r#""ntp_server":"pool.ntp.org","enable":true,"offset":1}"#,
+    r#"{"CurrentLocalTime":"2026-12-07T16:04:58+01:00","TimeZone":"CET","#,
+    r#""NTPServer":"pool.ntp.org","Enable":true,"Offset":1}"#,
     "\n"
 );
 
@@ -1410,8 +1457,8 @@ fn test_cli_voice() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Set the expected compact stdout of `usb` (`cli.py:1469-1475`).
 const USB_STDOUT: &str = concat!(
-    r#"{"enable":true,"interfaces":{"interface":[{"alias":"USB1","status":"Up","#,
-    r#""devices":[{"device":{"VID":"1d6b","PID":"0002"}}]}]}}"#,
+    r#"{"Enable":true,"Interfaces":{"Interface":[{"Alias":"USB1","Status":"Up","#,
+    r#""Devices":[{"Device":{"VID":"1d6b","PID":"0002"}}]}]}}"#,
     "\n"
 );
 
@@ -1479,26 +1526,34 @@ fn test_cli_host_show() -> Result<(), Box<dyn std::error::Error>> {
     // Act
     let output = run_leaf(&cache, &url, &["host", "show", "laptop"])?;
 
-    // Assert — the full typed host object and no write action.
+    // Assert — the raw host object and no write action.
     assert_eq!(output.status.code(), Some(0));
-    let expected = serde_json::to_value(sagemcom_api::Device {
-        uid: Some(1),
-        user_friendly_name: Some("laptop".to_owned()),
-        ip_address: Some("192.0.2.10".to_owned()),
-        phys_address: Some("AA:BB:CC:00:00:01".to_owned()),
-        active: Some(true),
-        interface_type: Some("Ethernet".to_owned()),
-        address_source: Some("DHCP".to_owned()),
-        user_device_type: Some(serde_json::json!("COMPUTER")),
-        lease_time_remaining: Some(3600),
-        associated_device: Some(serde_json::json!(
-            "Device/Hosts/Hosts/Host[AA:BB:CC:00:00:01]"
-        )),
-        ..sagemcom_api::Device::default()
-    })?;
-    assert_eq!(stdout_json(&output)?, expected);
+    let expected = serde_json::json!({
+        "uid": 1,
+        "UserFriendlyName": "laptop",
+        "IPAddress": "192.0.2.10",
+        "PhysAddress": "AA:BB:CC:00:00:01",
+        "Active": true,
+        "InterfaceType": "Ethernet",
+        "AddressSource": "DHCP",
+        "UserDeviceType": "COMPUTER",
+        "LeaseTimeRemaining": 3600,
+        "AssociatedDevice": "Device/Hosts/Hosts/Host[AA:BB:CC:00:00:01]",
+    });
+    let row = stdout_json(&output)?;
+    assert_eq!(row, expected);
+    assert_eq!(row.get("HostName"), None);
     assert_eq!(output.stderr.as_slice(), b"");
-    assert_eq!(count_writes(&runtime.block_on(modem.recording())), 0);
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_writes(&recorded), 0);
+    let read = recorded
+        .iter()
+        .find(|request| request.method == "getValue")
+        .ok_or("one getValue request")?;
+    assert_eq!(
+        read.request.pointer("/request/actions/0/options"),
+        Some(&serde_json::json!({"capability-flags": {"interface": true}}))
+    );
     Ok(())
 }
 
@@ -1561,16 +1616,12 @@ fn test_cli_wifi_list() -> Result<(), Box<dyn std::error::Error>> {
             {
                 "alias": "WL_GUEST",
                 "ap": "GUEST1",
-                "radio": "RADIO2G4",
-                "band": "2.4GHz",
                 "ssid": "guest",
                 "enabled": false,
                 "status": "Down",
                 "hidden": false,
                 "security": "NONE",
                 "password": "",
-                "channel": 6,
-                "bandwidth": "20MHz",
                 "clients": 0,
                 "bssid": null,
             },
@@ -1594,7 +1645,7 @@ fn test_cli_wifi_show() -> Result<(), Box<dyn std::error::Error>> {
     // Act
     let output = run_leaf(&cache, &url, &["wifi", "show", "PRIV1"])?;
 
-    // Assert
+    // Assert — the stored passphrase is redacted by default.
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         stdout_json(&output)?,
@@ -1608,7 +1659,7 @@ fn test_cli_wifi_show() -> Result<(), Box<dyn std::error::Error>> {
             "status": "UP",
             "hidden": true,
             "security": "WPA2_PERSONAL",
-            "password": "",
+            "password": "***",
             "channel": 36,
             "bandwidth": "80MHz",
             "clients": 2,
@@ -1616,6 +1667,27 @@ fn test_cli_wifi_show() -> Result<(), Box<dyn std::error::Error>> {
         })
     );
     assert_eq!(count_writes(&runtime.block_on(modem.recording())), 0);
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_show_with_show_secrets_returns_the_passphrase()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliWifiShow);
+    modem.set_get_reply_for("Device/WiFi/AccessPoints", Fixture::CliWifiShow);
+    modem.set_get_reply_for("Device/WiFi/Radios", Fixture::CliWifiShow);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-wifi-show-secrets")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["wifi", "show", "PRIV1", "--show-secrets"])?;
+
+    // Assert — `--show-secrets` returns the real value (`test_cli.py:100-115`).
+    assert_eq!(output.status.code(), Some(0));
+    let row = stdout_json(&output)?;
+    assert_eq!(row.get("password"), Some(&serde_json::json!("hunter22")));
     Ok(())
 }
 
@@ -2121,29 +2193,27 @@ fn test_cli_diag_speedtest_results() -> Result<(), Box<dyn std::error::Error>> {
     // Act
     let output = run_leaf(&cache, &url, &["diag", "speedtest-results"])?;
 
-    // Assert — the raw `SpeedTest` object, with no typed projection
-    // (`cli.py:1608`).
+    // Assert — the raw `SpeedTest` object, with the leaf wrapper stripped
+    // (`cli.py:1604-1608`).
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         stdout_json(&output)?,
         serde_json::json!({
-            "speed_test": {
-                "enable": true,
-                "status": "Complete",
-                "diagnostics_state": "Complete",
-                "download": 10.5,
-                "upload": 1.5,
-                "latency": 10,
-                "selected_server_address": "speedtest.example:8080",
-                "selected_server_name": "speedtest.example",
-                "history": {
-                    "timestamp": "1700000000,1700000100",
-                    "selected_server_address": "a,b",
-                    "block_traffic": "false,true",
-                    "latency": "10,20",
-                    "upload": "1.5,2.5",
-                    "download": "10.5,20.5",
-                },
+            "Enable": true,
+            "Status": "Complete",
+            "DiagnosticsState": "Complete",
+            "Download": 10.5,
+            "Upload": 1.5,
+            "Latency": 10,
+            "SelectedServerAddress": "speedtest.example:8080",
+            "SelectedServerName": "speedtest.example",
+            "History": {
+                "Timestamp": "1700000000,1700000100",
+                "SelectedServerAddress": "a,b",
+                "BlockTraffic": "false,true",
+                "Latency": "10,20",
+                "Upload": "1.5,2.5",
+                "Download": "10.5,20.5",
             },
         })
     );

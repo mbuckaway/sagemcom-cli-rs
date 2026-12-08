@@ -19,6 +19,7 @@
 //! error, and [`write_stdout`] and [`write_stderr`] write the finished text to
 //! the stream that the caller passes, so a test reads the exact bytes.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
@@ -92,18 +93,41 @@ enum WhereOp {
 /// are infallible; the result keeps the caller's single error type.
 pub fn emit(value: &Value, options: &OutputOptions) -> Result<String, CliError> {
     let redacted = if options.show_secrets {
-        value.clone()
+        Cow::Borrowed(value)
     } else {
-        redact(value)
+        redact_cow(value)
     };
-    let filtered = filter_rows(&redacted, &options.where_);
-    let limited = limit_rows(&filtered, options.limit);
-    let projected = project_fields(&limited, &options.fields);
+    let filtered = filter_rows_cow(&redacted, &options.where_);
+    let limited = limit_rows_cow(&filtered, options.limit);
+    let projected = project_fields_cow(&limited, &options.fields);
     let mut text = render(&projected, options.format)?;
     if !text.is_empty() {
         text.push('\n');
     }
     Ok(text)
+}
+
+/// Redact one value, borrowing it when it holds no secret.
+fn redact_cow(value: &Value) -> Cow<'_, Value> {
+    if contains_secret(value) {
+        Cow::Owned(redact(value))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
+/// Return whether one value holds a key that names a secret.
+///
+/// The predicate over-approximates: a secret key whose value is a write-only
+/// sentinel still forces a copy, which keeps the redaction bytes identical.
+fn contains_secret(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => object
+            .iter()
+            .any(|(key, value)| is_secret_key(key) || contains_secret(value)),
+        Value::Array(items) => items.iter().any(contains_secret),
+        _ => false,
+    }
 }
 
 /// Replace every readable secret string with `"***"` (`output.py:13-21`).
@@ -222,14 +246,21 @@ impl WhereOp {
 }
 
 /// Keep the list rows that satisfy every condition (`output.py:60-82`).
+#[cfg(test)]
 fn filter_rows(value: &Value, conditions: &[Where]) -> Value {
+    filter_rows_cow(value, conditions).into_owned()
+}
+
+/// Keep the list rows that satisfy every condition, borrowing when nothing
+/// changes.
+fn filter_rows_cow<'a>(value: &'a Value, conditions: &[Where]) -> Cow<'a, Value> {
     if conditions.is_empty() {
-        return value.clone();
+        return Cow::Borrowed(value);
     }
     let Value::Array(rows) = value else {
-        return value.clone();
+        return Cow::Borrowed(value);
     };
-    Value::Array(
+    Cow::Owned(Value::Array(
         rows.iter()
             .filter(|row| {
                 conditions
@@ -238,7 +269,7 @@ fn filter_rows(value: &Value, conditions: &[Where]) -> Value {
             })
             .cloned()
             .collect(),
-    )
+    ))
 }
 
 /// Return whether one row satisfies one condition.
@@ -296,12 +327,28 @@ fn number_of(value: &Value) -> Option<f64> {
 }
 
 /// Keep at most `limit` rows of a list (`output.py:133-134`).
+#[cfg(test)]
 fn limit_rows(value: &Value, limit: Option<usize>) -> Value {
+    limit_rows_cow(value, limit).into_owned()
+}
+
+/// Keep at most `limit` rows of a list, borrowing when the limit is absent.
+fn limit_rows_cow(value: &Value, limit: Option<usize>) -> Cow<'_, Value> {
     match (value, limit) {
         (Value::Array(rows), Some(limit)) => {
-            Value::Array(rows.iter().take(limit).cloned().collect())
+            Cow::Owned(Value::Array(rows.iter().take(limit).cloned().collect()))
         }
-        _ => value.clone(),
+        _ => Cow::Borrowed(value),
+    }
+}
+
+/// Keep the requested fields of each value, borrowing when no field is
+/// requested.
+fn project_fields_cow<'a>(value: &'a Value, fields: &[String]) -> Cow<'a, Value> {
+    if fields.is_empty() {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(project_fields(value, fields))
     }
 }
 

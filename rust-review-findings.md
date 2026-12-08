@@ -238,6 +238,7 @@ exceeds the row count.
 
 ## Final status
 
-**PRODUCTION READY — 2 HIGH and 15 MEDIUM fixed; the carried items are LOW or pre-existing.** No
-BLOCKING finding. `paths` stays the named `PARITY.md` §7.2 exclusion (typed `UnknownPath`, exit 4),
-and the live-modem acceptance remains operator-only and unexecuted (carried `BLOCKING:`).
+**PRODUCTION READY for the mocked surface — 2 HIGH and 15 MEDIUM fixed; the carried items are LOW or
+pre-existing.** No BLOCKING finding. `paths` stays the named `PARITY.md` §7.2 exclusion (typed
+`UnknownPath`, exit 4), and the live-modem acceptance remains operator-only and unexecuted (carried
+`BLOCKING:`).

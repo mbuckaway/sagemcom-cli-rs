@@ -15,10 +15,11 @@ use serde_json::{Value, json};
 use super::{
     accounts_rows, action_error, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
     describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row, fiber_row,
-    firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value, pm_row,
-    portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
-    run_paths, scalars, status_row, summarize, to_json_value, unwrap_single, upnp_row, voice_row,
-    wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, write_private_file,
+    firewall_row, host_row, hosts_read_options, info_row, is_truthy, lan_row, leds_row, list,
+    multi_value, pm_row, portfw_rows, python_str, raw_host_rows, redact_log_text, reference_tail,
+    resolve_host, resolve_wifi, run_paths, scalars, status_row, summarize, unwrap_single, upnp_row,
+    voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows, wire_hosts,
+    write_private_file,
 };
 use crate::cli::CliError;
 
@@ -148,6 +149,100 @@ fn test_host_row_type_falls_back_to_the_detected_type() {
 
     // Assert
     assert_eq!(row.get("type"), Some(&json!("PRINTER")));
+}
+
+#[test]
+fn test_hosts_read_options_asks_for_the_interface_capability() {
+    // Act — the oracle asks for `capability-flags.interface` (`cli.py:594-598`).
+    let options = hosts_read_options();
+
+    // Assert
+    assert_eq!(options, json!({"capability-flags": {"interface": true}}));
+}
+
+#[test]
+fn test_raw_host_rows_default_keeps_only_active() {
+    // Arrange
+    let hosts = json!([
+        {"uid": 1, "Active": true},
+        {"uid": 2, "Active": false},
+    ]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, false);
+
+    // Assert
+    assert_eq!(rows, vec![json!({"uid": 1, "Active": true})]);
+}
+
+#[test]
+fn test_raw_host_rows_all_keeps_inactive() {
+    // Arrange
+    let hosts = json!([
+        {"uid": 1, "Active": true},
+        {"uid": 2, "Active": false},
+    ]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, true);
+
+    // Assert
+    assert_eq!(
+        rows,
+        vec![
+            json!({"uid": 1, "Active": true}),
+            json!({"uid": 2, "Active": false}),
+        ]
+    );
+}
+
+#[test]
+fn test_raw_host_rows_absent_active_is_excluded() {
+    // Arrange — the oracle treats a missing `Active` as falsey (`cli.py:597`).
+    let hosts = json!([{"uid": 3}]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, false);
+
+    // Assert
+    assert_eq!(rows, Vec::<Value>::new());
+}
+
+#[test]
+fn test_wire_hosts_decamelizes_the_wire_keys() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the raw host list stays wire-keyed until resolution.
+    let hosts = json!([{
+        "uid": 1,
+        "UserFriendlyName": "laptop",
+        "HostName": "laptop-host",
+        "IPAddress": "192.0.2.10",
+        "PhysAddress": "AA:BB:CC:00:00:01",
+        "Active": true,
+    }]);
+
+    // Act
+    let devices = wire_hosts(&hosts)?;
+
+    // Assert
+    assert_eq!(devices.len(), 1);
+    let host = devices.first().ok_or("one host")?;
+    assert_eq!(host.uid, Some(1));
+    assert_eq!(host.user_friendly_name.as_deref(), Some("laptop"));
+    assert_eq!(host.ip_address.as_deref(), Some("192.0.2.10"));
+    assert_eq!(host.active, Some(true));
+    Ok(())
+}
+
+#[test]
+fn test_wire_hosts_invalid_active_is_a_protocol_error() {
+    // Arrange — a non-boolean `Active` cannot become a `Device`.
+    let hosts = json!([{"uid": 1, "Active": "yes"}]);
+
+    // Act
+    let result = wire_hosts(&hosts);
+
+    // Assert
+    assert!(matches!(result, Err(CliError::Api(ApiError::Protocol(_)))));
 }
 
 // ---------------------------------------------------------------- status
@@ -290,14 +385,14 @@ fn test_status_row_zero_total_memory_is_null() {
 
 #[test]
 fn test_info_row_projects_scalars_and_sections() {
-    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    // Arrange — a raw `get_many` leaf keeps the wire keys.
     let info = json!({
-        "model_name": "FAST3896",
-        "software_version": "sw1.2.3",
-        "memory_status": {"total": 200, "available": 50},
-        "process_status": {"cpu_usage": 12},
-        "temperature_status": {"temperature_sensors": [{"value": 42}]},
-        "logging": {"log_level": 4},
+        "ModelName": "FAST3896",
+        "SoftwareVersion": "sw1.2.3",
+        "MemoryStatus": {"Total": 200, "Available": 50},
+        "ProcessStatus": {"CPUUsage": 12},
+        "TemperatureStatus": {"TemperatureSensors": [{"Value": 42}]},
+        "Logging": {"LogLevel": 4},
     });
 
     // Act
@@ -307,9 +402,9 @@ fn test_info_row_projects_scalars_and_sections() {
     assert_eq!(
         row,
         json!({
-            "model_name": "FAST3896",
-            "software_version": "sw1.2.3",
-            "MemoryStatus": {"total": 200, "available": 50},
+            "ModelName": "FAST3896",
+            "SoftwareVersion": "sw1.2.3",
+            "MemoryStatus": {"Total": 200, "Available": 50},
             "CPUUsage": 12,
             "Temperatures": [42],
         })
@@ -318,10 +413,10 @@ fn test_info_row_projects_scalars_and_sections() {
 
 #[test]
 fn test_info_row_without_processes_omits_the_process_table() {
-    // Arrange — the aggregate always carries `processes`.
+    // Arrange — the aggregate always carries `Processes`.
     let info = json!({
-        "process_status": {
-            "processes": [{"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"}]
+        "ProcessStatus": {
+            "Processes": [{"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"}]
         },
     });
 
@@ -343,10 +438,10 @@ fn test_info_row_without_processes_omits_the_process_table() {
 fn test_info_row_with_processes_adds_the_process_table() {
     // Arrange
     let info = json!({
-        "process_status": {
-            "cpu_usage": 12,
-            "processes": [
-                {"PID": 11, "command": "xmo", "size": 100, "cpu_time": 7, "state": "Running"},
+        "ProcessStatus": {
+            "CPUUsage": 12,
+            "Processes": [
+                {"PID": 11, "Command": "xmo", "Size": 100, "CPUTime": 7, "State": "Running"},
                 {"PID": 12},
             ],
         },
@@ -373,7 +468,7 @@ fn test_info_row_with_processes_adds_the_process_table() {
 #[test]
 fn test_info_row_missing_sections_are_empty_or_null() {
     // Arrange
-    let info = json!({"model_name": "FAST3896"});
+    let info = json!({"ModelName": "FAST3896"});
 
     // Act
     let row = info_row(&info, true);
@@ -382,7 +477,7 @@ fn test_info_row_missing_sections_are_empty_or_null() {
     assert_eq!(
         row,
         json!({
-            "model_name": "FAST3896",
+            "ModelName": "FAST3896",
             "MemoryStatus": null,
             "CPUUsage": null,
             "Temperatures": [],
@@ -433,7 +528,7 @@ fn wan_expected() -> Value {
     json!({
         "status": "UP",
         "ifname": "ppp0",
-        "last_change_secs": 88_255,
+        "link_up_s": 88_255,
         "ipv4": [{
             "IPAddress": "203.0.113.7",
             "SubnetMask": "255.255.255.0",
@@ -497,7 +592,7 @@ fn test_wan_row_empty_lists_keep_empty_arrays_and_null_stats() {
         json!({
             "status": "Down",
             "ifname": null,
-            "last_change_secs": null,
+            "link_up_s": null,
             "ipv4": [],
             "ipv6": [],
             "ipv6_prefixes": [],
@@ -567,41 +662,54 @@ fn test_fiber_row_projects_the_oracle_fields() {
 }
 
 #[test]
-fn test_fiber_row_absent_module_is_all_null() {
-    // Arrange — an absent optical module reads as an empty object.
+fn test_fiber_row_absent_module_is_an_empty_object() {
+    // Arrange — an absent optical module renders nothing (`cli.py:920-957`).
+    // Act
+    let row = fiber_row(None, Some(&json!({"GponState": "OPERATION"})));
+
+    // Assert
+    assert_eq!(row, json!({}));
+}
+
+#[test]
+fn test_fiber_row_null_module_is_an_empty_object() {
+    // Arrange — a present null value is still no module.
+    // Act
+    let row = fiber_row(Some(&Value::Null), None);
+
+    // Assert
+    assert_eq!(row, json!({}));
+}
+
+#[test]
+fn test_fiber_row_non_object_module_projects_null_fields() {
+    // Arrange — a scalar is not a module object.
+    let optical = json!("up");
+
+    // Act
+    let row = fiber_row(Some(&optical), None);
+
+    // Assert
+    assert_eq!(row.get("status"), Some(&Value::Null));
+}
+
+#[test]
+fn test_fiber_row_empty_optical_object_is_an_empty_object() {
+    // Arrange — a module that reports no field is the same as no module.
     let optical = json!({});
     let g988 = json!({});
 
     // Act
     let row = fiber_row(Some(&optical), Some(&g988));
 
-    // Assert
-    assert_eq!(
-        row,
-        json!({
-            "status": null,
-            "alarm": null,
-            "rx_dbm": null,
-            "tx_dbm": null,
-            "temp_c": null,
-            "voltage_v": null,
-            "bias_ma": null,
-            "vendor": null,
-            "part": null,
-            "last_change_s": null,
-            "onu_state": null,
-            "onu_mode": null,
-            "olt_vendor": null,
-            "onu_serial": null,
-            "images": [],
-        })
-    );
+    // Assert — the all-null object is not emitted.
+    assert_eq!(row, json!({}));
 }
 
 #[test]
 fn test_fiber_row_invalid_hex_returns_the_value() {
-    // Arrange
-    let optical = json!({});
+    // Arrange — a present optical module keeps its G.988 companions.
+    let optical = json!({"Status": "UP"});
     let g988 = json!({
         "General": {"OltG": {"OltVendorId": "zz"}},
         "EquipmentManagement": {"SoftwareImages": [{"Version": "nothex"}]},
@@ -711,20 +819,20 @@ fn test_lan_row_absent_sections_keep_null_fields() {
 
 #[test]
 fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
-    // Arrange — a `get_value_by_xpath` object keeps decamelized keys.
+    // Arrange — a raw `get_many` leaf keeps the wire keys.
     let dns = json!({
-        "client": {
-            "host_name": "router",
-            "local_domains": "lan",
-            "servers": [{
-                "alias": "Cloudflare",
-                "enable": true,
-                "status": "Enabled",
-                "dns_server": "1.1.1.1",
-                "type": "Static",
+        "Client": {
+            "HostName": "router",
+            "LocalDomains": "lan",
+            "Servers": [{
+                "Alias": "Cloudflare",
+                "Enable": true,
+                "Status": "Enabled",
+                "DNSServer": "1.1.1.1",
+                "Type": "Static",
             }],
         },
-        "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+        "Relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
     });
 
     // Act
@@ -743,7 +851,7 @@ fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
                 "DNSServer": "1.1.1.1",
                 "Type": "Static",
             }],
-            "relay": {"enable": false, "status": "Disabled", "forwarded_queries": 0},
+            "relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
         })
     );
 }
@@ -1255,7 +1363,7 @@ fn test_wifi_rows_projects_the_oracle_fields() {
 }
 
 #[test]
-fn test_wifi_rows_missing_radio_leaves_the_radio_fields_null() {
+fn test_wifi_rows_missing_radio_omits_the_radio_fields() {
     // Arrange — `RADIO_ABSENT` is not in the radio table, so no radio is invented.
     let values = named(&[
         (
@@ -1281,22 +1389,18 @@ fn test_wifi_rows_missing_radio_leaves_the_radio_fields_null() {
     // Act
     let rows = wifi_rows(&values);
 
-    // Assert
+    // Assert — the four radio keys are absent, not null.
     assert_eq!(
         Value::Array(rows),
         json!([{
             "alias": "A",
             "ap": "P",
-            "radio": null,
-            "band": null,
             "ssid": "x",
             "enabled": null,
             "status": null,
             "hidden": false,
             "security": null,
             "password": null,
-            "channel": null,
-            "bandwidth": null,
             "clients": 0,
             "bssid": null,
         }])
@@ -2224,41 +2328,6 @@ fn test_redact_log_text_keeps_a_line_with_two_non_secret_keys() {
 
     // Assert
     assert_eq!(result, "user=admin host=192.0.2.1\n");
-}
-
-#[test]
-fn test_to_json_value_serializes_a_value() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let value = json!({"uid": 1, "name": "laptop"});
-
-    // Act
-    let result = to_json_value(&value, "host")?;
-
-    // Assert
-    assert_eq!(result, json!({"uid": 1, "name": "laptop"}));
-    Ok(())
-}
-
-#[test]
-fn test_to_json_value_failure_is_a_protocol_error() {
-    // Arrange — this value fails serialization by contract.
-    struct FailingValue;
-
-    impl serde::Serialize for FailingValue {
-        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-            Err(<S::Error as serde::ser::Error>::custom("boom"))
-        }
-    }
-
-    // Act
-    let error = to_json_value(&FailingValue, "host");
-
-    // Assert
-    assert!(matches!(
-        error,
-        Err(CliError::Api(ApiError::Protocol(message)))
-            if message.starts_with("cannot serialize host")
-    ));
 }
 
 #[test]

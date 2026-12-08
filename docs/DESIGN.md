@@ -862,10 +862,18 @@ with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
 
 ### 12.1 Command tree
 
-The merged scaffold lives in `cli.rs`: the ten group variants (`host` … `system`) each carry an
-empty per-group subcommand enum, and the only leaves registered are `get`, `login` and `logout`.
-RE7 registers the read leaves and RE8 the write leaves; the table below is the target inventory
-from `saltrouter-cli` (`source-inventory.md` B3), not the merged tree.
+The merged tree lives in `cli.rs`: the ten group variants (`host` … `system`) each carry their own
+subcommand enum. RE7 registered the read leaves — the flat top level (`get`, `tree`, `describe`,
+`commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`,
+`leds`) plus the 17 group read leaves; `login`/`logout` are RE6's. RE8 registers the write leaves; the
+table below is the target inventory from `saltrouter-cli` (`source-inventory.md` B3).
+
+Read policy: a CLI read leaf prints the oracle's raw wire object — the router's own camel-case keys,
+unchanged — through the `get_many`/`read_wire_one` seam in `commands.rs::Session`. The typed,
+decamelized API (`Device`, `DeviceInfo`, `WanStatus`, `get_hosts`, `get_wan_status`) stays the
+library's contract for programmatic consumers; only the projected rows (`hosts` without `--raw`, the
+non-raw `wan` row) derive from it. RE8's write leaves are not registered yet, so
+`cli.rs::SystemCommand` still has no `reboot`, `factory-reset` or `password` variant.
 
 | Group | Leaves (representative) |
 |---|---|
@@ -1037,6 +1045,11 @@ two predicates `get`/`logout` and the cache key need. `Client::logout()` returns
 sending `logOut` when `!is_logged_in()` (`client.py:237-243`); a restored session still sends it.
 `restore_session` only ever carries a legacy session, so the cache is meaningful for legacy mode
 alone.
+
+Raw reads and the cache: `commands.rs::Session` reads through the raw `get_many`/`read_wire_one`
+seam, so a cached session is reused identically for the wire objects and for the typed methods. The
+typed API remains the library's contract; only the `hosts` rows and the non-raw `wan` row derive from
+a typed model (`Device`, `WanStatus`) before rendering. The raw-read policy is in §12.1.
 
 The daemon never uses this cache.
 

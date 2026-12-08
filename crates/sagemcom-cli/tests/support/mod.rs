@@ -95,6 +95,12 @@ const CLI_FIBER: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_fiber.json"
 ));
 
+/// Hold the synthesized `fiber` reply whose optical action fails.
+const CLI_FIBER_MISSING: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_fiber_missing.json"
+));
+
 /// Hold the synthesized `lan` reply with its three actions.
 const CLI_LAN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -313,6 +319,8 @@ pub enum Fixture {
     WanIpData,
     /// Answer the `fiber` read with its synthesized two-action reply.
     CliFiber,
+    /// Answer the `fiber` read with a failed optical action.
+    CliFiberMissing,
     /// Answer the `lan` read with its synthesized three-action reply.
     CliLan,
     /// Answer the `dns` read with its synthesized reply.
@@ -395,6 +403,7 @@ impl Fixture {
             Self::CliHosts => CLI_HOSTS,
             Self::WanIpData => WAN_IP_DATA,
             Self::CliFiber => CLI_FIBER,
+            Self::CliFiberMissing => CLI_FIBER_MISSING,
             Self::CliLan => CLI_LAN,
             Self::CliDns => CLI_DNS,
             Self::CliTime => CLI_TIME,

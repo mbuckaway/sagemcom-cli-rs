@@ -18,6 +18,9 @@ previews that send nothing. Every write leaf emits the oracle action, every dest
 without `--yes`, and `sagemcom system reboot` exists with a mocked-only test; its live proof is the
 operator's transcript, never an agent action.
 
+Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
+`system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
+
 Exact ownership: `crates/sagemcom-cli/src/commands.rs` write leaves, the `--yes`/`--dry-run` gate, and
 `system reboot` (command + mocked test only).
 
@@ -31,6 +34,8 @@ Non-goals: no live destructive action in any test; no daemon actuator (RE11); no
   proceeds with the command and mocked tests; the transcript is not this epic's deliverable.
 - Scope guards: an agent-run test may not contain a real host or a live send; `--dry-run` proves zero
   HTTP requests; no destructive command is registered without its exit-6 test; no live reboot.
+  Reboot testing is deferred until all epics are complete and the operator is onsite. No agent
+  executes `system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
 
 ## 3 Task breakdown
 
@@ -63,7 +68,7 @@ Non-goals: no live destructive action in any test; no daemon actuator (RE11); no
 
 ### RT82 — `rpc` and `batch` [PORT]
 
-- **Build:** Arbitrary RPC with `KEY=VAL`/`--json`, the `reboot`/`reinitialize` `--yes` gate, and
+- **Build:** Arbitrary RPC with `KEY=VAL`/`--json`, the `reboot`/`reinitialize` `--yes` gate `[O]`, and
   batch execution with per-action results and the destructive gate.
 - **Dev-steps:**
   - Red: exit-6 tests for the two methods; per-action batch test; dry-run zero-send.
@@ -172,7 +177,10 @@ Non-goals: no live destructive action in any test; no daemon actuator (RE11); no
 - **Acceptance:** `system reboot --dry-run` prints the exact action; a mocked `--yes` test asserts one
   POST; the RT52 script is flagged operator-only and refuses an agent context; the live transcript is
   RT52's operator deliverable, not this task's (`cli.py:1619-1625`; ADR-009;
-  `docs/runbooks/live-acceptance.md`). **No agent executes the live command.**
+  `docs/runbooks/live-acceptance.md`). **No agent executes the live command.** `[O]` The live proof
+  waits for the operator. Reboot testing is deferred until all epics are complete and the operator is
+  onsite. No agent executes `system reboot --yes` or `rpc … reboot --yes`; no live reboot test file
+  is created.
 - **RFR-trace:** `RFR-50`, `RFR-7` — rows `system reboot`, `reboot`.
 - **Agent:** `tdd-rust-writer` (writes; operator executes the live proof).
 
@@ -257,15 +265,22 @@ cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -274,7 +289,7 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-cli/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-cli/src crates/sagemcom-api/src --glob '!**/tests.rs'
 cargo build --workspace --locked
 ./target/debug/sagemcom system reboot --dry-run
 ./target/debug/sagemcom delete Device/DeviceInfo/SerialNumber; test $? -eq 6
@@ -331,6 +346,9 @@ this epic does not run it.
 - [ ] The operator transcript is recorded or the cutover blocker stands.
 - [ ] `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
 
+Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
+`system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
+
 Status line: `2026-12-06 — RE8 pending; live reboot remains operator-only and unexecuted.`
 
 ## 12 Open questions & risks
@@ -350,7 +368,9 @@ Status line: `2026-12-06 — RE8 pending; live reboot remains operator-only and 
 **Risks**
 
 - `R-1` an agent or test issues a live reboot — mitigation: every test mock-only; `--dry-run` zero
-  sends; the operator script refuses `AGENT=1`; the PR states no live reboot.
+  sends; the operator script refuses `AGENT=1`; the PR states no live reboot. Reboot testing is
+  deferred until all epics are complete and the operator is onsite. No agent executes
+  `system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
 - `R-10` 61 untested write leaves drift — mitigation: every synthesized case cites its source
   function; dry-run shapes for writes.
 - `R-8` false green — mitigation: exit 6 and zero-send assertions are part of each row's test.

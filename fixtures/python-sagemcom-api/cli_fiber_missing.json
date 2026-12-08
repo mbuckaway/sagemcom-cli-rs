@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "synthesized from saltrouter-cli cli.py:920 fiber_cmd (RE8 parity)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777251, "description": "XMO_UNKNOWN_PATH_ERR"}
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Optical/G988",
+            "parameters": {
+              "value": {
+                "G988": {
+                  "GponState": "OPERATION",
+                  "OnuMode": "ONU"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}
