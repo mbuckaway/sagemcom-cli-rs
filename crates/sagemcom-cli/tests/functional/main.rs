@@ -2229,3 +2229,373 @@ fn test_cli_system_accounts() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(count_writes(&runtime.block_on(modem.recording())), 0);
     Ok(())
 }
+
+// ------------------------------------------------- raw reads and discovery
+
+#[test]
+fn test_cli_get_single_xpath() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — one xpath prints its value (`cli.py:319-333`).
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetSingle);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-get-single")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["get", "Device/DeviceInfo/UpTime"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"100\n");
+    assert_eq!(output.stderr.as_slice(), b"");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_writes(&recorded), 0);
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_multi_xpaths() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — several xpaths share one request and print `{xpath: value}`.
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetMulti);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-get-multi")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "get",
+            "Device/DeviceInfo/SerialNumber",
+            "Device/DeviceInfo/UpTime",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "Device/DeviceInfo/SerialNumber": "SER-1",
+            "Device/DeviceInfo/UpTime": 100
+        })
+    );
+    assert_eq!(output.stderr.as_slice(), b"");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_predicate_returns_a_list() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a predicate that matches several nodes yields a list.
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetPredicate);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-get-predicate")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["get", "Device/Hosts/Hosts/Host[Active=\"true\"]/HostName"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"[\"laptop\",\"phone\"]\n");
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_multi_error_becomes_an_error_object() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a failed action in the multi form keeps its position.
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetMultiError);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-get-multi-error")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["get", "Device/DeviceInfo/MACAddress", "Device/NoSuchLeaf"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "Device/DeviceInfo/MACAddress": "AA:BB:CC:DD:EE:FF",
+            "Device/NoSuchLeaf": {"error": "XMO_UNKNOWN_PATH_ERR"}
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_single_router_error_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a single xpath raises its router error (`cli.py:325`).
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::XpathUnknownPathError);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-get-single-error")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["get", "Device/NoSuchLeaf"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("router")
+    );
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("XMO_UNKNOWN_PATH_ERR")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_default_depth() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the defaults are `Device` and depth 1 (`cli.py:336-338`).
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliTree);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-tree-default")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["tree"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "DeviceInfo": "{2 keys}",
+            "Hosts": "[1 items]"
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_deeper_depth_expands_one_more_level() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliTree);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-tree-deeper")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["tree", "Device", "-d", "2"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "DeviceInfo": {"SerialNumber": "SER-DEEP", "UpTime": 100},
+            "Hosts": {
+                "_len": 1,
+                "_ids": ["laptop"],
+                "_item": "{4 keys}"
+            }
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_never_dumps_values_below_the_cut() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliTree);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-tree-no-values")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["tree"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert!(!stdout.contains("SER-DEEP"));
+    assert!(!stdout.contains("192.0.2.10"));
+    assert!(!stdout.contains("laptop"));
+    assert!(stdout.contains("{2 keys}"));
+    assert!(stdout.contains("[1 items]"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_describe_single() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliDescribe);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-describe-single")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["describe", "Device/Firewall/Config"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "xpath": "Device/Firewall/Config",
+            "value": "LOW",
+            "type": "int32",
+            "writable": true,
+            "kind": "config",
+            "enum": ["LOW", "HIGH"],
+            "min-value": 0,
+            "max-value": 4,
+            "min-length": 1,
+            "max-length": 8,
+            "pattern": "^[A-Z]+$",
+            "default": "LOW"
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_describe_container_is_node_and_multi_is_a_list()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — several xpaths print a list, and a container reads `<node>`.
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliDescribeMulti);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-describe-multi")?;
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["describe", "Device/Firewall", "Device/NoSuchLeaf"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!([
+            {
+                "xpath": "Device/Firewall",
+                "value": "<node>",
+                "type": "boolean",
+                "writable": true,
+                "kind": "config"
+            },
+            {"xpath": "Device/NoSuchLeaf", "error": "XMO_UNKNOWN_PATH_ERR"}
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_commands_lists_every_group() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `commands` never connects (`cli.py:272-293`).
+    let cache = TempCacheRoot::new("cli-commands")?;
+
+    // Act
+    let output = run_cli(&cache, &["commands"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
+    let cmds: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("cmd").and_then(serde_json::Value::as_str))
+        .collect();
+    let missing_groups: Vec<&str> = GROUP_NAMES
+        .iter()
+        .copied()
+        .filter(|group| !cmds.iter().any(|cmd| cmd.starts_with(&format!("{group} "))))
+        .collect();
+    let re7_leaves = ["get", "tree", "describe", "commands", "paths"];
+    let missing_leaves: Vec<&str> = re7_leaves
+        .iter()
+        .copied()
+        .filter(|leaf| !cmds.contains(leaf))
+        .collect();
+    assert_eq!(missing_groups, Vec::<&str>::new());
+    assert_eq!(missing_leaves, Vec::<&str>::new());
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.get("args").is_none() || row.get("opts").is_none())
+            .count(),
+        0
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row
+                .get("help")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty))
+            .count(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_paths_catalog_unavailable_exit_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the catalog asset is a named exclusion (`PARITY.md` §7.2).
+    let cache = TempCacheRoot::new("cli-paths")?;
+
+    // Act
+    let output = run_cli(&cache, &["paths", "__no_such_term__"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("router")
+    );
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("catalog unavailable")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_router_error_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `tree` reads one xpath and raises the router error.
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::XpathUnknownPathError);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-tree-error")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["tree", "Device/NoSuchLeaf"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("router")
+    );
+    Ok(())
+}

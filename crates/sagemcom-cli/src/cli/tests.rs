@@ -134,8 +134,134 @@ fn test_cli_get_parses_xpath() -> Result<(), Box<dyn std::error::Error>> {
     // Assert
     assert!(matches!(
         cli.command,
-        CliCommand::Get { xpath } if xpath == "Device/DeviceInfo/SerialNumber"
+        CliCommand::Get { xpaths } if xpaths == vec!["Device/DeviceInfo/SerialNumber".to_owned()]
     ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_parses_several_xpaths() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/A", "Device/B", "Device/C"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Get { xpaths }
+            if xpaths
+                == vec![
+                    "Device/A".to_owned(),
+                    "Device/B".to_owned(),
+                    "Device/C".to_owned()
+                ]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_defaults_to_device_and_depth_one() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle defaults are `Device` and `1` (`cli.py:336-338`).
+    let argv = ["sagemcom", "tree"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Tree { xpath, depth } if xpath == "Device" && depth == 1
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_parses_xpath_and_depth() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "tree", "Device/Hosts", "-d", "3"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Tree { xpath, depth } if xpath == "Device/Hosts" && depth == 3
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_describe_parses_several_xpaths() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "describe", "Device/A", "Device/B"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Describe { xpaths }
+            if xpaths == vec!["Device/A".to_owned(), "Device/B".to_owned()]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_describe_without_xpath_is_usage_error() {
+    // Arrange
+    let argv = ["sagemcom", "describe"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_commands_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "commands"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Commands));
+    Ok(())
+}
+
+#[test]
+fn test_cli_paths_parses_terms() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "paths", "wifi", "portmappings"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Paths { terms }
+            if terms == vec!["wifi".to_owned(), "portmappings".to_owned()]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_paths_without_terms_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle accepts zero terms (`nargs=-1`, `cli.py:297`).
+    let argv = ["sagemcom", "paths"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Paths { terms } if terms.is_empty()));
     Ok(())
 }
 
@@ -547,7 +673,7 @@ fn test_cli_debug_redacts_password() {
             ..GlobalArgs::default()
         },
         command: CliCommand::Get {
-            xpath: "/Device".to_owned(),
+            xpaths: vec!["/Device".to_owned()],
         },
     };
 
@@ -565,7 +691,7 @@ fn test_cli_debug_prints_none_password() {
     let cli = Cli {
         global: GlobalArgs::default(),
         command: CliCommand::Get {
-            xpath: "/Device".to_owned(),
+            xpaths: vec!["/Device".to_owned()],
         },
     };
 
@@ -1069,7 +1195,10 @@ fn test_cli_output_flag_after_subcommand_parses() -> Result<(), Box<dyn std::err
 
     // Assert
     assert_eq!(cli.global.output, Some(Format::Json));
-    assert!(matches!(cli.command, CliCommand::Get { xpath } if xpath == "Device/X"));
+    assert!(matches!(
+        cli.command,
+        CliCommand::Get { xpaths } if xpaths == vec!["Device/X".to_owned()]
+    ));
     Ok(())
 }
 
@@ -1148,6 +1277,10 @@ fn test_cli_command_tree_has_no_stub_leaf() {
         .copied()
         .chain([
             "get",
+            "tree",
+            "describe",
+            "commands",
+            "paths",
             "login",
             "logout",
             "status",
@@ -1395,7 +1528,7 @@ async fn test_cli_run_bad_where_is_usage() {
             ..GlobalArgs::default()
         },
         command: CliCommand::Get {
-            xpath: "Device/X".to_owned(),
+            xpaths: vec!["Device/X".to_owned()],
         },
     };
 
@@ -1416,7 +1549,7 @@ async fn test_cli_run_unreadable_config_is_usage() {
             ..GlobalArgs::default()
         },
         command: CliCommand::Get {
-            xpath: "Device/X".to_owned(),
+            xpaths: vec!["Device/X".to_owned()],
         },
     };
 

@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use sagemcom_api::{
-    ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
-    SessionState, TransportError,
+    Action, ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource,
+    ReqwestTransport, SessionState, TransportError, decamelize_action_value,
 };
 use serde_json::{Value, json};
 
@@ -83,12 +83,62 @@ impl fmt::Debug for Cli {
 /// Select one command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Read one node value.
-    #[command(about = "Return the value at one XPath expression.")]
+    /// Read one or more node values in one request.
+    #[command(about = "Return the values at one or more XPath expressions.")]
     Get {
-        /// Set the path to read.
-        #[arg(help = "Set the XPath expression to read.")]
+        /// Set the paths to read.
+        #[arg(
+            required = true,
+            num_args = 1..,
+            value_name = "XPATH",
+            help = "Set one or more XPath expressions to read in one request."
+        )]
+        xpaths: Vec<String>,
+    },
+    /// Show the shape of a subtree.
+    #[command(about = "Return the shape of a subtree, never its scalar values.")]
+    Tree {
+        /// Set the path to summarize.
+        #[arg(
+            value_name = "XPATH",
+            default_value = "Device",
+            help = "Set the XPath expression to summarize."
+        )]
         xpath: String,
+        /// Set the number of levels to expand.
+        #[arg(
+            short = 'd',
+            long = "depth",
+            value_name = "N",
+            default_value_t = 1,
+            help = "Set the number of levels to expand."
+        )]
+        depth: i64,
+    },
+    /// Describe one or more leaf nodes.
+    #[command(about = "Return the value, type and restrictions of leaf XPaths.")]
+    Describe {
+        /// Set the paths to describe.
+        #[arg(
+            required = true,
+            num_args = 1..,
+            value_name = "XPATH",
+            help = "Set one or more leaf XPath expressions to describe."
+        )]
+        xpaths: Vec<String>,
+    },
+    /// List every command with its arguments and options.
+    #[command(about = "List every command with its arguments and options.")]
+    Commands,
+    /// Search the `XPath` catalog.
+    #[command(about = "Search the XPath catalog extracted from the router web GUI.")]
+    Paths {
+        /// Set the terms that every catalog match must contain.
+        #[arg(
+            value_name = "TERMS",
+            help = "Set the terms that every catalog match must contain."
+        )]
+        terms: Vec<String>,
     },
     /// Verify the credentials and open a session.
     #[command(about = "Verify the credentials and open a session.")]
@@ -586,7 +636,11 @@ pub(crate) struct RunContext<'a> {
 )]
 async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput, CliError> {
     match command {
-        Command::Get { xpath } => run_get(context, &xpath).await,
+        Command::Get { xpaths } => run_get(context, &xpaths).await,
+        Command::Tree { xpath, depth } => crate::commands::run_tree(context, &xpath, depth).await,
+        Command::Describe { xpaths } => crate::commands::run_describe(context, &xpaths).await,
+        Command::Commands => crate::commands::run_commands(context),
+        Command::Paths { terms } => crate::commands::run_paths(context, &terms),
         Command::Login => run_login(context).await,
         Command::Logout => run_logout(context).await,
         Command::Status => crate::commands::run_status(context).await,
@@ -929,20 +983,24 @@ async fn run_logout(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     finish(&json!({"ok": true}), warnings, context.options)
 }
 
-/// Read one node value, reusing the cached session when it is valid.
+/// Read one or more node values, reusing the cached session when it is valid.
+///
+/// One xpath prints its value. Several xpaths share one request and print
+/// `{xpath: value}`, where a failed action becomes `{xpath: {"error": …}}`
+/// (`cli.py:319-333`).
 ///
 /// A session error clears the cache so the next run logs in again.
 ///
 /// # Errors
 ///
 /// Return the client-build error, the read error, or the pipeline error.
-async fn run_get(context: &RunContext<'_>, xpath: &str) -> Result<RunOutput, CliError> {
+async fn run_get(context: &RunContext<'_>, xpaths: &[String]) -> Result<RunOutput, CliError> {
     let BuiltClient {
         mut client,
         cache,
         warning,
     } = build_client(context.global, context.resolved)?;
-    match read_value(&mut client, xpath).await {
+    match read_values(&mut client, xpaths).await {
         Ok(value) => {
             let mut warnings: Vec<String> = warning.into_iter().collect();
             warnings.extend(save_session(cache.as_ref(), client.session_state()));
@@ -959,12 +1017,55 @@ async fn run_get(context: &RunContext<'_>, xpath: &str) -> Result<RunOutput, Cli
     }
 }
 
-/// Read one value, logging in first when no session is present.
-async fn read_value(client: &mut Client<ReqwestTransport>, xpath: &str) -> Result<Value, ApiError> {
+/// Read the requested values and build the result value.
+async fn read_values(
+    client: &mut Client<ReqwestTransport>,
+    xpaths: &[String],
+) -> Result<Value, ApiError> {
+    if let [xpath] = xpaths {
+        return read_raw_value(client, xpath).await;
+    }
     if !client.is_logged_in() {
         client.login().await?;
     }
-    client.get_value_by_xpath(xpath).await
+    let actions = xpaths
+        .iter()
+        .map(|xpath| Action::get_value(xpath))
+        .collect();
+    let outcomes = client.execute_actions(actions).await?;
+    Ok(crate::commands::multi_value(xpaths, &outcomes))
+}
+
+/// Read one xpath through the raw action primitive.
+///
+/// The raw primitive keeps every callback, so a predicate that matches several
+/// nodes yields the list that the oracle returns (`cli.py:325`). The value is
+/// then unwrapped and decamelized like `get_value_by_xpath`, so a single read
+/// keeps the same shape as before.
+async fn read_raw_value(
+    client: &mut Client<ReqwestTransport>,
+    xpath: &str,
+) -> Result<Value, ApiError> {
+    if !client.is_logged_in() {
+        client.login().await?;
+    }
+    let outcomes = client
+        .execute_actions(vec![Action::get_value(xpath)])
+        .await?;
+    let [outcome] = outcomes.as_slice() else {
+        return Err(ApiError::Protocol(
+            "expected one getValue outcome".to_owned(),
+        ));
+    };
+    if !outcome.ok {
+        return Err(crate::commands::action_error(outcome));
+    }
+    let mut value = outcome
+        .value
+        .clone()
+        .map_or(Value::Null, crate::commands::unwrap_single);
+    decamelize_action_value(&mut value);
+    Ok(value)
 }
 
 /// Save the session to the cache and return a warning when the write fails.

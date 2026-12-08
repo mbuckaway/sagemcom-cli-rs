@@ -1437,7 +1437,10 @@ fn action_value(reply: &Value, index: usize) -> Value {
 /// passes the value itself to `humps.decamelize` (`client.py:228`). An object
 /// or array recurses, while a scalar nested inside one stays untouched,
 /// matching `_process_keys`.
-fn decamelize_action_value(value: &mut Value) {
+///
+/// The raw `get` path calls this so a single-xpath read keeps the same
+/// `snake_case` shape as `get_value_by_xpath`.
+pub fn decamelize_action_value(value: &mut Value) {
     match value {
         Value::String(text) => *text = models::decamelize_key(text),
         other => models::decamelize(other),

@@ -236,6 +236,54 @@ const CLI_SYSTEM_ACCOUNTS: &str = include_str!(concat!(
 /// Set the path of the vendor log download (`cli.py:1681`).
 const LOG_PATH: &str = "/logs/vendor.log";
 
+/// Hold the synthesized single-xpath `get` reply.
+const CLI_GET_SINGLE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_single.json"
+));
+
+/// Hold the synthesized multi-xpath `get` reply.
+const CLI_GET_MULTI: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_multi.json"
+));
+
+/// Hold the synthesized predicate `get` reply with two callbacks.
+const CLI_GET_PREDICATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_predicate.json"
+));
+
+/// Hold the synthesized multi-xpath `get` reply with one failed action.
+const CLI_GET_MULTI_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_get_multi_error.json"
+));
+
+/// Hold the committed unknown-path error fixture.
+const XPATH_UNKNOWN_PATH_ERROR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/xpath_unknown_path_error.json"
+));
+
+/// Hold the synthesized `tree` reply.
+const CLI_TREE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_tree.json"
+));
+
+/// Hold the synthesized single-xpath `describe` reply.
+const CLI_DESCRIBE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_describe.json"
+));
+
+/// Hold the synthesized multi-xpath `describe` reply with one failed read.
+const CLI_DESCRIBE_MULTI: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_describe_multi.json"
+));
+
 /// Name one harness reply body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
@@ -312,6 +360,22 @@ pub enum Fixture {
     CliSystemLogs,
     /// Answer the `system accounts` read with its synthesized reply.
     CliSystemAccounts,
+    /// Answer a single-xpath `get` with its synthesized reply.
+    CliGetSingle,
+    /// Answer a multi-xpath `get` with its synthesized two-action reply.
+    CliGetMulti,
+    /// Answer a predicate `get` with its synthesized two-callback reply.
+    CliGetPredicate,
+    /// Answer a multi-xpath `get` with its synthesized failed second action.
+    CliGetMultiError,
+    /// Answer a `getValue` action with the committed unknown-path error.
+    XpathUnknownPathError,
+    /// Answer the `tree` read with its synthesized reply.
+    CliTree,
+    /// Answer a single-xpath `describe` with its synthesized capability.
+    CliDescribe,
+    /// Answer a multi-xpath `describe` with its synthesized failed second action.
+    CliDescribeMulti,
 }
 
 impl Fixture {
@@ -354,6 +418,14 @@ impl Fixture {
             Self::CliDiagSpeedtestResults => CLI_DIAG_SPEEDTEST_RESULTS,
             Self::CliSystemLogs => CLI_SYSTEM_LOGS,
             Self::CliSystemAccounts => CLI_SYSTEM_ACCOUNTS,
+            Self::CliGetSingle => CLI_GET_SINGLE,
+            Self::CliGetMulti => CLI_GET_MULTI,
+            Self::CliGetPredicate => CLI_GET_PREDICATE,
+            Self::CliGetMultiError => CLI_GET_MULTI_ERROR,
+            Self::XpathUnknownPathError => XPATH_UNKNOWN_PATH_ERROR,
+            Self::CliTree => CLI_TREE,
+            Self::CliDescribe => CLI_DESCRIBE,
+            Self::CliDescribeMulti => CLI_DESCRIBE_MULTI,
         }
     }
 }

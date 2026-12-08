@@ -17,13 +17,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sagemcom_api::{ApiError, Client, Device, ReqwestTransport, WanStatus};
+use clap::CommandFactory;
+use sagemcom_api::{
+    Action, ActionOutcome, ApiError, Client, Device, ReqwestTransport, RouterError, WanStatus,
+};
 use serde_json::{Map, Value, json};
 
 use crate::cache::SessionCache;
 use crate::cli::{
-    BuiltClient, CliError, RunContext, RunOutput, build_client, clear_cache, clears_cache, finish,
-    save_session,
+    BuiltClient, Cli, CliError, RunContext, RunOutput, build_client, clear_cache, clears_cache,
+    finish, save_session,
 };
 use crate::output;
 
@@ -492,7 +495,7 @@ fn is_truthy(value: &Value) -> bool {
 
 /// Strip the single `{LeafName: value}` wrapper of one `getValue` result
 /// (`client.py:343-347`).
-fn unwrap_single(value: Value) -> Value {
+pub(crate) fn unwrap_single(value: Value) -> Value {
     match value {
         Value::Object(object) if object.len() == 1 => object
             .into_iter()
@@ -1977,6 +1980,403 @@ fn or_null(value: Value) -> Value {
     } else {
         Value::Null
     }
+}
+
+// ------------------------------------------------------------ raw reads
+
+/// Set the description that stands in for a failed action without one.
+const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
+
+/// List the inherited options that `commands` omits (`cli.py:278-279`).
+///
+/// The oracle filters the five output options; the target also omits the
+/// root-global flags, because clap marks them global on every leaf.
+const INHERITED_OPTIONS: [&str; 16] = [
+    "host",
+    "user",
+    "password",
+    "config",
+    "env-file",
+    "ca-cert",
+    "insecure",
+    "output",
+    "fields",
+    "where",
+    "limit",
+    "show-secrets",
+    "dry-run",
+    "yes",
+    "timeout",
+    "no-cache",
+];
+
+/// Read several xpaths through the raw action primitive.
+impl Session {
+    /// Send one `getValue` action per xpath and return one outcome per xpath.
+    ///
+    /// # Errors
+    ///
+    /// Return the mapped API error; a session error also clears the cache.
+    async fn request_actions(&mut self, xpaths: &[String]) -> Result<Vec<ActionOutcome>, CliError> {
+        let actions = xpaths
+            .iter()
+            .map(|xpath| Action::get_value(xpath))
+            .collect();
+        match self.client.execute_actions(actions).await {
+            Ok(outcomes) => Ok(outcomes),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+}
+
+/// Map one failed action to the oracle's typed router error
+/// (`saltrouter_cli/client.py:67-77`; `cli.py:218-220`).
+pub(crate) fn action_error(outcome: &ActionOutcome) -> ApiError {
+    let description = outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.clone())
+        .unwrap_or_else(|| MISSING_ACTION_DESCRIPTION.to_owned());
+    ApiError::Router(RouterError {
+        description,
+        code: outcome.error.as_ref().and_then(|error| error.code),
+        xpath: outcome.xpath.clone(),
+    })
+}
+
+/// Return the description of a failed action, or null when it has none.
+fn error_description(outcome: &ActionOutcome) -> Value {
+    outcome
+        .error
+        .as_ref()
+        .and_then(|error| error.description.clone())
+        .map_or(Value::Null, Value::String)
+}
+
+/// Build the `{xpath: value}` map of the multi-xpath `get`
+/// (`cli.py:327-332`).
+pub(crate) fn multi_value(xpaths: &[String], outcomes: &[ActionOutcome]) -> Value {
+    let mut map = Map::new();
+    for (xpath, outcome) in xpaths.iter().zip(outcomes) {
+        let key = outcome.xpath.clone().unwrap_or_else(|| xpath.clone());
+        let value = if outcome.ok {
+            outcome.value.clone().map_or(Value::Null, unwrap_single)
+        } else {
+            json!({"error": error_description(outcome)})
+        };
+        map.insert(key, value);
+    }
+    Value::Object(map)
+}
+
+/// Run `tree [XPATH] [-d N]` (`cli.py:335-342`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_tree(
+    context: &RunContext<'_>,
+    xpath: &str,
+    depth: i64,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let outcomes = session.request_actions(&[xpath.to_owned()]).await?;
+    let value = match outcomes.as_slice() {
+        [outcome] if outcome.ok => outcome.value.clone().map_or(Value::Null, unwrap_single),
+        [outcome] => return Err(CliError::Api(action_error(outcome))),
+        _ => {
+            return Err(CliError::Api(ApiError::Protocol(
+                "expected one getValue outcome".to_owned(),
+            )));
+        }
+    };
+    let row = summarize(&value, depth);
+    session.render(context, &row)
+}
+
+/// Build the shape-only view of one subtree (`output.py:145-161`).
+///
+/// A scalar stays as it is. A container below the cut collapses to its count,
+/// so a caller never sees a value that it did not ask to expand.
+#[must_use]
+fn summarize(value: &Value, depth: i64) -> Value {
+    match value {
+        Value::Object(object) => {
+            if depth <= 0 {
+                return Value::String(format!("{{{} keys}}", object.len()));
+            }
+            Value::Object(
+                object
+                    .iter()
+                    .map(|(key, value)| (key.clone(), summarize(value, depth - 1)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => {
+            if depth <= 0 || items.is_empty() {
+                return Value::String(format!("[{} items]", items.len()));
+            }
+            match items.first() {
+                Some(first) => list_summary(items, first, depth),
+                None => Value::String("[0 items]".to_owned()),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// Build the summary of one non-empty list (`output.py:154-160`).
+fn list_summary(items: &[Value], first: &Value, depth: i64) -> Value {
+    let mut row = Map::new();
+    row.insert("_len".to_owned(), Value::from(items.len()));
+    let id_key = ["Alias", "Name", "uid"]
+        .into_iter()
+        .find(|key| first.get(*key).is_some());
+    if let Some(key) = id_key {
+        let ids = items
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|item| item.get(key).cloned().unwrap_or(Value::Null))
+            .take(50)
+            .collect();
+        row.insert("_ids".to_owned(), Value::Array(ids));
+    }
+    row.insert("_item".to_owned(), summarize(first, depth - 1));
+    Value::Object(row)
+}
+
+/// Run `describe XPATH...` (`cli.py:344-374`).
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_describe(
+    context: &RunContext<'_>,
+    xpaths: &[String],
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let outcomes = session.request_actions(xpaths).await?;
+    let rows: Vec<Value> = outcomes.iter().map(describe_row).collect();
+    let row = match rows.as_slice() {
+        [only] => only.clone(),
+        _ => Value::Array(rows),
+    };
+    session.render(context, &row)
+}
+
+/// Project one `describe` row (`cli.py:353-373`).
+#[must_use]
+fn describe_row(outcome: &ActionOutcome) -> Value {
+    let xpath = outcome.xpath.clone().map_or(Value::Null, Value::String);
+    if !outcome.ok {
+        return json!({"xpath": xpath, "error": error_description(outcome)});
+    }
+    let capability = outcome.capability.as_ref().and_then(Value::as_object);
+    let flags = capability
+        .and_then(|capability| capability.get("flags"))
+        .and_then(Value::as_object);
+    let restrictions = capability
+        .and_then(|capability| capability.get("restrictions"))
+        .and_then(Value::as_object);
+    let value = outcome.value.clone().map_or(Value::Null, unwrap_single);
+    let value = if value.is_object() || value.is_array() {
+        Value::String("<node>".to_owned())
+    } else {
+        value
+    };
+    let mut row = Map::new();
+    row.insert("xpath".to_owned(), xpath);
+    row.insert("value".to_owned(), value);
+    row.insert("type".to_owned(), describe_type(capability));
+    row.insert(
+        "writable".to_owned(),
+        Value::Bool(
+            truthy(flags.and_then(|flags| flags.get("config")))
+                && !truthy(flags.and_then(|flags| flags.get("read-only"))),
+        ),
+    );
+    row.insert("kind".to_owned(), describe_kind(flags));
+    if let Some(enumeration) = describe_enum(restrictions) {
+        row.insert("enum".to_owned(), enumeration);
+    }
+    for key in [
+        "min-value",
+        "max-value",
+        "min-length",
+        "max-length",
+        "pattern",
+    ] {
+        if let Some(value) = restrictions.and_then(|restrictions| restrictions.get(key)) {
+            row.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(default) = capability.and_then(|capability| capability.get("default-value")) {
+        row.insert("default".to_owned(), default.clone());
+    }
+    Value::Object(row)
+}
+
+/// Return the first `xmo:` type of one capability, stripped of its prefix.
+fn describe_type(capability: Option<&Map<String, Value>>) -> Value {
+    capability
+        .and_then(|capability| capability.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|name| name.strip_prefix("xmo:"))
+        .map_or(Value::Null, |name| Value::String(name.to_owned()))
+}
+
+/// Return the first present capability flag among the three kinds.
+fn describe_kind(flags: Option<&Map<String, Value>>) -> Value {
+    ["statistic", "key", "config"]
+        .into_iter()
+        .find(|name| truthy(flags.and_then(|flags| flags.get(*name))))
+        .map_or(Value::Null, |name| Value::String(name.to_owned()))
+}
+
+/// Return the enum names of one capability, or `None` when it has none.
+fn describe_enum(restrictions: Option<&Map<String, Value>>) -> Option<Value> {
+    let values = restrictions
+        .and_then(|restrictions| restrictions.get("enum-values"))
+        .and_then(Value::as_array)?;
+    if values.is_empty() {
+        return None;
+    }
+    Some(Value::Array(
+        values
+            .iter()
+            .map(|value| value.get("name").cloned().unwrap_or(Value::Null))
+            .collect(),
+    ))
+}
+
+/// Run `commands` (`cli.py:272-293`).
+///
+/// # Errors
+///
+/// Return the output pipeline error.
+pub(crate) fn run_commands(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    finish(&Value::Array(command_rows()), Vec::new(), context.options)
+}
+
+/// Return one row for every leaf of the clap command tree.
+#[must_use]
+fn command_rows() -> Vec<Value> {
+    command_rows_in(&Cli::command(), "")
+}
+
+/// Walk one command node and return one row per leaf.
+fn command_rows_in(command: &clap::Command, prefix: &str) -> Vec<Value> {
+    if command.get_subcommands().next().is_none() {
+        return vec![command_row(command, prefix)];
+    }
+    command
+        .get_subcommands()
+        .flat_map(|child| {
+            let name = format!("{prefix} {}", child.get_name()).trim().to_owned();
+            command_rows_in(child, &name)
+        })
+        .collect()
+}
+
+/// Build one leaf row with its arguments, options and first help line.
+fn command_row(command: &clap::Command, prefix: &str) -> Value {
+    let mut args = Vec::new();
+    let mut opts = Vec::new();
+    for argument in command.get_arguments() {
+        if argument
+            .get_long()
+            .is_some_and(|long| INHERITED_OPTIONS.contains(&long))
+        {
+            continue;
+        }
+        if argument.is_positional() {
+            args.push(Value::String(positional_label(argument)));
+        } else {
+            opts.push(Value::String(option_label(argument)));
+        }
+    }
+    json!({
+        "cmd": prefix,
+        "args": args,
+        "opts": opts,
+        "help": help_line(command),
+    })
+}
+
+/// Return the oracle's label for one positional argument (`cli.py:285`).
+fn positional_label(argument: &clap::Arg) -> String {
+    let mut label = argument.get_id().as_str().to_uppercase();
+    if argument
+        .get_num_args()
+        .is_some_and(|range| range.max_values() > 1)
+    {
+        label.push_str("...");
+    }
+    if !argument.is_required_set() {
+        label.push('?');
+    }
+    label
+}
+
+/// Return the oracle's label for one option (`cli.py:287-293`).
+fn option_label(argument: &clap::Arg) -> String {
+    let mut label = match (argument.get_short(), argument.get_long()) {
+        (Some(short), Some(long)) => format!("-{short}/--{long}"),
+        (None, Some(long)) => format!("--{long}"),
+        (Some(short), None) => format!("-{short}"),
+        (None, None) => String::new(),
+    };
+    if argument.get_action().takes_values() {
+        label.push('=');
+        label.push_str(&option_value_name(argument));
+    }
+    label
+}
+
+/// Return the value name that one option shows after `=`.
+fn option_value_name(argument: &clap::Arg) -> String {
+    argument.get_value_names().map_or_else(
+        || argument.get_id().as_str().to_uppercase(),
+        |names| {
+            names.first().map_or_else(
+                || argument.get_id().as_str().to_uppercase(),
+                ToString::to_string,
+            )
+        },
+    )
+}
+
+/// Return the first line of one command's help text.
+fn help_line(command: &clap::Command) -> String {
+    command
+        .get_about()
+        .map(ToString::to_string)
+        .map(|text| text.lines().next().unwrap_or_default().trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Return the typed "catalog unavailable" error of the `paths` exclusion.
+///
+/// `gui_xpaths.json` is not bundled (`PARITY.md` §7.2 named exclusion), so the
+/// command exists but always returns the typed error instead of a panic or
+/// stub data (`DESIGN.md` §12.5).
+fn catalog_unavailable() -> CliError {
+    CliError::Api(ApiError::UnknownPath("catalog unavailable".to_owned()))
+}
+
+/// Run `paths TERMS...`, which reports the unbundled catalog.
+///
+/// # Errors
+///
+/// Always return [`ApiError::UnknownPath`] with "catalog unavailable"; the
+/// command exits 4 and never panics.
+pub(crate) fn run_paths(
+    _context: &RunContext<'_>,
+    _terms: &[String],
+) -> Result<RunOutput, CliError> {
+    Err(catalog_unavailable())
 }
 
 #[cfg(test)]

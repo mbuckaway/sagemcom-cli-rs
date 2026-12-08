@@ -6,14 +6,18 @@
 //! wire keys, because the client does not decamelize that path; a
 //! `get_value_by_xpath` leaf receives decamelized keys.
 
-use sagemcom_api::{Device, WanIpv4Address, WanIpv6Address, WanIpv6Prefix, WanStats, WanStatus};
+use sagemcom_api::{
+    ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address, WanIpv6Prefix,
+    WanStats, WanStatus, WireError,
+};
 use serde_json::{Value, json};
 
 use super::{
-    accounts_rows, apply_tail, arp_rows, ddns_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row,
-    dns_row, fiber_row, firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list,
+    accounts_rows, action_error, apply_tail, arp_rows, catalog_unavailable, command_row,
+    command_rows, ddns_row, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dmz_row, dns_row,
+    fiber_row, firewall_row, host_row, info_row, is_truthy, lan_row, leds_row, list, multi_value,
     pm_row, portfw_rows, python_str, redact_log_text, reference_tail, resolve_host, resolve_wifi,
-    scalars, status_row, unwrap_single, upnp_row, voice_row, wan_row, wifi_client_rows,
+    scalars, status_row, summarize, unwrap_single, upnp_row, voice_row, wan_row, wifi_client_rows,
     wifi_radio_rows, wifi_rows,
 };
 use crate::cli::CliError;
@@ -2225,4 +2229,865 @@ fn test_python_str_renders_numbers_and_strings() {
     assert_eq!(python_str(Some(&json!(443))), "443");
     assert_eq!(python_str(Some(&json!(1.5))), "1.5");
     assert_eq!(python_str(Some(&json!("x"))), "x");
+}
+
+// ------------------------------------------------------- raw reads (RT76)
+
+/// Build one successful `getValue` outcome without a capability.
+fn ok_outcome(xpath: &str, value: Value) -> ActionOutcome {
+    ActionOutcome {
+        method: "getValue".to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: true,
+        value: Some(value),
+        parameters: None,
+        capability: None,
+        error: None,
+    }
+}
+
+/// Build one successful `getValue` outcome with a capability.
+fn ok_outcome_with_capability(xpath: &str, value: Value, capability: Value) -> ActionOutcome {
+    ActionOutcome {
+        capability: Some(capability),
+        ..ok_outcome(xpath, value)
+    }
+}
+
+/// Build one failed `getValue` outcome.
+fn failed_outcome(xpath: &str, description: Option<&str>) -> ActionOutcome {
+    ActionOutcome {
+        method: "getValue".to_owned(),
+        xpath: Some(xpath.to_owned()),
+        ok: false,
+        value: None,
+        parameters: None,
+        capability: None,
+        error: Some(WireError {
+            code: Some(16_777_221),
+            description: description.map(str::to_owned),
+        }),
+    }
+}
+
+#[test]
+fn test_summarize_dict_below_depth_is_the_key_count() {
+    // Arrange
+    let value = json!({"a": 1, "b": 2});
+
+    // Act
+    let summary = summarize(&value, 0);
+
+    // Assert
+    assert_eq!(summary, json!("{2 keys}"));
+}
+
+#[test]
+fn test_summarize_dict_expands_one_level() {
+    // Arrange
+    let value = json!({"a": {"b": 1}});
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"a": "{1 keys}"}));
+}
+
+#[test]
+fn test_summarize_list_below_depth_is_the_item_count() {
+    // Arrange
+    let value = json!([1, 2, 3]);
+
+    // Act
+    let summary = summarize(&value, 0);
+
+    // Assert
+    assert_eq!(summary, json!("[3 items]"));
+}
+
+#[test]
+fn test_summarize_empty_list_is_the_item_count_at_any_depth() {
+    // Arrange
+    let value = json!([]);
+
+    // Act
+    let summary = summarize(&value, 5);
+
+    // Assert
+    assert_eq!(summary, json!("[0 items]"));
+}
+
+#[test]
+fn test_summarize_list_with_alias_keeps_len_ids_and_item() {
+    // Arrange
+    let value = json!([{"Alias": "a", "Status": "UP"}, {"Alias": "b"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(
+        summary,
+        json!({"_len": 2, "_ids": ["a", "b"], "_item": "{2 keys}"})
+    );
+}
+
+#[test]
+fn test_summarize_list_prefers_alias_over_name_and_uid() {
+    // Arrange
+    let value = json!([{"uid": 7, "Name": "n", "Alias": "a"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!(["a"])));
+}
+
+#[test]
+fn test_summarize_list_uses_name_without_alias() {
+    // Arrange
+    let value = json!([{"uid": 7, "Name": "n"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!(["n"])));
+}
+
+#[test]
+fn test_summarize_list_uses_uid_without_alias_or_name() {
+    // Arrange
+    let value = json!([{"uid": 7}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!([7])));
+}
+
+#[test]
+fn test_summarize_list_without_id_keys_omits_ids() {
+    // Arrange
+    let value = json!([{"IPAddress": "192.0.2.10"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"_len": 1, "_item": "{1 keys}"}));
+}
+
+#[test]
+fn test_summarize_list_of_scalars_keeps_the_scalar_item() {
+    // Arrange
+    let value = json!([1, 2]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary, json!({"_len": 2, "_item": 1}));
+}
+
+#[test]
+fn test_summarize_list_keeps_only_the_first_fifty_ids() {
+    // Arrange
+    let items: Vec<Value> = (0..51).map(|uid| json!({"uid": uid})).collect();
+    let value = Value::Array(items);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(
+        summary.get("_ids").and_then(Value::as_array).map(Vec::len),
+        Some(50)
+    );
+}
+
+#[test]
+fn test_summarize_later_item_without_the_id_key_is_null() {
+    // Arrange
+    let value = json!([{"uid": 1}, {"Alias": "b"}]);
+
+    // Act
+    let summary = summarize(&value, 1);
+
+    // Assert
+    assert_eq!(summary.get("_ids"), Some(&json!([1, Value::Null])));
+}
+
+#[test]
+fn test_summarize_scalar_is_unchanged() {
+    // Arrange
+    let value = json!("UP");
+
+    // Act
+    let summary = summarize(&value, 3);
+
+    // Assert
+    assert_eq!(summary, json!("UP"));
+}
+
+#[test]
+fn test_describe_row_projects_the_oracle_fields() {
+    // Arrange
+    let capability = json!({
+        "name": "Config",
+        "type": "interface:Firewall:Config xmo:int32 xmo:number xmo:value",
+        "flags": {"config": true},
+        "default-value": "LOW",
+        "restrictions": {
+            "enum-values": [{"name": "LOW", "value": "low"}, {"name": "HIGH", "value": "high"}],
+            "min-value": 0,
+            "max-value": 4,
+            "min-length": 1,
+            "max-length": 8,
+            "pattern": "^[A-Z]+$"
+        }
+    });
+    let outcome = ok_outcome_with_capability("Device/Firewall/Config", json!("LOW"), capability);
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "xpath": "Device/Firewall/Config",
+            "value": "LOW",
+            "type": "int32",
+            "writable": true,
+            "kind": "config",
+            "enum": ["LOW", "HIGH"],
+            "min-value": 0,
+            "max-value": 4,
+            "min-length": 1,
+            "max-length": 8,
+            "pattern": "^[A-Z]+$",
+            "default": "LOW"
+        })
+    );
+}
+
+#[test]
+fn test_describe_row_container_value_is_a_node() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/Firewall",
+        json!({"Enable": true, "Config": "LOW"}),
+        json!({"type": "xmo:boolean"}),
+    );
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("value"), Some(&json!("<node>")));
+}
+
+#[test]
+fn test_describe_row_single_key_object_is_unwrapped() {
+    // Arrange — `_parse_action` strips the wrapper before `describe` sees it.
+    let outcome = ok_outcome("Device/Firewall/Enable", json!({"Enable": true}));
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("value"), Some(&json!(true)));
+}
+
+#[test]
+fn test_describe_row_type_takes_the_first_xmo_entry() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"type": "interface:X xmo:boolean xmo:value"}),
+    );
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&json!("boolean")));
+}
+
+#[test]
+fn test_describe_row_without_capability_has_nulls() {
+    // Arrange
+    let outcome = ok_outcome("Device/X", json!("UP"));
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("type"), Some(&Value::Null));
+    assert_eq!(row.get("writable"), Some(&json!(false)));
+    assert_eq!(row.get("kind"), Some(&Value::Null));
+}
+
+#[test]
+fn test_describe_row_read_only_flag_beats_config() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"flags": {"config": true, "read-only": true}}),
+    );
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("writable"), Some(&json!(false)));
+}
+
+#[test]
+fn test_describe_row_kind_prefers_statistic() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!(1),
+        json!({"flags": {"statistic": true, "key": true, "config": true}}),
+    );
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("kind"), Some(&json!("statistic")));
+}
+
+#[test]
+fn test_describe_row_kind_falls_back_to_key() {
+    // Arrange
+    let outcome = ok_outcome_with_capability("Device/X", json!(1), json!({"flags": {"key": true}}));
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("kind"), Some(&json!("key")));
+}
+
+#[test]
+fn test_describe_row_without_restrictions_omits_the_optional_keys() {
+    // Arrange
+    let outcome =
+        ok_outcome_with_capability("Device/X", json!("UP"), json!({"type": "xmo:string"}));
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("enum"), None);
+    assert_eq!(row.get("min-value"), None);
+    assert_eq!(row.get("default"), None);
+}
+
+#[test]
+fn test_describe_row_empty_enum_is_omitted() {
+    // Arrange
+    let outcome = ok_outcome_with_capability(
+        "Device/X",
+        json!("UP"),
+        json!({"restrictions": {"enum-values": []}}),
+    );
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row.get("enum"), None);
+}
+
+#[test]
+fn test_describe_row_failure_is_the_xpath_and_the_description() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", Some("XMO_UNKNOWN_PATH_ERR"));
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"xpath": "Device/X", "error": "XMO_UNKNOWN_PATH_ERR"})
+    );
+}
+
+#[test]
+fn test_describe_row_failure_without_a_description_is_null() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", None);
+
+    // Act
+    let row = describe_row(&outcome);
+
+    // Assert
+    assert_eq!(row, json!({"xpath": "Device/X", "error": Value::Null}));
+}
+
+#[test]
+fn test_multi_value_maps_each_xpath_to_its_value() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned(), "Device/B".to_owned()];
+    let outcomes = [
+        ok_outcome("Device/A", json!(100)),
+        ok_outcome("Device/B", json!("SER-1")),
+    ];
+
+    // Act
+    let value = multi_value(&xpaths, &outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": 100, "Device/B": "SER-1"}));
+}
+
+#[test]
+fn test_multi_value_failure_becomes_an_error_object() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned(), "Device/B".to_owned()];
+    let outcomes = [
+        ok_outcome("Device/A", json!(100)),
+        failed_outcome("Device/B", Some("XMO_UNKNOWN_PATH_ERR")),
+    ];
+
+    // Act
+    let value = multi_value(&xpaths, &outcomes);
+
+    // Assert
+    assert_eq!(
+        value,
+        json!({"Device/A": 100, "Device/B": {"error": "XMO_UNKNOWN_PATH_ERR"}})
+    );
+}
+
+#[test]
+fn test_multi_value_unwraps_a_single_key_object() {
+    // Arrange
+    let xpaths = ["Device/DeviceInfo".to_owned()];
+    let outcomes = [ok_outcome(
+        "Device/DeviceInfo",
+        json!({"DeviceInfo": {"UpTime": 1}}),
+    )];
+
+    // Act
+    let value = multi_value(&xpaths, &outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/DeviceInfo": {"UpTime": 1}}));
+}
+
+#[test]
+fn test_multi_value_absent_value_is_null() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned()];
+    let mut outcome = ok_outcome("Device/A", Value::Null);
+    outcome.value = None;
+
+    // Act
+    let value = multi_value(&xpaths, &[outcome]);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": Value::Null}));
+}
+
+#[test]
+fn test_multi_value_failure_without_description_is_null() {
+    // Arrange
+    let xpaths = ["Device/A".to_owned()];
+    let outcomes = [failed_outcome("Device/A", None)];
+
+    // Act
+    let value = multi_value(&xpaths, &outcomes);
+
+    // Assert
+    assert_eq!(value, json!({"Device/A": {"error": Value::Null}}));
+}
+
+// -------------------------------------------- registration and parity (RT78)
+
+/// Set the ten group subcommands (`cli.py:617-1710`).
+const GROUP_NAMES: [&str; 10] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+];
+
+/// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
+const READ_LEAVES: [&str; 33] = [
+    "get",
+    "tree",
+    "describe",
+    "commands",
+    "paths",
+    "status",
+    "info",
+    "hosts",
+    "wan",
+    "fiber",
+    "lan",
+    "dns",
+    "time",
+    "voice",
+    "usb",
+    "leds",
+    "host show",
+    "wifi list",
+    "wifi show",
+    "wifi radios",
+    "wifi clients",
+    "wifi neighbors",
+    "dhcp leases",
+    "dhcp reservations",
+    "portfw list",
+    "dmz show",
+    "firewall show",
+    "ddns show",
+    "upnp show",
+    "diag arp",
+    "diag speedtest-results",
+    "system logs",
+    "system accounts",
+];
+
+/// Set the 35 write leaves that RE8 owns and that stay unregistered
+/// (`PARITY.md` §4.2, §4.3).
+const WRITE_LEAVES: [&str; 35] = [
+    "set",
+    "add",
+    "delete",
+    "rpc",
+    "batch",
+    "host rename",
+    "host set-type",
+    "host forget",
+    "wifi set",
+    "wifi radio-set",
+    "wifi wps",
+    "wifi scan",
+    "dhcp reserve",
+    "dhcp unreserve",
+    "dhcp set",
+    "portfw add",
+    "portfw rm",
+    "portfw enable",
+    "portfw disable",
+    "dmz set",
+    "dmz off",
+    "firewall level",
+    "firewall ping",
+    "ddns set",
+    "upnp on",
+    "upnp off",
+    "diag ping",
+    "diag traceroute",
+    "diag nslookup",
+    "diag arping",
+    "diag dhcp-servers",
+    "diag speedtest",
+    "system reboot",
+    "system factory-reset",
+    "system password",
+];
+
+/// Map every read leaf to the functional test that proves it.
+const READ_LEAF_TESTS: [(&str, &str); 33] = [
+    ("get", "test_cli_get_single_xpath"),
+    ("tree", "test_cli_tree_default_depth"),
+    ("describe", "test_cli_describe_single"),
+    ("commands", "test_cli_commands_lists_every_group"),
+    ("paths", "test_cli_paths_catalog_unavailable_exit_four"),
+    ("status", "test_cli_status"),
+    ("info", "test_cli_info"),
+    ("hosts", "test_cli_hosts"),
+    ("wan", "test_cli_wan"),
+    ("fiber", "test_cli_fiber"),
+    ("lan", "test_cli_lan"),
+    ("dns", "test_cli_dns"),
+    ("time", "test_cli_time"),
+    ("voice", "test_cli_voice"),
+    ("usb", "test_cli_usb"),
+    ("leds", "test_cli_leds_read_sends_no_write"),
+    ("host show", "test_cli_host_show"),
+    ("wifi list", "test_cli_wifi_list"),
+    ("wifi show", "test_cli_wifi_show"),
+    ("wifi radios", "test_cli_wifi_radios"),
+    ("wifi clients", "test_cli_wifi_clients"),
+    ("wifi neighbors", "test_cli_wifi_neighbors"),
+    ("dhcp leases", "test_cli_dhcp_leases"),
+    ("dhcp reservations", "test_cli_dhcp_reservations"),
+    ("portfw list", "test_cli_portfw_list"),
+    ("dmz show", "test_cli_dmz_show"),
+    ("firewall show", "test_cli_firewall_show"),
+    ("ddns show", "test_cli_ddns_show"),
+    ("upnp show", "test_cli_upnp_show"),
+    ("diag arp", "test_cli_diag_arp"),
+    ("diag speedtest-results", "test_cli_diag_speedtest_results"),
+    ("system logs", "test_cli_system_logs"),
+    ("system accounts", "test_cli_system_accounts"),
+];
+
+/// Set the functional test source, checked for every named test.
+const FUNCTIONAL_SOURCE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/functional/main.rs"
+));
+
+/// Return the `cmd` of every leaf row, sorted.
+fn leaf_paths() -> Vec<String> {
+    let mut paths: Vec<String> = command_rows()
+        .iter()
+        .filter_map(|row| row.get("cmd").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Return one leaf row by its command path.
+fn leaf_row(path: &str) -> Value {
+    command_rows()
+        .into_iter()
+        .find(|row| row.get("cmd").and_then(Value::as_str) == Some(path))
+        .unwrap_or(Value::Null)
+}
+
+/// Return the group names that the clap root registers.
+fn root_group_names() -> Vec<String> {
+    use clap::CommandFactory;
+
+    crate::cli::Cli::command()
+        .get_subcommands()
+        .map(|subcommand| subcommand.get_name().to_owned())
+        .filter(|name| GROUP_NAMES.contains(&name.as_str()))
+        .collect()
+}
+
+#[test]
+fn test_clap_tree_registers_ten_groups() {
+    // Arrange
+    let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut groups = root_group_names();
+    groups.sort();
+
+    // Assert
+    assert_eq!(groups, expected);
+}
+
+#[test]
+fn test_commands_leaf_rows_lists_every_read_leaf() {
+    // Arrange
+    let mut expected = READ_LEAVES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut registered: Vec<String> = READ_LEAVES
+        .iter()
+        .map(|leaf| (*leaf).to_owned())
+        .filter(|leaf| leaf_paths().contains(leaf))
+        .collect();
+    registered.sort();
+
+    // Assert
+    assert_eq!(registered, expected);
+}
+
+#[test]
+fn test_commands_leaf_rows_excludes_every_write_leaf() {
+    // Arrange
+    let paths = leaf_paths();
+
+    // Act
+    let writes: Vec<&str> = WRITE_LEAVES
+        .iter()
+        .copied()
+        .filter(|leaf| paths.iter().any(|path| path == leaf))
+        .collect();
+
+    // Assert
+    assert_eq!(writes, Vec::<&str>::new());
+}
+
+#[test]
+fn test_commands_leaf_rows_have_no_unexpected_leaf() {
+    // Arrange
+    let allowed: Vec<String> = READ_LEAVES
+        .iter()
+        .copied()
+        .chain(["login", "logout"])
+        .map(str::to_owned)
+        .collect();
+
+    // Act
+    let unexpected: Vec<String> = leaf_paths()
+        .into_iter()
+        .filter(|path| !allowed.contains(path))
+        .collect();
+
+    // Assert
+    assert_eq!(unexpected, Vec::<String>::new());
+}
+
+#[test]
+fn test_commands_leaf_row_lists_the_arguments_and_options() {
+    // Arrange
+    let get = leaf_row("get");
+    let tree = leaf_row("tree");
+    let describe = leaf_row("describe");
+    let host_show = leaf_row("host show");
+
+    // Act and Assert
+    assert_eq!(get.get("args"), Some(&json!(["XPATHS..."])));
+    assert_eq!(get.get("opts"), Some(&json!([])));
+    assert_eq!(tree.get("args"), Some(&json!(["XPATH?"])));
+    assert_eq!(tree.get("opts"), Some(&json!(["-d/--depth=N"])));
+    assert_eq!(describe.get("args"), Some(&json!(["XPATHS..."])));
+    assert_eq!(host_show.get("args"), Some(&json!(["IDENT"])));
+}
+
+#[test]
+fn test_commands_leaf_row_lists_flags_and_value_options() {
+    // Arrange
+    let wifi_clients = leaf_row("wifi clients");
+    let system_logs = leaf_row("system logs");
+
+    // Act
+    let client_opts = wifi_clients
+        .get("opts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let log_opts = system_logs
+        .get("opts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    // Assert
+    assert!(client_opts.contains(&json!("-a/--all")));
+    assert!(log_opts.contains(&json!("--save=PATH")));
+    assert!(log_opts.contains(&json!("--tail=N")));
+}
+
+#[test]
+fn test_commands_leaf_row_has_the_first_help_line() {
+    // Arrange
+    let get = leaf_row("get");
+
+    // Act
+    let help = get.get("help").and_then(Value::as_str).unwrap_or_default();
+
+    // Assert
+    assert_eq!(help, "Return the values at one or more XPath expressions.");
+}
+
+#[test]
+fn test_read_leaf_table_covers_every_read_leaf() {
+    // Arrange
+    let mut expected = READ_LEAVES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut mapped: Vec<String> = READ_LEAF_TESTS
+        .iter()
+        .map(|(leaf, _)| (*leaf).to_owned())
+        .collect();
+    mapped.sort();
+
+    // Assert
+    assert_eq!(mapped, expected);
+}
+
+#[test]
+fn test_read_leaf_table_names_an_existing_functional_test() {
+    // Arrange
+    let missing: Vec<&str> = READ_LEAF_TESTS
+        .iter()
+        .map(|(_, test)| *test)
+        .filter(|test| !FUNCTIONAL_SOURCE.contains(&format!("fn {test}(")))
+        .collect();
+
+    // Act and Assert
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
+fn test_paths_catalog_unavailable_is_a_typed_router_error() {
+    // Arrange
+    let error = catalog_unavailable();
+
+    // Act
+    let code = error.exit_code();
+
+    // Assert
+    assert_eq!(code, 4);
+    assert_eq!(
+        error,
+        CliError::Api(ApiError::UnknownPath("catalog unavailable".to_owned()))
+    );
+}
+
+#[test]
+fn test_action_error_with_a_description_is_a_router_error() {
+    // Arrange
+    let outcome = failed_outcome("Device/NoSuchLeaf", Some("XMO_UNKNOWN_PATH_ERR"));
+
+    // Act
+    let error = action_error(&outcome);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Router(RouterError {
+            description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/NoSuchLeaf".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn test_action_error_without_a_description_uses_the_fallback() {
+    // Arrange
+    let outcome = failed_outcome("Device/X", None);
+
+    // Act
+    let error = action_error(&outcome);
+
+    // Assert
+    assert_eq!(
+        error,
+        ApiError::Router(RouterError {
+            description: "action failed without a description".to_owned(),
+            code: Some(16_777_221),
+            xpath: Some("Device/X".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn test_command_row_omits_an_inherited_option() {
+    // Arrange — the root-global flags are not leaf options.
+    let command = clap::Command::new("x")
+        .arg(clap::Arg::new("host").long("host"))
+        .arg(
+            clap::Arg::new("raw")
+                .long("raw")
+                .action(clap::ArgAction::SetTrue),
+        );
+
+    // Act
+    let row = command_row(&command, "x");
+
+    // Assert
+    assert_eq!(row.get("opts"), Some(&json!(["--raw"])));
 }
