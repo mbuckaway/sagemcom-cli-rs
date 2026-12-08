@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1267 dmz_off; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "setValue",
+        "xpath": "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]/Enable",
+        "parameters": {"value": false}
+      }
+    ]
+  }
+}

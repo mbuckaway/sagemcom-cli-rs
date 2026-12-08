@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1046 dhcp_reserve; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "addChild",
+        "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses",
+        "parameters": {
+          "value": {
+            "StaticAddress": {
+              "Enable": true,
+              "Yiaddr": "192.0.2.50",
+              "Chaddr": "AA:BB:CC:DD:EE:FF"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

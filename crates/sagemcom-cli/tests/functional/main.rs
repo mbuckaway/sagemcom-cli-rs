@@ -3190,16 +3190,7 @@ fn test_cli_delete_dry_run_sends_nothing() -> Result<(), Box<dyn std::error::Err
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        stdout_json(&output)?,
-        serde_json::json!({
-            "dry_run": true,
-            "actions": [{
-                "method": "deleteChild",
-                "xpath": "Device/NAT/PortMappings/PortMapping[@uid=\"3\"]",
-            }],
-        })
-    );
+    assert_eq!(stdout_json(&output)?, fixture_payload(DELETE_DRY_RUN)?);
     assert_no_requests(&runtime, &modem);
     Ok(())
 }
@@ -3312,6 +3303,50 @@ fn test_cli_rpc_reboot_without_yes_exits_six_and_sends_nothing()
         })
     );
     assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_delete_child_without_yes_sends_one_action() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange — `deleteChild` is not destructive for `rpc`, so the oracle
+    // never confirms it (`cli.py:433`).
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-delete-child")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "deleteChild"])?;
+
+    // Assert — one action is sent, with no refusal.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"{\"ok\":true}\n");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "deleteChild"), 1);
+    let write = one_request(&recorded, "deleteChild")?;
+    assert_eq!(write.action_count, 1);
+    assert_eq!(write.xpath.as_deref(), Some("Device"));
+    assert_eq!(
+        action_at(write, 0)?.pointer("/parameters"),
+        Some(&serde_json::json!({}))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_rpc_delete_child_with_yes_sends_one_action() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `--yes` stays accepted for the leaf, but it is not required.
+    let (runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-rpc-delete-child-yes")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["rpc", "Device", "deleteChild", "--yes"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "deleteChild"), 1);
     Ok(())
 }
 
@@ -4055,6 +4090,63 @@ fn test_cli_dhcp_reserve_resolves_a_non_mac_identifier() -> Result<(), Box<dyn s
                 .cloned()),
         Some(serde_json::json!("AA:BB:CC:00:00:01"))
     );
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_reserve_mac_literal_normalises_to_upper_colons()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the oracle normalises the MAC on both paths
+    // (`mac.upper().replace("-", ":")`, `cli.py:1059`), so a hyphenated
+    // lower-case literal must reach the wire in colon form.
+    let (runtime, modem, cache) = start_with("cli-dhcp-reserve-mac-literal", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["dhcp", "reserve", "aa-bb-cc-dd-ee-ff", "192.0.2.50"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(
+        action_at(one_request(&recorded, "addChild")?, 0)
+            .ok()
+            .and_then(|action| action
+                .pointer("/parameters/value/StaticAddress/Chaddr")
+                .cloned()),
+        Some(serde_json::json!("AA:BB:CC:DD:EE:FF"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_reserve_host_without_phys_address_exits_four_and_sends_no_add()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the resolved host carries no `PhysAddress`; the reservation
+    // must be a typed `Protocol` error, never `Chaddr: ""`.
+    let (runtime, modem, cache) = start_with(
+        "cli-dhcp-reserve-no-phys",
+        &[(HOSTS_READ_XPATH, Fixture::CliHostsNoPhys)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["dhcp", "reserve", "tablet", "192.0.2.60"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(
+        envelope
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str),
+        Some("host has no physical address")
+    );
+    assert_no_write_actions(&runtime, &modem);
     Ok(())
 }
 
@@ -5263,20 +5355,9 @@ fn test_cli_host_forget_dry_run_previews_the_delete_and_sends_no_write()
     // Act
     let output = run_leaf(&cache, &url, &["host", "forget", "1", "--dry-run"])?;
 
-    // Assert
+    // Assert — the leaf resolves the host first, and so does the oracle.
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        stdout_json(&output)?,
-        serde_json::json!({
-            "dry_run": true,
-            "actions": [
-                {
-                    "method": "deleteChild",
-                    "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]",
-                }
-            ]
-        })
-    );
+    assert_eq!(stdout_json(&output)?, fixture_payload(HOST_FORGET_DRY_RUN)?);
     assert_no_write_actions(&runtime, &modem);
     Ok(())
 }
@@ -6141,5 +6222,528 @@ fn test_cli_write_leaf_suite_names_every_registered_write_leaf()
             .iter()
             .all(|entry| entry.test_name.starts_with("test_"))
     );
+    Ok(())
+}
+
+// ------------------------------------------- RE8 dry-run proof gaps
+
+/// Hold the `add --dry-run` shape fixture.
+const ADD_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_add_dry_run.json"
+));
+
+/// Hold the `delete --dry-run` shape fixture.
+const DELETE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_delete_dry_run.json"
+));
+
+/// Hold the `host set-type --dry-run` shape fixture.
+const HOST_SET_TYPE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_host_set_type_dry_run.json"
+));
+
+/// Hold the `host forget --dry-run` shape fixture.
+const HOST_FORGET_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_host_forget_dry_run.json"
+));
+
+/// Hold the `wifi wps --dry-run` shape fixture.
+const WIFI_WPS_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_wifi_wps_dry_run.json"
+));
+
+/// Hold the `dhcp reserve --dry-run` shape fixture.
+const DHCP_RESERVE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_reserve_dry_run.json"
+));
+
+/// Hold the `dhcp unreserve --dry-run` shape fixture.
+const DHCP_UNRESERVE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dhcp_unreserve_dry_run.json"
+));
+
+/// Hold the `portfw rm --dry-run` shape fixture.
+const PORTFW_RM_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_portfw_rm_dry_run.json"
+));
+
+/// Hold the `portfw enable --dry-run` shape fixture.
+const PORTFW_ENABLE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_portfw_enable_dry_run.json"
+));
+
+/// Hold the `portfw disable --dry-run` shape fixture.
+const PORTFW_DISABLE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_portfw_disable_dry_run.json"
+));
+
+/// Hold the `dmz set --dry-run` shape fixture.
+const DMZ_SET_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dmz_set_dry_run.json"
+));
+
+/// Hold the `dmz off --dry-run` shape fixture.
+const DMZ_OFF_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dmz_off_dry_run.json"
+));
+
+/// Hold the `firewall level --dry-run` shape fixture.
+const FIREWALL_LEVEL_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_firewall_level_dry_run.json"
+));
+
+/// Hold the `upnp off --dry-run` shape fixture.
+const UPNP_OFF_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_upnp_off_dry_run.json"
+));
+
+/// Hold the `diag traceroute --dry-run` shape fixture.
+const DIAG_TRACEROUTE_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_traceroute_dry_run.json"
+));
+
+/// Hold the `diag nslookup --dry-run` shape fixture.
+const DIAG_NSLOOKUP_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_nslookup_dry_run.json"
+));
+
+/// Hold the `diag arping --dry-run` shape fixture.
+const DIAG_ARPING_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_arping_dry_run.json"
+));
+
+/// Hold the `diag dhcp-servers --dry-run` shape fixture.
+const DIAG_DHCP_SERVERS_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_dhcp_servers_dry_run.json"
+));
+
+/// Hold the `diag speedtest --dry-run` shape fixture.
+const DIAG_SPEEDTEST_DRY_RUN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_diag_speedtest_dry_run.json"
+));
+
+#[test]
+fn test_cli_add_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-add-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "add",
+            "Device/NAT/PortMappings",
+            r#"{"PortMapping":{"Description":"x"}}"#,
+            "--dry-run",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(ADD_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_set_type_dry_run_matches_the_fixture_and_sends_no_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the leaf resolves the host first, and so does the oracle, so
+    // this asserts zero WRITE actions rather than zero requests.
+    let (runtime, modem, cache) = start_with(
+        "cli-host-set-type-dry-run",
+        &[(HOSTS_READ_XPATH, Fixture::CliHosts)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["host", "set-type", "1", "TV", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(HOST_SET_TYPE_DRY_RUN)?
+    );
+    assert_no_write_actions(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_wps_dry_run_matches_the_fixture_and_sends_no_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the leaf resolves the access point first, and so does the
+    // oracle, so this asserts zero WRITE actions rather than zero requests.
+    let (runtime, modem, cache) = start_with(
+        "cli-wifi-wps-dry-run",
+        &[
+            ("Device/WiFi/SSIDs", Fixture::CliWifiList),
+            ("Device/WiFi/AccessPoints", Fixture::CliWifiList),
+            ("Device/WiFi/Radios", Fixture::CliWifiList),
+        ],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["wifi", "wps", "PRIV1", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(WIFI_WPS_DRY_RUN)?);
+    assert_no_write_actions(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_reserve_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a MAC literal skips the host read; the fixture also pins the
+    // oracle's upper-case colon normalisation (`cli.py:1059`).
+    let (runtime, modem, cache) = start_with("cli-dhcp-reserve-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "dhcp",
+            "reserve",
+            "aa-bb-cc-dd-ee-ff",
+            "192.0.2.50",
+            "--dry-run",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DHCP_RESERVE_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_unreserve_dry_run_matches_the_fixture_and_sends_no_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the leaf resolves the reservation first, and so does the
+    // oracle, so this asserts zero WRITE actions rather than zero requests.
+    let (runtime, modem, cache) = start_with(
+        "cli-dhcp-unreserve-dry-run",
+        &[(STATIC_ADDRESSES_XPATH, Fixture::CliDhcpReservations)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["dhcp", "unreserve", "RES_1", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DHCP_UNRESERVE_DRY_RUN)?
+    );
+    assert_no_write_actions(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_portfw_rm_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-portfw-rm-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["portfw", "rm", "1", "2", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(PORTFW_RM_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_portfw_enable_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-portfw-enable-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["portfw", "enable", "1", "3", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(PORTFW_ENABLE_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_portfw_disable_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-portfw-disable-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["portfw", "disable", "2", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(PORTFW_DISABLE_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_dmz_set_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — an IPv4 literal skips the host read.
+    let (runtime, modem, cache) = start_with("cli-dmz-set-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["dmz", "set", "192.0.2.20", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(DMZ_SET_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_dmz_off_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-dmz-off-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["dmz", "off", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(DMZ_OFF_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_firewall_level_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-firewall-level-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["firewall", "level", "advanced", "--dry-run"],
+    )?;
+
+    // Assert — the preview carries the canonical `Advanced` value.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(FIREWALL_LEVEL_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_upnp_off_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-upnp-off-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["upnp", "off", "--dry-run"])?;
+
+    // Assert — the action order is `UPnPIGD` then `Enable` (`cli.py:1438-1439`).
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(UPNP_OFF_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_traceroute_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a dry run prints the interface placeholder without a read.
+    let (runtime, modem, cache) = start_with("cli-diag-traceroute-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["diag", "traceroute", "example.com", "--dry-run"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DIAG_TRACEROUTE_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_nslookup_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-diag-nslookup-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &["diag", "nslookup", "example.com", "--dry-run"],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DIAG_NSLOOKUP_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_arping_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-diag-arping-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["diag", "arping", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)?, fixture_payload(DIAG_ARPING_DRY_RUN)?);
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_dhcp_servers_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-diag-dhcp-servers-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["diag", "dhcp-servers", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DIAG_DHCP_SERVERS_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_speedtest_dry_run_matches_the_fixture_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, modem, cache) = start_with("cli-diag-speedtest-dry-run", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(&cache, &url, &["diag", "speedtest", "--dry-run"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        fixture_payload(DIAG_SPEEDTEST_DRY_RUN)?
+    );
+    assert_no_requests(&runtime, &modem);
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_password_dry_run_with_show_secrets_reveals_both_passwords()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `--show-secrets` is the explicit opt-in to the real values.
+    let (runtime, modem, cache) = start_with("cli-password-dry-run-secrets", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf(
+        &cache,
+        &url,
+        &[
+            "system",
+            "password",
+            "--old",
+            "oldpass",
+            "--new",
+            "newpass",
+            "--dry-run",
+            "--show-secrets",
+        ],
+    )?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&output)?,
+        serde_json::json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "changeClearPassword",
+                "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+                "parameters": {"OldPassword": "oldpass", "NewPassword": "newpass"},
+            }],
+        })
+    );
+    assert_no_requests(&runtime, &modem);
     Ok(())
 }

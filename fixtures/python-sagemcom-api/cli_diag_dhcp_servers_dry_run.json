@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1576 diag_dhcp_servers; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "DhcpServerList",
+        "xpath": "Device",
+        "parameters": {}
+      }
+    ]
+  }
+}

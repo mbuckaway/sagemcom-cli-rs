@@ -416,7 +416,8 @@ Byte-exact requires all three conditions:
 | `jsonl` | Byte-exact under the same conditions | One row per line |
 | stderr error JSON | Byte-exact | `ensure_ascii=True` |
 | Exit codes | Exact | 0–7 |
-| `--dry-run` and `batch` previews | Byte-exact | Oracle-exact redaction |
+| `system reboot --dry-run` preview | Byte-exact | RT06 literal; the only byte-compared write |
+| Other write previews | Semantic | Compared as parsed JSON; `--show-secrets` reveals a redacted preview value (`RD-10`) |
 | Legacy request envelope | Wire-exact | Compact JSON; asserted by tests |
 | `pretty` | Semantic | Indentation is Python-specific |
 | `tsv` | Semantic | Key union order; cell sanitising |
@@ -865,15 +866,17 @@ with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
 The merged tree lives in `cli.rs`: the ten group variants (`host` … `system`) each carry their own
 subcommand enum. RE7 registered the read leaves — the flat top level (`get`, `tree`, `describe`,
 `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`,
-`leds`) plus the 17 group read leaves; `login`/`logout` are RE6's. RE8 registers the write leaves; the
+`leds`) plus the 17 group read leaves; `login`/`logout` are RE6's. RE8 registered the write leaves; the
 table below is the target inventory from `saltrouter-cli` (`source-inventory.md` B3).
 
 Read policy: a CLI read leaf prints the oracle's raw wire object — the router's own camel-case keys,
 unchanged — through the `get_many`/`read_wire_one` seam in `commands.rs::Session`. The typed,
 decamelized API (`Device`, `DeviceInfo`, `WanStatus`, `get_hosts`, `get_wan_status`) stays the
 library's contract for programmatic consumers; only the projected rows (`hosts` without `--raw`, the
-non-raw `wan` row) derive from it. RE8's write leaves are not registered yet, so
-`cli.rs::SystemCommand` still has no `reboot`, `factory-reset` or `password` variant.
+non-raw `wan` row) derive from it. All 70 leaf commands and 10 groups are registered: the 23
+top-level leaves (16 raw reads including `leds` on/off, `login`/`logout`, and the five root writes
+`set`, `add`, `delete`, `rpc`, `batch`) and the 47 group leaves (17 reads and the 30 writes, including
+`reboot`, `factory-reset` and `password` in `cli.rs::SystemCommand`).
 
 | Group | Leaves (representative) |
 |---|---|
@@ -887,8 +890,14 @@ Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--lim
 `--password/-p`, `--host`, `--user`, `--config`, `--env-file`, `--ca-cert <path>`, `--insecure`.
 Flags are accepted globally and after the subcommand, matching the oracle's `output_options` on
 every command (`cli.py:59-97`). `--dry-run`/`--yes` are attached per write command in the oracle
-(`cli.py:96-101`); the target makes them root-global, a recorded superset that is harmless while no
-destructive command exists (RE8 registers the first). `--timeout` is applied to every transport
+(`cli.py:96-101`); the target makes them root-global, a recorded superset. The guards live in
+`commands.rs::run_write`/`confirm`, so a global flag cannot bypass them: `--dry-run` prints the
+planned `{dry_run:true,actions:[…]}` shape and sends no write, and a destructive leaf without `--yes`
+exits 6 and sends nothing. `rpc` gates `reboot`/`reinitialize`; `batch` also gates any `deleteChild`
+action; `leds on/off` previews like every other write. A resolver leaf still performs the one read the
+oracle uses to resolve its identifier, so `--dry-run` suppresses the write, not that read. Previews
+pass through the output pipeline, so a secret-suffixed xpath's `parameters.value` is redacted unless
+`--show-secrets` asks for it (`RD-10`). `--timeout` is applied to every transport
 build (the library default is 15 s, the CLI default 30 s) and `--no-cache` skips the session cache.
 `--ca-cert` adds a PEM trust anchor and `--insecure` disables certificate verification; both are
 target-only surface (the oracle exposes only `verify_ssl`), and neither changes oracle bytes.
@@ -1201,12 +1210,14 @@ live reboot procedure lives in `CI-AND-RELEASE.md` and is marked operator-only.
 
 ### 15.5 Fixtures
 
-The 15 committed fixtures (`fixtures/python-sagemcom-api/`) cover login success/auth
-error/invalid session/retry error, xpath value/invalid path/unknown path/mixed errors, device
-info, device info partial, hosts, synthesized port mappings and speed-test results, the
-live-readonly WAN `IP_DATA` reply, and the redacted logs shape. `PortMapping` and
-`SpeedTestResult` have **synthesized** fixtures only, so they cannot flip a parity row to
-`match` (`PARITY.md` §5.6). `WanStatus` has a live-readonly capture and no typed oracle.
+The 90 committed fixtures (`fixtures/python-sagemcom-api/`): 11 copied from the oracle's test tree
+(login success/auth error/invalid session/retry error, xpath value/invalid path/unknown path/mixed
+errors, device info, device info partial, hosts), one live-readonly WAN `IP_DATA` reply, and 78
+synthesized shapes (`oracle: false`). The synthesized set covers the API shapes (port mappings,
+speed-test results, the redacted logs shape), the RE7 CLI read fixtures, and the RE8 write
+`--dry-run` action shapes, including the 19 dry-run fixtures added by the post-merge audit.
+`PortMapping` and `SpeedTestResult` have **synthesized** fixtures only, so they cannot flip a parity
+row to `match` (`PARITY.md` §5.6). `WanStatus` has a live-readonly capture and no typed oracle.
 
 ### 15.6 Fake modem
 

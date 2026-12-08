@@ -6,8 +6,9 @@
 
 You are the executing agent for epic **`RE10`** of `sagemcom-cli-rs`. You own the daemon's strict
 `daemon.toml`, the secret loader, the local-link/TCP/site probes, and the pure `decide` function that
-implements ladder rules 1–9. Why it matters: `decide` is the only place that can guarantee a local
-link fault never reboots the modem; the probes feed it, and the policy in RE11 acts on it.
+implements ladder rules 1–6 (policy rules 7–9 are RE11). Why it matters: `decide` is the only place
+that can guarantee a local link fault never reboots the modem; the probes feed it, and the policy in
+RE11 acts on it.
 
 This prompt is 1:1 with `docs/epic-task-sheets/10-RE10-daemon-ladder-inputs.md`: same `RT95`–`RT100`,
 same `RFR-n` traces, same gate.

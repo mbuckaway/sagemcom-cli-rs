@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1534 diag_traceroute; run_write:129-133 (dry-run)",
+  "payload": {
+    "dry_run": true,
+    "actions": [
+      {
+        "method": "traceRoute",
+        "xpath": "Device",
+        "parameters": {
+          "Host": "example.com",
+          "Protocol": "AUTO",
+          "Count": 3,
+          "Interface": "<IP_DATA>"
+        }
+      }
+    ]
+  }
+}

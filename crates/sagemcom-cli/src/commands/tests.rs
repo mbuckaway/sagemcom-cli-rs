@@ -14,23 +14,23 @@ use sagemcom_api::{
 use serde_json::{Value, json};
 
 use super::{
-    DdnsSetOptions, DhcpSetOptions, DiagProbe, PortfwAddOptions, WifiRadioSetOptions,
-    WifiSetOptions, WriteGate, WriteKind, accounts_rows, action_error, action_method, apply_tail,
-    arp_rows, command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row,
-    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
-    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
-    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
-    firewall_ping_action, firewall_row, host_ipv4, host_row, host_uid, hosts_read_options,
-    info_row, interface_reference, interface_uid_xpath, is_destructive, is_ipv4_literal, is_truthy,
-    lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value, next_portfw_number,
-    outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value, password_action,
-    pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
-    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, redact_xpath_secrets,
-    reference_tail, reservation_xpath, reserve_action, resolve_host, resolve_wifi, run_paths,
-    scalars, static_addresses_xpath, status_row, summarize, unwrap_single, upnp_off_actions,
-    upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows, wifi_identity,
-    wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts, write_gate, write_payload,
-    write_private_file,
+    DdnsSetOptions, DhcpSetOptions, DiagProbe, GUARDED_METHODS, PortfwAddOptions, PreviewSecrets,
+    RPC_GUARDED_METHODS, WifiRadioSetOptions, WifiSetOptions, WriteGate, WriteKind, accounts_rows,
+    action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
+    ddns_set_actions, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions,
+    diag_ping_parameters, diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row,
+    dmz_set_actions, dns_row, factory_reset_action, fiber_row, find_reservation,
+    firewall_interface_uid, firewall_ping_action, firewall_row, host_ipv4, host_phys_address,
+    host_row, host_uid, hosts_read_options, info_row, interface_reference, interface_uid_xpath,
+    is_ipv4_literal, is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation,
+    multi_value, next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range,
+    parse_value, password_action, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str,
+    quote_predicate, radio_set_actions, raw_host_rows, reboot_action, redact_log_text,
+    redact_xpath_secrets, reference_tail, reservation_xpath, reserve_action, resolve_host,
+    resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize, unwrap_single,
+    upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows,
+    wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts, write_gate,
+    write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 
@@ -3718,24 +3718,20 @@ fn test_parse_value_auto_empty_text_is_an_empty_string() {
 }
 
 #[test]
-fn test_is_destructive_names_the_three_gated_methods() {
-    // Arrange
-    let methods = [
-        "deleteChild",
-        "reboot",
-        "reinitialize",
-        "setValue",
-        "nslookup",
-    ];
+fn test_default_guarded_methods_are_delete_child_reboot_and_reinitialize() {
+    // Arrange — one set per gate, so a leaf can narrow it (`DESIGN.md` §12.4).
 
-    // Act
-    let flags: Vec<bool> = methods
-        .iter()
-        .map(|method| is_destructive(method))
-        .collect();
+    // Act and Assert
+    assert_eq!(GUARDED_METHODS, ["deleteChild", "reboot", "reinitialize"]);
+}
 
-    // Assert
-    assert_eq!(flags, [true, true, true, false, false]);
+#[test]
+fn test_rpc_guarded_methods_are_reboot_and_reinitialize() {
+    // Arrange — the oracle's `rpc` gate never confirms `deleteChild`
+    // (`cli.py:433`).
+
+    // Act and Assert
+    assert_eq!(RPC_GUARDED_METHODS, ["reboot", "reinitialize"]);
 }
 
 #[test]
@@ -3747,6 +3743,8 @@ fn test_write_gate_dry_run_previews_before_the_yes_check() {
         yes: false,
         what: "delete".to_owned(),
         requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Delete,
     };
 
@@ -3775,6 +3773,8 @@ fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
         yes: false,
         what: "delete".to_owned(),
         requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Delete,
     };
 
@@ -3808,6 +3808,8 @@ fn test_write_gate_destructive_action_with_yes_passes() {
         yes: true,
         what: "reboot".to_owned(),
         requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 
@@ -3827,6 +3829,8 @@ fn test_write_gate_non_destructive_action_without_yes_passes() {
         yes: false,
         what: "set".to_owned(),
         requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 
@@ -3850,6 +3854,8 @@ fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error(
         yes: false,
         what: "mixed batch".to_owned(),
         requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Batch,
     };
 
@@ -3863,6 +3869,165 @@ fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error(
             message: "batch contains destructive actions; re-run with --yes".to_owned(),
             actions: None,
         })
+    );
+}
+
+#[test]
+fn test_write_gate_rpc_delete_child_without_yes_passes() {
+    // Arrange — `deleteChild` is not destructive for the `rpc` leaf
+    // (`cli.py:433`).
+    let actions = vec![Action::delete_child("Device/NAT/PortMappings/PortMapping")];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "deleteChild".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &RPC_GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(result, Ok(None));
+}
+
+#[test]
+fn test_write_gate_rpc_reboot_without_yes_is_a_confirmation_error() {
+    // Arrange — the narrowed set still confirms `reboot`.
+    let actions = vec![Action::rpc(
+        Some("Device"),
+        "reboot",
+        Some(json!({"source": "GUI"})),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "reboot".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &RPC_GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "reboot is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "reboot",
+                "xpath": "Device",
+                "parameters": {"source": "GUI"},
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_rpc_reinitialize_without_yes_is_a_confirmation_error() {
+    // Arrange — the other member of the narrowed set.
+    let actions = vec![Action::rpc(Some("Device"), "reinitialize", Some(json!({})))];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "reinitialize".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &RPC_GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "reinitialize is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "reinitialize",
+                "xpath": "Device",
+                "parameters": {},
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_dry_run_without_show_secrets_redacts_the_secret_value() {
+    // Arrange — a `setValue` under a secret-suffixed xpath carries the secret
+    // as `parameters.value`, which key-suffix redaction cannot see.
+    let actions = vec![Action::set_value(
+        "Device/WiFi/SSIDs/SSID[Alias=\"PRIV1\"]/KeyPassphrase",
+        json!("hunter2"),
+    )];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "wifi set".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "setValue",
+                "xpath": "Device/WiFi/SSIDs/SSID[Alias=\"PRIV1\"]/KeyPassphrase",
+                "parameters": {"value": "***"},
+            }],
+        })))
+    );
+}
+
+#[test]
+fn test_write_gate_dry_run_with_show_secrets_keeps_the_secret_value() {
+    // Arrange — `--show-secrets` is the explicit opt-in to the real value.
+    let actions = vec![Action::set_value(
+        "Device/WiFi/SSIDs/SSID[Alias=\"PRIV1\"]/KeyPassphrase",
+        json!("hunter2"),
+    )];
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "wifi set".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Reveal,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "setValue",
+                "xpath": "Device/WiFi/SSIDs/SSID[Alias=\"PRIV1\"]/KeyPassphrase",
+                "parameters": {"value": "hunter2"},
+            }],
+        })))
     );
 }
 
@@ -4276,6 +4441,59 @@ fn test_host_ipv4_empty_is_a_protocol_error() {
         error,
         Some(CliError::Api(ApiError::Protocol(
             "host has no IPv4 address".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_phys_address_returns_the_address() {
+    // Arrange
+    let host = Device {
+        phys_address: Some("AA:BB:CC:00:00:01".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let address = host_phys_address(&host);
+
+    // Assert
+    assert_eq!(address, Ok("AA:BB:CC:00:00:01"));
+}
+
+#[test]
+fn test_host_phys_address_missing_is_a_protocol_error() {
+    // Arrange — a resolved host without `PhysAddress` must never send an empty
+    // `Chaddr`.
+    let host = Device::default();
+
+    // Act
+    let error = host_phys_address(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no physical address".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_phys_address_empty_is_a_protocol_error() {
+    // Arrange — an empty address is the other sentinel boundary.
+    let host = Device {
+        phys_address: Some(String::new()),
+        ..Device::default()
+    };
+
+    // Act
+    let error = host_phys_address(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no physical address".to_owned()
         )))
     );
 }
@@ -5441,6 +5659,8 @@ fn test_write_gate_forced_confirmation_without_yes_blocks_a_safe_method() {
         yes: false,
         what: "password change".to_owned(),
         requires_confirmation: true,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 
@@ -5478,6 +5698,8 @@ fn test_write_gate_confirmation_redacts_nested_secret_keys_at_every_depth() {
         yes: false,
         what: "set".to_owned(),
         requires_confirmation: true,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 
@@ -5514,6 +5736,8 @@ fn test_write_gate_forced_confirmation_with_yes_passes() {
         yes: true,
         what: "password change".to_owned(),
         requires_confirmation: true,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 
@@ -5533,6 +5757,8 @@ fn test_write_gate_forced_confirmation_dry_run_previews_before_the_yes_check() {
         yes: false,
         what: "factory reset".to_owned(),
         requires_confirmation: true,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
         kind: WriteKind::Other,
     };
 

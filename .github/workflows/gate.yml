@@ -15,6 +15,23 @@ jobs:
         run: cargo fmt --all --check
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Refuse a live-reboot test
+        # PARITY.md §8 item 10: no agent-run test may reboot the modem. Every
+        # reboot reference under crates/ must be a mock or a --dry-run shape; the
+        # only live reboot path is the operator runbook. This is fail-closed:
+        # grep status 0 (a match) fails the step, status 1 (no match) passes, and
+        # any other status (unreadable tree, bad pattern) also fails.
+        run: |
+          if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then
+            echo 'live-reboot identifier found under crates/; PARITY.md §8 item 10 forbids it' >&2
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "live-reboot grep failed with status $status" >&2
+              exit "$status"
+            fi
+          fi
 
   docs:
     runs-on: ubuntu-24.04
