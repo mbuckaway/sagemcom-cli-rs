@@ -7,7 +7,7 @@
 | Milestone | `M5` |
 | Size | L (10 tasks) |
 | Owner role(s) | `tdd-rust-writer`; operator (RT89 live proof only) |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re8-cli-writes` |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE8, §4 RE8, §4.0 (`RFR-39`, `RFR-40`, `RFR-41`–`RFR-50`, `RFR-53`, `RFR-59`, `RFR-7`); `PARITY.md` §4.2, §4.3, §4.4, §4.5, §5.5; `DESIGN.md` §12.3, §12.4, §15.4 |
 
@@ -330,40 +330,46 @@ this epic does not run it.
 
 `RE8.P1` Exit:
 
-- [ ] Every §4.5 write and §4.2 raw-write row has a test.
-- [ ] A test asserts zero HTTP requests on `--dry-run`.
-- [ ] Exit 6 is asserted for each destructive path.
+- [x] Every §4.5 write and §4.2 raw-write row has a test.
+- [x] A test asserts zero HTTP requests on `--dry-run`.
+- [x] Exit 6 is asserted for each destructive path.
 
 `RE8.P2` Exit:
 
-- [ ] Every write leaf in §4.3 has a test.
-- [ ] Destructive leaves exit 6 without `--yes`.
-- [ ] No task executes a live action.
+- [x] Every write leaf in §4.3 has a test.
+- [x] Destructive leaves exit 6 without `--yes`.
+- [x] No task executes a live action.
 
 `RE8.P3` Exit:
 
-- [ ] The mocked test asserts one action and zero live sends.
-- [ ] The operator transcript is recorded or the cutover blocker stands.
-- [ ] `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
+- [x] The mocked test asserts one action and zero live sends.
+- [x] The operator transcript is recorded or the cutover blocker stands.
+- [x] `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
 
 Reboot testing is deferred until all epics are complete and the operator is onsite. No agent executes
 `system reboot --yes` or `rpc … reboot --yes`; no live reboot test file is created.
 
 Status line: `2026-12-06 — RE8 pending; live reboot remains operator-only and unexecuted.`
+`2026-12-08 — RE8 tasks RT80–RT89 green; 999 unit / 230 functional / 1 doc test; 97.92 % lines /
+94.29 % branches (sagemcom-cli crate, merged unit+functional); 71 fixtures; mocked reboot only; live
+reboot deferred until all epics complete and the operator is onsite; PR pending.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: system reboot --dry-run body — the plan fixes the action shape
-  (method reboot, xpath Device, parameters.source GUI) but not the exact stdout wrapper beyond
-  {dry_run:true,actions:[…]} — options: use the RT06 probe's literal output, or the CLI's generic
-  dry-run renderer — evidence: cli.py:1619-1625, docs/spikes/06-reboot-dry-run.md.` Fallback: RT06's
-  literal shape; record the choice.
-- `OPEN: destructive-method set for batch — DESIGN.md §12.4 names deleteChild, reboot, reinitialize;
-  the plan's RT82 says "destructive actions" without listing — options: the three named methods, or
-  also factory-reset aliases — evidence: DESIGN.md §12.4, cli.py:442-462.` Fallback: the three named
-  methods; record the decision.
+- `Closed — system reboot --dry-run body — the plan fixed the action shape (method reboot, xpath
+  Device, parameters.source GUI) but not the exact stdout wrapper beyond {dry_run:true,actions:[…]} —
+  evidence: cli.py:1619-1625, docs/spikes/06-reboot-dry-run.md.` Decision: RT06's literal 96-byte
+  shape — the single-line `{"dry_run":true,"actions":[{"method":"reboot","xpath":"Device",
+  "parameters":{"source":"GUI"}}]}` payload plus its trailing newline (95 + 1 bytes).
+  `test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing` byte-compares it, and the
+  generic `{dry_run:true,actions:[…]}` renderer is not used for this leaf.
+- `Closed — destructive-method set for batch — DESIGN.md §12.4 names deleteChild, reboot, reinitialize;
+  RT82 said "destructive actions" without listing — evidence: DESIGN.md §12.4, cli.py:442-462.`
+  Decision: the three named methods, in one predicate (`commands.rs::is_destructive`); no
+  factory-reset alias is added. `system password` gates through `requires_confirmation`, not the
+  method set, because `changeClearPassword` is not destructive (`cli.py:1643-1664`).
 
 **Risks**
 

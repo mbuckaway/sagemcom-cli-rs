@@ -15,21 +15,22 @@ use serde_json::{Value, json};
 
 use super::{
     DdnsSetOptions, DhcpSetOptions, DiagProbe, PortfwAddOptions, WifiRadioSetOptions,
-    WifiSetOptions, WriteGate, accounts_rows, action_error, action_method, apply_tail, arp_rows,
-    command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
-    dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
-    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row,
-    factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
-    firewall_ping_action, firewall_row, host_row, host_uid, hosts_read_options, info_row,
-    interface_reference, interface_uid_xpath, is_destructive, is_ipv4_literal, is_truthy, lan_row,
-    leds_row, leds_set_action, list, mac_for_reservation, multi_value, next_portfw_number,
+    WifiSetOptions, WriteGate, WriteKind, accounts_rows, action_error, action_method, apply_tail,
+    arp_rows, command_row, command_rows_in, ddns_row, ddns_set_actions, describe_row,
+    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
+    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
+    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    firewall_ping_action, firewall_row, host_ipv4, host_row, host_uid, hosts_read_options,
+    info_row, interface_reference, interface_uid_xpath, is_destructive, is_ipv4_literal, is_truthy,
+    lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value, next_portfw_number,
     outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value, password_action,
     pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str, quote_predicate,
-    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, reference_tail,
-    reservation_xpath, reserve_action, resolve_host, resolve_wifi, run_paths, scalars,
-    static_addresses_xpath, status_row, summarize, unwrap_single, upnp_off_actions,
-    upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows, wifi_radio_rows, wifi_rows,
-    wifi_set_actions, wire_hosts, write_gate, write_payload, write_private_file,
+    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, redact_xpath_secrets,
+    reference_tail, reservation_xpath, reserve_action, resolve_host, resolve_wifi, run_paths,
+    scalars, static_addresses_xpath, status_row, summarize, unwrap_single, upnp_off_actions,
+    upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows, wifi_identity,
+    wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts, write_gate, write_payload,
+    write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 
@@ -1486,6 +1487,52 @@ fn test_resolve_wifi_matches_the_ssid_name() {
 
     // Assert
     assert_eq!(resolved, Ok(rows[0].clone()));
+}
+
+#[test]
+fn test_wifi_identity_returns_the_alias() {
+    // Arrange
+    let row = json!({"alias": "WL_PRIV_5G"});
+
+    // Act
+    let alias = wifi_identity(&row, "alias", "alias");
+
+    // Assert
+    assert_eq!(alias, Ok("WL_PRIV_5G"));
+}
+
+#[test]
+fn test_wifi_identity_missing_is_a_protocol_error() {
+    // Arrange — a null field is the projected sentinel, not an alias.
+    let row = json!({"alias": null});
+
+    // Act
+    let error = wifi_identity(&row, "alias", "alias").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "wifi network has no alias".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_wifi_identity_empty_is_a_protocol_error() {
+    // Arrange — an empty string is the other sentinel boundary.
+    let row = json!({"ap": ""});
+
+    // Act
+    let error = wifi_identity(&row, "ap", "access-point alias").err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "wifi network has no access-point alias".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -3010,10 +3057,6 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
     ("system accounts", "test_cli_system_accounts"),
 ];
 
-/// Set the write leaves that are not registered yet; RE8.P3 registers them
-/// all, so the table is empty.
-const UNREGISTERED_WRITE_LEAVES: [&str; 0] = [];
-
 /// Map every registered write leaf to the functional test that proves it
 /// (`PARITY.md` §4.2, §4.3).
 const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
@@ -3096,7 +3139,7 @@ const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
     ),
     (
         "system reboot",
-        "test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing",
+        "test_cli_system_reboot_with_yes_sends_one_reboot_action",
     ),
     (
         "system factory-reset",
@@ -3182,25 +3225,24 @@ fn test_commands_leaf_rows_lists_every_read_leaf() {
     assert_eq!(registered, expected);
 }
 
+/// Return the registered write leaves of the clap tree, sorted.
+fn registered_write_leaves() -> Vec<String> {
+    let mut registered: Vec<String> = leaf_paths()
+        .into_iter()
+        .filter(|path| WRITE_LEAVES.contains(&path.as_str()))
+        .collect();
+    registered.sort();
+    registered
+}
+
 #[test]
 fn test_commands_leaf_rows_lists_every_registered_write_leaf() {
     // Arrange
-    let mut expected: Vec<String> = WRITE_LEAVES
-        .iter()
-        .copied()
-        .filter(|leaf| !UNREGISTERED_WRITE_LEAVES.contains(leaf))
-        .map(str::to_owned)
-        .collect();
+    let mut expected: Vec<String> = WRITE_LEAVES.iter().map(|leaf| (*leaf).to_owned()).collect();
     expected.sort();
 
-    // Act
-    let mut registered: Vec<String> = WRITE_LEAVES
-        .iter()
-        .copied()
-        .filter(|leaf| leaf_paths().iter().any(|path| path == leaf))
-        .map(str::to_owned)
-        .collect();
-    registered.sort();
+    // Act — the clap tree is the source of truth, not the table itself.
+    let registered = registered_write_leaves();
 
     // Assert
     assert_eq!(registered, expected);
@@ -3229,14 +3271,8 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
 
 #[test]
 fn test_write_leaf_table_covers_every_registered_write_leaf() {
-    // Arrange
-    let mut expected: Vec<String> = WRITE_LEAVES
-        .iter()
-        .copied()
-        .filter(|leaf| !UNREGISTERED_WRITE_LEAVES.contains(leaf))
-        .map(str::to_owned)
-        .collect();
-    expected.sort();
+    // Arrange — the unit table must equal the leaves the clap tree registers.
+    let expected = registered_write_leaves();
 
     // Act
     let mut mapped: Vec<String> = WRITE_LEAF_TESTS
@@ -3711,6 +3747,7 @@ fn test_write_gate_dry_run_previews_before_the_yes_check() {
         yes: false,
         what: "delete".to_owned(),
         requires_confirmation: false,
+        kind: WriteKind::Delete,
     };
 
     // Act
@@ -3738,6 +3775,7 @@ fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
         yes: false,
         what: "delete".to_owned(),
         requires_confirmation: false,
+        kind: WriteKind::Delete,
     };
 
     // Act
@@ -3749,10 +3787,10 @@ fn test_write_gate_destructive_action_without_yes_is_a_confirmation_error() {
         Err(CliError::Confirmation {
             message: "delete is destructive; re-run with --yes (or --dry-run to preview)"
                 .to_owned(),
-            actions: json!([{
+            actions: Some(json!([{
                 "method": "deleteChild",
                 "xpath": "Device/NAT/PortMappings/PortMapping",
-            }]),
+            }])),
         })
     );
 }
@@ -3770,6 +3808,7 @@ fn test_write_gate_destructive_action_with_yes_passes() {
         yes: true,
         what: "reboot".to_owned(),
         requires_confirmation: false,
+        kind: WriteKind::Other,
     };
 
     // Act
@@ -3788,6 +3827,7 @@ fn test_write_gate_non_destructive_action_without_yes_passes() {
         yes: false,
         what: "set".to_owned(),
         requires_confirmation: false,
+        kind: WriteKind::Other,
     };
 
     // Act
@@ -3804,11 +3844,13 @@ fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error(
         Action::set_value("Device/Firewall/Config", json!("HIGH")),
         Action::delete_child("Device/NAT/PortMappings/PortMapping"),
     ];
+    // The kind, not the label, selects the batch message.
     let gate = WriteGate {
         dry_run: false,
         yes: false,
-        what: "batch".to_owned(),
+        what: "mixed batch".to_owned(),
         requires_confirmation: false,
+        kind: WriteKind::Batch,
     };
 
     // Act
@@ -3819,7 +3861,7 @@ fn test_write_gate_batch_destructive_action_without_yes_is_a_confirmation_error(
         result,
         Err(CliError::Confirmation {
             message: "batch contains destructive actions; re-run with --yes".to_owned(),
-            actions: Value::Null,
+            actions: None,
         })
     );
 }
@@ -4182,6 +4224,58 @@ fn test_host_uid_missing_is_a_protocol_error() {
         error,
         Some(CliError::Api(ApiError::Protocol(
             "host has no uid".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_ipv4_returns_the_address() {
+    // Arrange
+    let host = Device {
+        ip_address: Some("192.0.2.10".to_owned()),
+        ..Device::default()
+    };
+
+    // Act
+    let address = host_ipv4(&host);
+
+    // Assert
+    assert_eq!(address, Ok("192.0.2.10"));
+}
+
+#[test]
+fn test_host_ipv4_missing_is_a_protocol_error() {
+    // Arrange
+    let host = Device::default();
+
+    // Act
+    let error = host_ipv4(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no IPv4 address".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn test_host_ipv4_empty_is_a_protocol_error() {
+    // Arrange — an empty address is the other sentinel boundary.
+    let host = Device {
+        ip_address: Some(String::new()),
+        ..Device::default()
+    };
+
+    // Act
+    let error = host_ipv4(&host).err();
+
+    // Assert
+    assert_eq!(
+        error,
+        Some(CliError::Api(ApiError::Protocol(
+            "host has no IPv4 address".to_owned()
         )))
     );
 }
@@ -5347,6 +5441,44 @@ fn test_write_gate_forced_confirmation_without_yes_blocks_a_safe_method() {
         yes: false,
         what: "password change".to_owned(),
         requires_confirmation: true,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert — the confirmation envelope never carries a cleartext secret.
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "password change is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "changeClearPassword",
+                "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
+                "parameters": {"OldPassword": "***", "NewPassword": "***"},
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_confirmation_redacts_nested_secret_keys_at_every_depth() {
+    // Arrange — a secret key must be redacted inside a nested object and array.
+    let actions = vec![Action::rpc(
+        Some("Device"),
+        "set",
+        Some(json!({
+            "Profile": {"Password": "p", "Tokens": [{"Token": "t"}]},
+            "Keep": "v",
+        })),
+    )];
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "set".to_owned(),
+        requires_confirmation: true,
+        kind: WriteKind::Other,
     };
 
     // Act
@@ -5356,13 +5488,15 @@ fn test_write_gate_forced_confirmation_without_yes_blocks_a_safe_method() {
     assert_eq!(
         result,
         Err(CliError::Confirmation {
-            message: "password change is destructive; re-run with --yes (or --dry-run to preview)"
-                .to_owned(),
-            actions: json!([{
-                "method": "changeClearPassword",
-                "xpath": "Device/UserAccounts/Users/User[Login=\"admin\"]",
-                "parameters": {"OldPassword": "old", "NewPassword": "new"},
-            }]),
+            message: "set is destructive; re-run with --yes (or --dry-run to preview)".to_owned(),
+            actions: Some(json!([{
+                "method": "set",
+                "xpath": "Device",
+                "parameters": {
+                    "Profile": {"Password": "***", "Tokens": [{"Token": "***"}]},
+                    "Keep": "v",
+                },
+            }])),
         })
     );
 }
@@ -5380,6 +5514,7 @@ fn test_write_gate_forced_confirmation_with_yes_passes() {
         yes: true,
         what: "password change".to_owned(),
         requires_confirmation: true,
+        kind: WriteKind::Other,
     };
 
     // Act
@@ -5398,6 +5533,7 @@ fn test_write_gate_forced_confirmation_dry_run_previews_before_the_yes_check() {
         yes: false,
         what: "factory reset".to_owned(),
         requires_confirmation: true,
+        kind: WriteKind::Other,
     };
 
     // Act
@@ -5415,4 +5551,45 @@ fn test_write_gate_forced_confirmation_dry_run_previews_before_the_yes_check() {
             }],
         })))
     );
+}
+
+#[test]
+fn test_redact_xpath_secrets_handles_every_action_shape() {
+    // Arrange — every `continue` arm and both secret-value branches.
+    let mut actions = json!([
+        "not an action",
+        {"method": "deleteChild", "xpath": "Device/NAT/PortMappings"},
+        {"method": "setValue", "xpath": "Device/Firewall/Config", "parameters": {"value": "keep"}},
+        {"method": "setValue", "xpath": "Device/Users/User/Password"},
+        {"method": "setValue", "xpath": "Device/Users/User/Secret", "parameters": {}},
+        {"method": "setValue", "xpath": "Device/Users/User/Key", "parameters": {"value": "hide"}},
+    ]);
+
+    // Act
+    redact_xpath_secrets(&mut actions);
+
+    // Assert
+    assert_eq!(
+        actions,
+        json!([
+            "not an action",
+            {"method": "deleteChild", "xpath": "Device/NAT/PortMappings"},
+            {"method": "setValue", "xpath": "Device/Firewall/Config", "parameters": {"value": "keep"}},
+            {"method": "setValue", "xpath": "Device/Users/User/Password"},
+            {"method": "setValue", "xpath": "Device/Users/User/Secret", "parameters": {}},
+            {"method": "setValue", "xpath": "Device/Users/User/Key", "parameters": {"value": "***"}},
+        ])
+    );
+}
+
+#[test]
+fn test_redact_xpath_secrets_ignores_a_non_array() {
+    // Arrange — the serializer always returns an array; the guard stays typed.
+    let mut value = json!("not an action list");
+
+    // Act
+    redact_xpath_secrets(&mut value);
+
+    // Assert
+    assert_eq!(value, json!("not an action list"));
 }

@@ -1632,7 +1632,7 @@ fn test_confirmation_message_is_as_is() {
     // Arrange
     let error = CliError::Confirmation {
         message: "this action is destructive; re-run with --yes".to_owned(),
-        actions: json!([{"method": "deleteChild"}]),
+        actions: Some(json!([{"method": "deleteChild"}])),
     };
 
     // Act
@@ -3059,6 +3059,18 @@ fn test_cli_diag_dhcp_servers_parses() -> Result<(), Box<dyn std::error::Error>>
         }
     ));
     Ok(())
+}
+
+#[test]
+fn test_hidden_value_debug_is_redacted() {
+    // Arrange
+    let value = HiddenValue::from("clear-secret");
+
+    // Act
+    let debug = format!("{value:?}");
+
+    // Assert
+    assert_eq!(debug, "<redacted>");
 }
 
 #[test]

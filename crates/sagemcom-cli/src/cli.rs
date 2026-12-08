@@ -1300,7 +1300,10 @@ pub enum CliError {
         /// Set the message that explains the missing confirmation.
         message: String,
         /// Hold the actions that the confirmed run would send.
-        actions: Value,
+        ///
+        /// The oracle's batch confirmation carries none, so the envelope omits
+        /// the key without a null sentinel.
+        actions: Option<Value>,
     },
     /// Report that a named entity does not exist.
     #[error("no {what} matching '{ident}'")]

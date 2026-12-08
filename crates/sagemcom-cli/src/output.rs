@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 use crate::cli::{CliError, Format};
 
 /// Set the text that replaces a secret value.
-const REDACTED: &str = "***";
+pub(crate) const REDACTED: &str = "***";
 
 /// List the key suffixes that name a secret, lower case.
 const SECRET_SUFFIXES: [&str; 7] = [

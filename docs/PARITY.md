@@ -105,8 +105,8 @@ not part of the oracle contract; it is recorded so a re-capture can be reproduce
   commit SHAs above plus the module SHA-256 values below; `docs/source-inventory.md` is the
   human-readable index of the same tree.
 - Fixture root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`).
-- Fixture manifest: `fixtures/python-sagemcom-api/manifest.json` exists and verifies 50 fixtures
-  (11 oracle + 38 synthesized + 1 live-readonly; schema 1, both pins, per-fixture
+- Fixture manifest: `fixtures/python-sagemcom-api/manifest.json` exists and verifies 71 fixtures
+  (11 oracle + 59 synthesized + 1 live-readonly; schema 1, both pins, per-fixture
   SHA-256/bytes/kind/capture/source assertion). §5.1 and §8 record the same.
 - Source module hashes at the pin (SHA-256, computed 2026-12-05):
 
@@ -205,14 +205,14 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | | Count |
 |---|---:|
 | Oracle rows | 156 |
-| `match` | 101 |
+| `match` | 138 |
 | `fixed` | 5 |
 | `mismatch` | 0 |
-| `unverified` | **50** |
+| `unverified` | **13** |
 | CLI leaf commands | 70 |
 | CLI groups | 10 |
 | API public methods | 15 |
-| Committed fixtures | 50 |
+| Committed fixtures | 71 |
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
@@ -228,9 +228,14 @@ rows: the eleven §4.4 output/exit/flag rows to `match`, the session cache to `f
 43 rows on 2026-12-07: the ten §4.1 groups, the 16 top-level read leaves and the 17 §4.3 read
 leaves. `paths` is recorded as `fixed` under `RD-9` rather than `match`: the catalog is not bundled,
 so the row's contract narrows to the typed refusal (exit 4). Every flipped row names an in-gate
-test; the CLI read fixtures are synthesized and each row records `oracle: false`. The totals are now
-101 `match`, 5 `fixed` and 50 `unverified`. Each row's named tests run in the `-P unit` or declared
-`-P functional` gate and are green in its epic PR.
+test; the CLI read fixtures are synthesized and each row records `oracle: false`.
+RE8 (RT80–RT89) promoted 37 rows on 2026-12-08: the five §4.2 write leaves, 29 of the 30
+§4.3 write leaves, the two §4.4 write gates and the §4.5 `rpc` row. `system reboot` stays `unverified`
+because only its mocked test exists; the live reboot is operator-only and deferred until all epics
+are complete and the operator is onsite (§5.5, §7.3). Every flipped row names an in-gate test; the
+write fixtures are synthesized `--dry-run` action shapes (`[D]`, `oracle: false`). The totals are now
+138 `match`, 5 `fixed` and 13 `unverified` (12 API rows and `system reboot`). Each row's named tests
+run in the `-P unit` or declared `-P functional` gate and are green in its epic PR.
 
 ---
 
@@ -347,9 +352,9 @@ rows are the wire objects, with the `hosts` rows and the non-raw `wan` row the o
 from a typed model before rendering.
 
 A `rust_target` names the symbol that implements the row: a `run_*` handler in `commands.rs`, or the
-`clap` subcommand enum in `cli.rs` for a group. A write leaf's handler lands with its RE8 task, so
-its cell names the planned `run_*` symbol and the row stays `unverified` until that test is in the
-gate.
+`clap` subcommand enum in `cli.rs` for a group. Every write leaf's handler landed with RE8, so each
+write cell names the implemented `run_*` symbol and each `rust_tests` cell names a test that is in
+the gate (no planned names remain).
 
 ### 4.1 The 10 groups
 
@@ -358,16 +363,16 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | host | `host` group: 4 leaves (`show`, `rename`, `set-type`, `forget`); resolves an ID as uid, MAC, IP, friendly name, or host name, preferring active | `cli.py:617 host_grp`, `:601-614 resolve_host`; pin: `ST:88` (subset only) | `cli.rs::HostCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:49` pins resolution for `host rename`; the group registration, the help listing and the `--help` exit are pinned by the three named tests. Only `host show` is read; the other three leaves stay RE8. |
-| cli | wifi | `wifi` group: 9 leaves (`list`, `show`, `set`, `radios`, `radio-set`, `clients`, `wps`, `scan`, `neighbors`) | `cli.py:709 wifi_grp`; pin: `ST:88` (subset only) | `cli.rs::WifiCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:100` pins redaction on `wifi show`; registration and `--help` are pinned by the three named tests. The five read leaves are `match`; the four write leaves stay RE8. |
-| cli | dhcp | `dhcp` group: 5 leaves (`leases`, `reservations`, `reserve`, `unreserve`, `set`) over pool alias `DEFAULT_POOL` | `cli.py:999 dhcp_grp`, `:959 POOL`; pin: `ST:88` (subset only) | `cli.rs::DhcpCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the pool alias is an oracle constant. `leases`/`reservations` are read, the three writes stay RE8. |
-| cli | portfw | `portfw` group: 5 leaves (`list`, `add`, `rm`, `enable`, `disable`) over `Device/NAT/PortMappings` | `cli.py:1143 portfw_grp`, `:1115 PM`; pin: `ST:88` (subset only) | `cli.rs::PortfwCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `ST:88` asserts `portfw add` exists; registration and `--help` are pinned by the three named tests. Only `list` is read; the four writes stay RE8. |
-| cli | dmz | `dmz` group: 3 leaves (`show`, `set`, `off`) over `PortMapping[Service="DMZ"]` | `cli.py:1237 dmz_grp`, `:1234 DMZ`; pin: `ST:88` (subset only) | `cli.rs::DmzCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set`/`off` stay RE8. |
-| cli | firewall | `firewall` group: 3 leaves (`show`, `level`, `ping`) | `cli.py:1278 firewall_grp`; pin: `ST:88` (subset only) | `cli.rs::FirewallCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `level`/`ping` stay RE8. |
-| cli | ddns | `ddns` group: 2 leaves (`show`, `set`) | `cli.py:1355 ddns_grp`; pin: `ST:88` (subset only) | `cli.rs::DdnsCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set` stays RE8. |
-| cli | upnp | `upnp` group: 3 leaves (`show`, `on`, `off`) | `cli.py:1405 upnp_grp`; pin: `ST:88` (subset only) | `cli.rs::UpnpCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `on`/`off` stay RE8. |
-| cli | diag | `diag` group: 8 leaves (`ping`, `traceroute`, `nslookup`, `arping`, `dhcp-servers`, `arp`, `speedtest`, `speedtest-results`) | `cli.py:1504 diag_grp`; pin: `ST:88` (subset only) | `cli.rs::DiagCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the RPC names are enumerated at `cli.py:427-429`. `arp`/`speedtest-results` are read; the other six are writes (RE8). |
-| cli | system | `system` group: 5 leaves (`reboot`, `factory-reset`, `password`, `logs`, `accounts`) | `cli.py:1614 system_grp`; pin: `ST:88` (subset only); `ST:61` pins `system reboot` | `cli.rs::SystemCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T] [O]` registration and `--help` are pinned by the three named tests; `system reboot` live is operator-only. `logs`/`accounts` are read; the three destructive leaves stay RE8. |
+| cli | host | `host` group: 4 leaves (`show`, `rename`, `set-type`, `forget`); resolves an ID as uid, MAC, IP, friendly name, or host name, preferring active | `cli.py:617 host_grp`, `:601-614 resolve_host`; pin: `ST:88` (subset only) | `cli.rs::HostCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:49` pins resolution for `host rename`; the group registration, the help listing and the `--help` exit are pinned by the three named tests. Only `host show` is read; the three write leaves are `match` via RE8 (2026-12-08). |
+| cli | wifi | `wifi` group: 9 leaves (`list`, `show`, `set`, `radios`, `radio-set`, `clients`, `wps`, `scan`, `neighbors`) | `cli.py:709 wifi_grp`; pin: `ST:88` (subset only) | `cli.rs::WifiCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T]` `ST:100` pins redaction on `wifi show`; registration and `--help` are pinned by the three named tests. The five read leaves and the four write leaves are all `match`. |
+| cli | dhcp | `dhcp` group: 5 leaves (`leases`, `reservations`, `reserve`, `unreserve`, `set`) over pool alias `DEFAULT_POOL` | `cli.py:999 dhcp_grp`, `:959 POOL`; pin: `ST:88` (subset only) | `cli.rs::DhcpCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the pool alias is an oracle constant. `leases`/`reservations` are read; the three write leaves are `match` via RE8. |
+| cli | portfw | `portfw` group: 5 leaves (`list`, `add`, `rm`, `enable`, `disable`) over `Device/NAT/PortMappings` | `cli.py:1143 portfw_grp`, `:1115 PM`; pin: `ST:88` (subset only) | `cli.rs::PortfwCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `ST:88` asserts `portfw add` exists; registration and `--help` are pinned by the three named tests. Only `list` is read; the four write leaves are `match` via RE8. |
+| cli | dmz | `dmz` group: 3 leaves (`show`, `set`, `off`) over `PortMapping[Service="DMZ"]` | `cli.py:1237 dmz_grp`, `:1234 DMZ`; pin: `ST:88` (subset only) | `cli.rs::DmzCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set`/`off` are `match` via RE8. |
+| cli | firewall | `firewall` group: 3 leaves (`show`, `level`, `ping`) | `cli.py:1278 firewall_grp`; pin: `ST:88` (subset only) | `cli.rs::FirewallCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `level`/`ping` are `match` via RE8. |
+| cli | ddns | `ddns` group: 2 leaves (`show`, `set`) | `cli.py:1355 ddns_grp`; pin: `ST:88` (subset only) | `cli.rs::DdnsCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `set` is `match` via RE8. |
+| cli | upnp | `upnp` group: 3 leaves (`show`, `on`, `off`) | `cli.py:1405 upnp_grp`; pin: `ST:88` (subset only) | `cli.rs::UpnpCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests. `show` is read; `on`/`off` are `match` via RE8. |
+| cli | diag | `diag` group: 8 leaves (`ping`, `traceroute`, `nslookup`, `arping`, `dhcp-servers`, `arp`, `speedtest`, `speedtest-results`) | `cli.py:1504 diag_grp`; pin: `ST:88` (subset only) | `cli.rs::DiagCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | Registration and `--help` are pinned by the three named tests; the RPC names are enumerated at `cli.py:427-429`. `arp`/`speedtest-results` are read; the six write leaves are `match` via RE8. |
+| cli | system | `system` group: 5 leaves (`reboot`, `factory-reset`, `password`, `logs`, `accounts`) | `cli.py:1614 system_grp`; pin: `ST:88` (subset only); `ST:61` pins `system reboot` | `cli.rs::SystemCommand` | `-P unit: test_clap_tree_registers_ten_groups`; `-P functional: test_cli_root_help_lists_ten_groups`; `-P functional: test_cli_group_help_exits_zero` | semantic | match | `[T] [O]` registration and `--help` are pinned by the three named tests; `system reboot` live is operator-only. `logs`/`accounts` are read; the three destructive leaves are `match` via RE8, except `system reboot`, which stays `unverified` until the operator records the live transcript. |
 | **Total** | **10 groups** | — | — | — | — | — | **10 match / 0 unverified** | Every group is registered in the `clap` tree and its `--help` exits zero. Groups are completeness rows; the read-leaf behaviour contracts are in §4.2/§4.3. |
 
 ### 4.2 Top-level leaf commands (23)
@@ -379,11 +384,11 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | raw | `get XPATH...` → one value, or `{xpath: value}` for several; multi-match predicate returns a list | `cli.py:319 get_cmd`; pin: `ST:32 test_get_scalar`, `ST:70 test_router_error_exit_code` | `cli.rs::run_get` | `-P functional: test_cli_get_single_xpath`; `-P functional: test_cli_get_multi_xpaths`; `-P functional: test_cli_get_predicate_returns_a_list`; `-P functional: test_cli_get_single_router_error_exits_four` | semantic | match | `[T] [C]`; arbitrary router JSON can contain floats; the scalar `UpTime` case is byte-checkable. The committed `cli_get_*.json` fixtures are synthesized (`oracle: false`). |
 | cli | raw | `tree XPATH -d N` → shape-only summary (`{N keys}`, `[N items]`, first item) | `cli.py:335 tree_cmd`, `output.py:145-161 summarize`; pin: none | `commands.rs::run_tree` | `-P functional: test_cli_tree_default_depth`; `-P functional: test_cli_tree_deeper_depth_expands_one_more_level`; `-P functional: test_cli_tree_never_dumps_values_below_the_cut`; `-P functional: test_cli_tree_router_error_exits_four` | semantic | match | `[C]`; the defaults are transcribed from the pin — `xpath=Device`, `depth=1` (`cli.py:335-342`); the summary strings are Python-specific (`output.py:149-160`). Fixture `cli_tree.json` is synthesized (`oracle: false`). |
 | cli | raw | `describe XPATH...` → value/type/writable/kind/enum/min/max/pattern/default | `cli.py:344 describe_cmd`; pin: `ST:82 test_describe` | `commands.rs::run_describe` | `-P functional: test_cli_describe_single`; `-P functional: test_cli_describe_container_is_node_and_multi_is_a_list` | semantic | match | `[T] [C]`; the field list is transcribed from the pin (`xpath`, `value`, `type`, `writable`, `kind`, `enum`, `min-value`/`max-value`, `min-length`/`max-length`, `pattern`, `default`; `cli.py:344-374`); capability values may include floats. `cli_describe*.json` are synthesized (`oracle: false`). |
-| cli | raw | `set XPATH VALUE -t auto/str/int/bool/json [--dry-run]` → action or ack; `parse_value` semantics | `cli.py:376 set_cmd`, `:170-188 parse_value`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_set` | `-P functional: cli_set_dry_run`; `-P functional: cli_set_action` | semantic | unverified | `[T]` dry-run sends nothing; float repr unproven (RT04 corpus); promote after the corpus passes. |
-| cli | raw | `add XPATH VALUE_JSON [--uid] [--dry-run]` → `addChild` action or ack | `cli.py:395 add_cmd`; pin: none | `commands.rs::run_add` | `-P functional: cli_add_dry_run` | semantic | unverified | `[D]` action shape; no oracle test; float repr unproven (RT04 corpus); promote after the corpus passes. |
-| cli | raw | `delete XPATH [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:406 delete_cmd`; pin: none | `commands.rs::run_delete` | `-P functional: cli_delete_confirm` | byte | unverified | `[D]`; confirmation path `cli.py:134-140`. |
-| cli | raw | `rpc XPATH METHOD [KEY=VAL... or --json] [--dry-run] [--yes]` → RPC action or ack; `reboot`/`reinitialize` need `--yes` | `cli.py:416 rpc_cmd`; pin: none (client-level `SC:62` pins `reboot` source) | `commands.rs::run_rpc` | `-P functional: cli_rpc` | semantic | unverified | `[D]`; `reboot` parameters are forced to `{"source":"GUI"}` (`cli.py:435`, `sr_client.py:328-331`); float repr unproven (RT04 corpus); promote after the corpus passes. |
-| cli | raw | `batch FILE [--dry-run] [--yes]` → per-action results; destructive actions need `--yes` | `cli.py:442 batch_cmd`; pin: none | `commands.rs::run_batch` | `-P functional: cli_batch` | semantic | unverified | `[X]`; arbitrary action JSON and results; destructive gate `cli.py:459-460`. |
+| cli | raw | `set XPATH VALUE -t auto/str/int/bool/json [--dry-run]` → action or ack; `parse_value` semantics | `cli.py:376 set_cmd`, `:170-188 parse_value`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_set` | `-P functional: test_cli_set_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_set_auto_emits_a_json_literal`; `-P functional: test_cli_set_str_emits_a_string_set_value`; `-P functional: test_cli_set_bool_emits_a_boolean_set_value`; `-P functional: test_cli_set_int_emits_a_number_set_value`; `-P functional: test_cli_set_json_emits_an_object_set_value` | semantic | match | `[T] [D]` dry-run sends nothing (`ST:55`) and its fixture is compared (parsed JSON); RE8 RT80 asserts each `-t` type parses to the oracle value and `test_cli_set_invalid_bool_exits_two_and_sends_nothing` pins the usage error. Float repr stays unproven (RT04 corpus), so the tier stays `semantic`. |
+| cli | raw | `add XPATH VALUE_JSON [--uid] [--dry-run]` → `addChild` action or ack | `cli.py:395 add_cmd`; pin: none | `commands.rs::run_add` | `-P functional: test_cli_add_emits_an_add_child_action`; `-P functional: test_cli_add_with_uid_adds_the_uid_parameter`; `-P functional: test_cli_add_invalid_json_exits_two_and_sends_nothing` | semantic | match | `[D]` action shape; no oracle test. RE8 RT81 asserts the action, the optional `uid`, and the exit-2 zero-send path. Float repr unproven (RT04 corpus), so the tier stays `semantic`. |
+| cli | raw | `delete XPATH [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:406 delete_cmd`; pin: none | `commands.rs::run_delete` | `-P functional: test_cli_delete_dry_run_sends_nothing`; `-P functional: test_cli_delete_with_yes_sends_exactly_one_action`; `-P functional: test_cli_delete_without_yes_exits_six_and_sends_nothing` | byte | match | `[D]`; confirmation path `cli.py:134-140`. RE8 RT81 asserts the dry-run shape, the single send with `--yes` and the exit-6 zero-send refusal. |
+| cli | raw | `rpc XPATH METHOD [KEY=VAL... or --json] [--dry-run] [--yes]` → RPC action or ack; `reboot`/`reinitialize` need `--yes` | `cli.py:416 rpc_cmd`; pin: none (client-level `SC:62` pins `reboot` source) | `commands.rs::run_rpc` | `-P functional: test_cli_rpc_json_parameters`; `-P functional: test_cli_rpc_key_value_parameters`; `-P functional: test_cli_rpc_reboot_dry_run_sends_nothing`; `-P functional: test_cli_rpc_reboot_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_rpc_reinitialize_without_yes_exits_six_and_sends_nothing` | semantic | match | `[D] [O]`; RE8 RT82 asserts both parameter forms, the `{"source":"GUI"}` override in the dry-run fixture (`cli.py:435`, `sr_client.py:328-331`) and the `--yes` gate for `reboot`/`reinitialize`. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite. Float repr unproven (RT04 corpus), so the tier stays `semantic`. |
+| cli | raw | `batch FILE [--dry-run] [--yes]` → per-action results; destructive actions need `--yes` | `cli.py:442 batch_cmd`; pin: none | `commands.rs::run_batch` | `-P functional: test_cli_batch_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_batch_reports_per_action_outcomes`; `-P functional: test_cli_batch_mixed_with_yes_sends_one_batch`; `-P functional: test_cli_batch_destructive_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_batch_missing_file_exits_two_and_sends_nothing`; `-P functional: test_cli_batch_non_array_exits_two_and_sends_nothing` | semantic | match | `[D]`; arbitrary action JSON and results; RE8 RT82 proves per-action outcomes, the destructive gate (`cli.py:459-460`) and the two exit-2 input errors. |
 | cli | session | `login` → `{ok,host,user,session_id}` and caches the session | `cli.py:468 login_cmd`; pin: none (client `SC:8`) | `cli.rs::run_login` | `-P functional: test_login_output_bytes`; `-P functional: test_login_failed_exits_three_and_writes_no_cache` | byte | match | `[F]` a committed fake-modem functional fixture proves the byte surface; the live session id is cutover-only; output has no floats. RE6 RT66 runs both against the fake modem: the exact JSON plus newline is byte-compared, and a failed login exits 3 and writes no cache. |
 | cli | session | `logout` → `{ok:true}` and clears the cache | `cli.py:477 logout_cmd`; `sr_client.py:237-243 logout`; pin: none | `cli.rs::run_logout` | `-P functional: test_logout_clears_cache` | byte | match | `[F]` a committed fake-modem functional fixture proves the byte surface; the live session id is cutover-only. The legacy logout action has no source test. RE6 RT66 pins the output and the cache clear against the fake modem; RE7 Phase 0 aligns the failure path with saltrouter's client at the pin — a failed `logOut` is swallowed, the cache is cleared, and `{"ok":true}` exits 0 (`vendor/saltrouter-cli/src/saltrouter_cli/client.py:237-243`). |
 | cli | overview | `status` → device, uptime, WAN, fiber, Wi-Fi, clients, CPU/memory summary | `cli.py:515 status_cmd`; pin: none | `commands.rs::run_status` | `-P functional: test_cli_status` | semantic | match | `[C]`; contains `mem_used_pct = round(..., 1)` (`cli.py:541`) and temperature, so float condition (a) applies. `cli_status.json` is synthesized (`oracle: false`). |
@@ -396,8 +401,8 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | services | `time` → scalar `Device/Time` fields | `cli.py:1443 time_cmd`; pin: none | `commands.rs::run_time` | `-P functional: test_cli_time` | semantic | match | `[C]`; arbitrary scalars may include floats. `cli_time.json` is synthesized (`oracle: false`). |
 | cli | services | `voice` → `{lines[],ports[]}` from `Device/Services/VoiceServices` | `cli.py:1450 voice_cmd`; pin: none | `commands.rs::run_voice` | `-P functional: test_cli_voice` | semantic | match | `[C]`; projected strings/ints only. `cli_voice.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
 | cli | services | `usb` → `Device/USB` | `cli.py:1469 usb_cmd`; pin: none | `commands.rs::run_usb` | `-P functional: test_cli_usb` | semantic | match | `[C]`; arbitrary nested JSON. `cli_usb.json` is synthesized (`oracle: false`). |
-| cli | services | `leds [on/off]` → read `{power_saving,mode}` or set `LedPowerSaving` | `cli.py:1476 leds_cmd`; pin: none | `commands.rs::run_leds` | `-P functional: test_cli_leds_read_sends_no_write` | semantic | match | `[C]` read is read-only; the write is `[D]` (`set_action(..., mode == "off")`, `cli.py:1493`). `cli_leds.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| **Total** | **23 leaves** | — | — | — | — | — | **17 match / 1 fixed / 5 unverified** | 15 of the 16 read leaves and both session commands (`login`, `logout`) are `match`; `paths` is `fixed` under `RD-9`; `set`, `add`, `delete`, `rpc` and `batch` stay `unverified` until RE8. The fixture-backed read rows are synthesized (`oracle: false`) except the live-readonly `wan_ip_data.json`; `commands` and `paths` use no fixture. |
+| cli | services | `leds [on/off]` → read `{power_saving,mode}` or set `LedPowerSaving` | `cli.py:1476 leds_cmd`; pin: none | `commands.rs::run_leds` | `-P functional: test_cli_leds_read_sends_no_write`; `-P functional: test_cli_leds_on_sends_one_set_value`; `-P functional: test_cli_leds_on_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_leds_off_dry_run_matches_the_fixture_and_sends_nothing` | semantic | match | `[C] [D]` the read sends no write; RE8 RT87 asserts the write half (`set_action(..., mode == "off")`, `cli.py:1493`) and that both dry-runs send nothing. `cli_leds.json`, `cli_leds_on_dry_run.json` and `cli_leds_off_dry_run.json` are synthesized (`oracle: false`), so the tier is `semantic`: they prove the row's shape, not the oracle's bytes. |
+| **Total** | **23 leaves** | — | — | — | — | — | **22 match / 1 fixed / 0 unverified** | 15 of the 16 read leaves and both session commands (`login`, `logout`) are `match`; `paths` is `fixed` under `RD-9`; the five write leaves (`set`, `add`, `delete`, `rpc`, `batch`) are `match` via RE8 (2026-12-08); `rpc`'s live half stays operator-only. The fixture-backed read rows are synthesized (`oracle: false`) except the live-readonly `wan_ip_data.json`; `commands` and `paths` use no fixture. |
 
 ### 4.3 Group leaf commands (47)
 
@@ -406,10 +411,10 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | host | `host show IDENT` → full host object | `cli.py:622 host_show`; pin: none | `commands.rs::run_host_show` | `-P functional: test_cli_host_show`; `-P functional: test_cli_host_show_miss_exits_seven` | semantic | match | `[C]`; ID resolution `cli.py:601-614`; `ST:49` pins resolution only for `rename`; float repr unproven (RT04 corpus). `cli_host_show.json` is synthesized (`oracle: false`). |
-| cli | host | `host rename IDENT NAME [--dry-run]` → set `UserFriendlyName` or ack | `cli.py:630 host_rename`; pin: `ST:49 test_host_resolution_prefers_active` | `commands.rs::run_host_rename` | `-P functional: cli_host_rename` | byte | unverified | `[T] [D]`; the test asserts `--dry-run` contains `@uid="2"` (`ST:49-52`). |
-| cli | host | `host set-type IDENT TYPE [--dry-run]` → set `UserDeviceType` or ack | `cli.py:641 host_set_type`; pin: none | `commands.rs::run_host_set_type` | `-P functional: cli_host_set_type` | byte | unverified | `[D]`; no oracle test. |
-| cli | host | `host forget IDENT [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:652 host_forget`; pin: none | `commands.rs::run_host_forget` | `-P functional: cli_host_forget_confirm` | byte | unverified | `[D]`; confirmation `cli.py:134-140`. |
-| **Total** | **4 leaves** | — | — | — | — | — | **1 match / 3 unverified** | `host show` is read and `match`; the three writes wait for RE8. |
+| cli | host | `host rename IDENT NAME [--dry-run]` → set `UserFriendlyName` or ack | `cli.py:630 host_rename`; pin: `ST:49 test_host_resolution_prefers_active` | `commands.rs::run_host_rename` | `-P functional: test_cli_host_rename_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_host_rename_sets_the_friendly_name` | byte | match | `[T] [D]`; RE8 RT83 asserts the `UserFriendlyName` set and the dry-run fixture (which contains `@uid="2"`, `ST:49-52`) sends nothing. |
+| cli | host | `host set-type IDENT TYPE [--dry-run]` → set `UserDeviceType` or ack | `cli.py:641 host_set_type`; pin: none | `commands.rs::run_host_set_type` | `-P functional: test_cli_host_set_type_sets_the_device_type` | byte | match | `[D]`; no oracle test. RE8 RT83 asserts the `UserDeviceType` set. |
+| cli | host | `host forget IDENT [--dry-run] [--yes]` → `deleteChild`; without `--yes` exits 6 | `cli.py:652 host_forget`; pin: none | `commands.rs::run_host_forget` | `-P functional: test_cli_host_forget_deletes_the_host`; `-P functional: test_cli_host_forget_dry_run_previews_the_delete_and_sends_no_write`; `-P functional: test_cli_host_forget_without_yes_exits_six_and_sends_no_delete` | byte | match | `[D]`; RE8 RT83 asserts the `deleteChild`, the dry-run preview and the exit-6 zero-send refusal (`cli.py:134-140`). |
+| **Total** | **4 leaves** | — | — | — | — | — | **4 match / 0 unverified** | All four leaves are `match`: `host show` is the read leaf and the three writes landed with RE8. |
 
 #### `wifi` leaves (9)
 
@@ -417,14 +422,14 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 |---|---|---|---|---|---|---|---|---|
 | cli | wifi | `wifi list` → rows joining SSID, AP, radio, security, channel, clients | `cli.py:714 wifi_list`, `:666-699 _wifi_rows`; pin: none | `commands.rs::run_wifi_list` | `-P functional: test_cli_wifi_list` | semantic | match | `[C]`; no floats in the projected row; redaction applies to `password`. `cli_wifi_list.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
 | cli | wifi | `wifi show IDENT` → one network row | `cli.py:721 wifi_show`; pin: `ST:100 test_secrets_redacted` | `commands.rs::run_wifi_show` | `-P functional: test_cli_wifi_show` | semantic | match | `[T] [C]`; test asserts `password` → `"***"` and `--show-secrets` bypass (`ST:100-115`); `cli_wifi_show.json` is synthesized (`oracle: false`), so the tier is `semantic`: the oracle test pins redaction, not the row's bytes. |
-| cli | wifi | `wifi set IDENT [--ssid/--password/--security/--enable/--hidden/--isolation/--wps] [--dry-run]` | `cli.py:729 wifi_set`; pin: none | `commands.rs::run_wifi_set` | `-P functional: cli_wifi_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:760-761`). |
+| cli | wifi | `wifi set IDENT [--ssid/--password/--security/--enable/--hidden/--isolation/--wps] [--dry-run]` | `cli.py:729 wifi_set`; pin: none | `commands.rs::run_wifi_set` | `-P functional: test_cli_wifi_set_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_wifi_set_sends_only_the_supplied_parameters`; `-P functional: test_cli_wifi_set_password_sets_the_key_passphrase`; `-P functional: test_cli_wifi_set_without_options_exits_two` | byte | match | `[D]`; RE8 RT84 asserts a partial `set` sends only the supplied parameters and that no options is a usage error (`cli.py:760-761`). |
 | cli | wifi | `wifi radios` → radio settings rows | `cli.py:765 wifi_radios`; pin: none | `commands.rs::run_wifi_radios` | `-P functional: test_cli_wifi_radios` | semantic | match | `[C]`; projected fields are strings/ints (`cli.py:769-785`). `cli_wifi_radios.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | wifi | `wifi radio-set RADIO [--channel/--bandwidth/--enable/--power] [--dry-run]` | `cli.py:788 wifi_radio_set`; pin: none | `commands.rs::run_wifi_radio_set` | `-P functional: cli_wifi_radio_set` | byte | unverified | `[D]`; `auto` sets `AutoChannelEnable=true`, otherwise false plus `Channel` (`cli.py:800-804`). |
+| cli | wifi | `wifi radio-set RADIO [--channel/--bandwidth/--enable/--power] [--dry-run]` | `cli.py:788 wifi_radio_set`; pin: none | `commands.rs::run_wifi_radio_set` | `-P functional: test_cli_wifi_radio_set_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_wifi_radio_set_auto_channel_sets_the_auto_flag`; `-P functional: test_cli_wifi_radio_set_invalid_channel_exits_two`; `-P functional: test_cli_wifi_radio_set_without_options_exits_two` | byte | match | `[D]`; `auto` sets `AutoChannelEnable=true`, otherwise false plus `Channel` (`cli.py:800-804`). RE8 RT84 asserts the action, the auto flag and the two usage errors. |
 | cli | wifi | `wifi clients [-a]` → client rows with name/mac/ip/ap/ssid/signal/rates | `cli.py:816 wifi_clients`; pin: none | `commands.rs::run_wifi_clients` | `-P functional: test_cli_wifi_clients`; `-P functional: test_cli_wifi_clients_all_includes_inactive` | semantic | match | `[C]`; projected ints/strings (`cli.py:834-847`). `cli_wifi_clients.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | wifi | `wifi wps IDENT [--dry-run]` → `startWPS` action or ack | `cli.py:851 wifi_wps`; pin: none | `commands.rs::run_wifi_wps` | `-P functional: cli_wifi_wps` | byte | unverified | `[D]`; no oracle test. |
-| cli | wifi | `wifi scan [RADIO] [--dry-run]` → `scanWifi` action or ack | `cli.py:861 wifi_scan`; pin: none | `commands.rs::run_wifi_scan` | `-P functional: cli_wifi_scan` | byte | unverified | `[D]`; default radio `RADIO2G4` (`cli.py:862`). |
+| cli | wifi | `wifi wps IDENT [--dry-run]` → `startWPS` action or ack | `cli.py:851 wifi_wps`; pin: none | `commands.rs::run_wifi_wps` | `-P functional: test_cli_wifi_wps_starts_wps_on_the_access_point` | byte | match | `[D]`; no oracle test. RE8 RT84 asserts the `startWPS` action. |
+| cli | wifi | `wifi scan [RADIO] [--dry-run]` → `scanWifi` action or ack | `cli.py:861 wifi_scan`; pin: none | `commands.rs::run_wifi_scan` | `-P functional: test_cli_wifi_scan_defaults_to_radio2g4`; `-P functional: test_cli_wifi_scan_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_wifi_scan_returns_the_scan_action` | byte | match | `[D]`; default radio `RADIO2G4` (`cli.py:862`). RE8 RT84 asserts the action, never a fabricated result. |
 | cli | wifi | `wifi neighbors` → last neighbor scan payload | `cli.py:870 wifi_neighbors`; pin: none | `commands.rs::run_wifi_neighbors` | `-P functional: test_cli_wifi_neighbors` | semantic | match | `[C]`; arbitrary nested diagnostic payload. `cli_wifi_neighbors.json` is synthesized (`oracle: false`). |
-| **Total** | **9 leaves** | — | — | — | — | — | **5 match / 4 unverified** | The five read leaves are `match`; `set`, `radio-set`, `wps` and `scan` wait for RE8. |
+| **Total** | **9 leaves** | — | — | — | — | — | **9 match / 0 unverified** | The five read leaves and the four write leaves are all `match`. |
 
 #### `dhcp` leaves (5)
 
@@ -432,81 +437,81 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 |---|---|---|---|---|---|---|---|---|
 | cli | dhcp | `dhcp leases [-a]` → rows name/ip/mac/lease_s/active | `cli.py:1004 dhcp_leases`; pin: none | `commands.rs::run_dhcp_leases` | `-P functional: test_cli_dhcp_leases`; `-P functional: test_cli_dhcp_leases_all_includes_inactive` | semantic | match | `[C]`; joins pool clients with hosts (`cli.py:1009-1027`). `cli_dhcp_leases.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
 | cli | dhcp | `dhcp reservations` → rows alias/mac/ip/enabled | `cli.py:1034 dhcp_reservations`; pin: none | `commands.rs::run_dhcp_reservations` | `-P functional: test_cli_dhcp_reservations` | semantic | match | `[C]`; reads `DEFAULT_POOL/StaticAddresses` (`cli.py:959,1031`). `cli_dhcp_reservations.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | dhcp | `dhcp reserve MAC IP [--dry-run]` → `addChild` or ack; non-MAC resolves a host | `cli.py:1046 dhcp_reserve`; pin: none | `commands.rs::run_dhcp_reserve` | `-P functional: cli_dhcp_reserve` | byte | unverified | `[D]`; MAC normalisation `cli.py:1053-1060`. |
-| cli | dhcp | `dhcp unreserve IDENT [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1066 dhcp_unreserve`; pin: none | `commands.rs::run_dhcp_unreserve` | `-P functional: cli_dhcp_unreserve_confirm` | byte | unverified | `[D]`; searches alias/IP/MAC (`cli.py:1073-1082`). |
-| cli | dhcp | `dhcp set [--enable/--start/--end/--lease-time/--dns/--domain] [--dry-run]` | `cli.py:1085 dhcp_set`; pin: none | `commands.rs::run_dhcp_set` | `-P functional: cli_dhcp_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:1108-1109`). |
-| **Total** | **5 leaves** | — | — | — | — | — | **2 match / 3 unverified** | `leases` and `reservations` are read and `match`; the three writes wait for RE8. |
+| cli | dhcp | `dhcp reserve MAC IP [--dry-run]` → `addChild` or ack; non-MAC resolves a host | `cli.py:1046 dhcp_reserve`; pin: none | `commands.rs::run_dhcp_reserve` | `-P functional: test_cli_dhcp_reserve_adds_a_static_address`; `-P functional: test_cli_dhcp_reserve_resolves_a_non_mac_identifier` | byte | match | `[D]`; MAC normalisation `cli.py:1053-1060`. RE8 RT85 asserts the `addChild` and the host resolution for a non-MAC identifier. |
+| cli | dhcp | `dhcp unreserve IDENT [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1066 dhcp_unreserve`; pin: none | `commands.rs::run_dhcp_unreserve` | `-P functional: test_cli_dhcp_unreserve_deletes_the_reservation`; `-P functional: test_cli_dhcp_unreserve_miss_exits_seven`; `-P functional: test_cli_dhcp_unreserve_without_yes_exits_six_and_sends_no_delete` | byte | match | `[D]`; searches alias/IP/MAC (`cli.py:1073-1082`). RE8 RT85 asserts the `deleteChild`, the exit-7 miss and the exit-6 zero-send refusal. |
+| cli | dhcp | `dhcp set [--enable/--start/--end/--lease-time/--dns/--domain] [--dry-run]` | `cli.py:1085 dhcp_set`; pin: none | `commands.rs::run_dhcp_set` | `-P functional: test_cli_dhcp_set_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_dhcp_set_sends_the_pool_changes`; `-P functional: test_cli_dhcp_set_without_options_exits_two` | byte | match | `[D]`; RE8 RT85 asserts the pool changes and the usage error when no option is given (`cli.py:1108-1109`). |
+| **Total** | **5 leaves** | — | — | — | — | — | **5 match / 0 unverified** | `leases` and `reservations` are read; the three write leaves landed with RE8. |
 
 #### `portfw` leaves (5)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | portfw | `portfw list [-a]` → rows uid/alias/desc/enabled/status/proto/ext_port/int_port/ip/remote/service/creator | `cli.py:1148 portfw_list`, `:1123-1140 pm_row`; pin: none | `commands.rs::run_portfw_list` | `-P functional: test_cli_portfw_list`; `-P functional: test_cli_portfw_list_all_keeps_every_mapping` | semantic | match | `[C]`; without `-a`, filters `Service="DMZ"` and creators `UPNP`/`HIDDEN` (`cli.py:1153-1157`). `cli_portfw_list.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | portfw | `portfw add --ip --ext-port [--int-port/--proto/--desc/--remote-host/--disabled] [--dry-run]` | `cli.py:1166 portfw_add`; pin: none | `commands.rs::run_portfw_add` | `-P functional: cli_portfw_add` | byte | unverified | `[D]`; alias `PORTFW_RULE_<max+1>` (`cli.py:1183-1196`). |
-| cli | portfw | `portfw rm UID... [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1206 portfw_rm`; pin: none | `commands.rs::run_portfw_rm` | `-P functional: cli_portfw_rm_confirm` | byte | unverified | `[D]`; `_pm_xpath` at `cli.py:1202-1203`. |
-| cli | portfw | `portfw enable UID... [--dry-run]` → set `Enable=true` | `cli.py:1216 portfw_enable`; pin: none | `commands.rs::run_portfw_enable` | `-P functional: cli_portfw_enable` | byte | unverified | `[D]`; no oracle test. |
-| cli | portfw | `portfw disable UID... [--dry-run]` → set `Enable=false` | `cli.py:1225 portfw_disable`; pin: none | `commands.rs::run_portfw_disable` | `-P functional: cli_portfw_disable` | byte | unverified | `[D]`; no oracle test. |
-| **Total** | **5 leaves** | — | — | — | — | — | **1 match / 4 unverified** | `list` is read and `match`; the four writes wait for RE8. |
+| cli | portfw | `portfw add --ip --ext-port [--int-port/--proto/--desc/--remote-host/--disabled] [--dry-run]` | `cli.py:1166 portfw_add`; pin: none | `commands.rs::run_portfw_add` | `-P functional: test_cli_portfw_add_creates_the_rule`; `-P functional: test_cli_portfw_add_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_portfw_add_resolves_a_non_ip_identifier`; `-P functional: test_cli_portfw_add_invalid_ext_port_exits_two` | byte | match | `[D]`; alias `PORTFW_RULE_<max+1>` (`cli.py:1183-1196`). RE8 RT85 asserts the rule, the host resolution and the exit-2 port validation. |
+| cli | portfw | `portfw rm UID... [--dry-run] [--yes]` → `deleteChild`; exit 6 without `--yes` | `cli.py:1206 portfw_rm`; pin: none | `commands.rs::run_portfw_rm` | `-P functional: test_cli_portfw_rm_deletes_the_rules`; `-P functional: test_cli_portfw_rm_without_yes_exits_six_and_sends_nothing` | byte | match | `[D]`; `_pm_xpath` at `cli.py:1202-1203`. RE8 RT85 asserts the multi-UID delete and the exit-6 zero-send refusal. |
+| cli | portfw | `portfw enable UID... [--dry-run]` → set `Enable=true` | `cli.py:1216 portfw_enable`; pin: none | `commands.rs::run_portfw_enable` | `-P functional: test_cli_portfw_enable_sets_the_enable_flag` | byte | match | `[D]`; no oracle test. RE8 RT85 asserts the `Enable=true` set. |
+| cli | portfw | `portfw disable UID... [--dry-run]` → set `Enable=false` | `cli.py:1225 portfw_disable`; pin: none | `commands.rs::run_portfw_disable` | `-P functional: test_cli_portfw_disable_clears_the_enable_flag` | byte | match | `[D]`; no oracle test. RE8 RT85 asserts the `Enable=false` set. |
+| **Total** | **5 leaves** | — | — | — | — | — | **5 match / 0 unverified** | `list` is read; the four write leaves landed with RE8. |
 
 #### `dmz` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | dmz | `dmz show` → `{enabled,status,ip,mac}` | `cli.py:1242 dmz_show`; pin: none | `commands.rs::run_dmz_show` | `-P functional: test_cli_dmz_show` | semantic | match | `[C]`; reads `PortMapping[Service="DMZ"]` (`cli.py:1234,1246`). `cli_dmz_show.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | dmz | `dmz set TARGET [--dry-run]` → set `InternalClient` and `Enable=true` | `cli.py:1257 dmz_set`; pin: none | `commands.rs::run_dmz_set` | `-P functional: cli_dmz_set` | byte | unverified | `[D]`; non-IP target resolves a host (`cli.py:1263`). |
-| cli | dmz | `dmz off [--dry-run]` → set `Enable=false` | `cli.py:1267 dmz_off`; pin: none | `commands.rs::run_dmz_off` | `-P functional: cli_dmz_off` | byte | unverified | `[D]`; no oracle test. |
-| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `set`/`off` wait for RE8. |
+| cli | dmz | `dmz set TARGET [--dry-run]` → set `InternalClient` and `Enable=true` | `cli.py:1257 dmz_set`; pin: none | `commands.rs::run_dmz_set` | `-P functional: test_cli_dmz_set_enables_the_dmz`; `-P functional: test_cli_dmz_set_resolves_a_host_identifier` | byte | match | `[D]`; non-IP target resolves a host (`cli.py:1263`). RE8 RT86 asserts both `setValue`s and the host resolution. |
+| cli | dmz | `dmz off [--dry-run]` → set `Enable=false` | `cli.py:1267 dmz_off`; pin: none | `commands.rs::run_dmz_off` | `-P functional: test_cli_dmz_off_disables_the_dmz` | byte | match | `[D]`; no oracle test. RE8 RT86 asserts the `Enable=false` set. |
+| **Total** | **3 leaves** | — | — | — | — | — | **3 match / 0 unverified** | `show` is read; `set`/`off` landed with RE8. |
 
 #### `firewall` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | firewall | `firewall show` → level, config, advanced level, type, detection, levels, interfaces | `cli.py:1283 firewall_show`; pin: none | `commands.rs::run_firewall_show` | `-P functional: test_cli_firewall_show` | semantic | match | `[C]`; projected strings/bools (`cli.py:1288-1304`). `cli_firewall_show.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | firewall | `firewall level LEVEL [--dry-run]` → set `Device/Firewall/Config`; `Advanced` canonicalised | `cli.py:1307 firewall_level`; pin: none | `commands.rs::run_firewall_level` | `-P functional: cli_firewall_level` | byte | unverified | `[D]`; `{"advanced": "Advanced"}` (`cli.py:1315`). |
-| cli | firewall | `firewall ping on/off [--iface] [--v6] [--dry-run]` → set `RespondToPing4/6`; unknown iface exits 7 | `cli.py:1319 firewall_ping`; pin: none | `commands.rs::run_firewall_ping` | `-P functional: cli_firewall_ping` | byte | unverified | `[D]`; interface lookup and `not_found` (`cli.py:1327-1334`). |
-| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `level`/`ping` wait for RE8. |
+| cli | firewall | `firewall level LEVEL [--dry-run]` → set `Device/Firewall/Config`; `Advanced` canonicalised | `cli.py:1307 firewall_level`; pin: none | `commands.rs::run_firewall_level` | `-P functional: test_cli_firewall_level_canonicalises_advanced` | byte | match | `[D]`; `{"advanced": "Advanced"}` (`cli.py:1315`). RE8 RT86 asserts the canonicalisation. |
+| cli | firewall | `firewall ping on/off [--iface] [--v6] [--dry-run]` → set `RespondToPing4/6`; unknown iface exits 7 | `cli.py:1319 firewall_ping`; pin: none | `commands.rs::run_firewall_ping` | `-P functional: test_cli_firewall_ping_dry_run_matches_the_fixture_and_sends_no_write`; `-P functional: test_cli_firewall_ping_sets_the_interface_flag`; `-P functional: test_cli_firewall_ping_v6_sets_respond_to_ping6`; `-P functional: test_cli_firewall_ping_unknown_interface_exits_seven` | byte | match | `[D]`; interface lookup and `not_found` (`cli.py:1327-1334`). RE8 RT86 asserts the v4/v6 flags and the exit-7 unknown interface. |
+| **Total** | **3 leaves** | — | — | — | — | — | **3 match / 0 unverified** | `show` is read; `level`/`ping` landed with RE8. |
 
 #### `ddns` leaves (2)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | ddns | `ddns show` → `{clients[],services[]}` | `cli.py:1360 ddns_show`; pin: none | `commands.rs::run_ddns_show` | `-P functional: test_cli_ddns_show` | semantic | match | `[C]`; `scalars(c)` may include floats (`cli.py:1368`). `cli_ddns_show.json` is synthesized (`oracle: false`). |
-| cli | ddns | `ddns set [--enable/--service/--username/--password/--hostname] [--dry-run]` | `cli.py:1376 ddns_set`; pin: none | `commands.rs::run_ddns_set` | `-P functional: cli_ddns_set` | byte | unverified | `[D]`; no options → `UsageError` (`cli.py:1400-1401`). |
-| **Total** | **2 leaves** | — | — | — | — | — | **1 match / 1 unverified** | `show` is read and `match`; `set` waits for RE8. |
+| cli | ddns | `ddns set [--enable/--service/--username/--password/--hostname] [--dry-run]` | `cli.py:1376 ddns_set`; pin: none | `commands.rs::run_ddns_set` | `-P functional: test_cli_ddns_set_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_ddns_set_sends_the_client_changes`; `-P functional: test_cli_ddns_set_without_options_exits_two` | byte | match | `[D]`; RE8 RT86 asserts the client changes and the usage error when no option is given (`cli.py:1400-1401`). |
+| **Total** | **2 leaves** | — | — | — | — | — | **2 match / 0 unverified** | `show` is read; `set` landed with RE8. |
 
 #### `upnp` leaves (3)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | cli | upnp | `upnp show` → `{enabled,igd,mappings[]}` | `cli.py:1410 upnp_show`; pin: none | `commands.rs::run_upnp_show` | `-P functional: test_cli_upnp_show` | semantic | match | `[C]`; mappings use `pm_row` and filter `Creator="UPNP"` (`cli.py:1414-1421`). `cli_upnp_show.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| cli | upnp | `upnp on [--dry-run]` → set `Enable` and `UPnPIGD` true | `cli.py:1425 upnp_on`; pin: none | `commands.rs::run_upnp_on` | `-P functional: cli_upnp_on` | byte | unverified | `[D]`; two actions (`cli.py:1430`). |
-| cli | upnp | `upnp off [--dry-run]` → set `UPnPIGD` and `Enable` false | `cli.py:1433 upnp_off`; pin: none | `commands.rs::run_upnp_off` | `-P functional: cli_upnp_off` | byte | unverified | `[D]`; action order is `UPnPIGD` then `Enable` (`cli.py:1438-1439`). |
-| **Total** | **3 leaves** | — | — | — | — | — | **1 match / 2 unverified** | `show` is read and `match`; `on`/`off` wait for RE8. |
+| cli | upnp | `upnp on [--dry-run]` → set `Enable` and `UPnPIGD` true | `cli.py:1425 upnp_on`; pin: none | `commands.rs::run_upnp_on` | `-P functional: test_cli_upnp_on_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_upnp_on_enables_upnp` | byte | match | `[D]`; two actions (`cli.py:1430`). RE8 RT86 asserts both actions. |
+| cli | upnp | `upnp off [--dry-run]` → set `UPnPIGD` and `Enable` false | `cli.py:1433 upnp_off`; pin: none | `commands.rs::run_upnp_off` | `-P functional: test_cli_upnp_off_disables_upnp` | byte | match | `[D]`; action order is `UPnPIGD` then `Enable` (`cli.py:1438-1439`). RE8 RT86 asserts the order. |
+| **Total** | **3 leaves** | — | — | — | — | — | **3 match / 0 unverified** | `show` is read; `on`/`off` landed with RE8. |
 
 #### `diag` leaves (8)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | diag | `diag ping HOST [-c] [--iface] [--dry-run]` → `ping` RPC or ack | `cli.py:1509 diag_ping`; pin: none | `commands.rs::run_diag_ping` | `-P functional: cli_diag_ping` | byte | unverified | `[D]`; `_iface_ref` does a live get unless dry-run (`cli.py:1526`). |
-| cli | diag | `diag traceroute HOST [-c] [--iface] [--dry-run]` → `traceRoute` RPC or ack | `cli.py:1534 diag_traceroute`; pin: none | `commands.rs::run_diag_traceroute` | `-P functional: cli_diag_traceroute` | byte | unverified | `[D]`; no oracle test. |
-| cli | diag | `diag nslookup HOST [--dry-run]` → `nslookup` RPC or ack | `cli.py:1559 diag_nslookup`; pin: none | `commands.rs::run_diag_nslookup` | `-P functional: cli_diag_nslookup` | byte | unverified | `[D]`; no oracle test. |
-| cli | diag | `diag arping [--dry-run]` → `arping` RPC or ack | `cli.py:1568 diag_arping`; pin: none | `commands.rs::run_diag_arping` | `-P functional: cli_diag_arping` | byte | unverified | `[D]`; no oracle test. |
-| cli | diag | `diag dhcp-servers [--dry-run]` → `DhcpServerList` RPC or ack | `cli.py:1576 diag_dhcp_servers`; pin: none | `commands.rs::run_diag_dhcp_servers` | `-P functional: cli_diag_dhcp_servers` | byte | unverified | `[D]`; no oracle test. A write (`run_write`), owned by RE8 RT86, not a read. |
+| cli | diag | `diag ping HOST [-c] [--iface] [--dry-run]` → `ping` RPC or ack | `cli.py:1509 diag_ping`; pin: none | `commands.rs::run_diag_ping` | `-P functional: test_cli_diag_ping_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_diag_ping_sends_the_ping_rpc` | byte | match | `[D]`; `_iface_ref` does a live get unless dry-run (`cli.py:1526`), so the dry-run test also proves zero requests. RE8 RT86. |
+| cli | diag | `diag traceroute HOST [-c] [--iface] [--dry-run]` → `traceRoute` RPC or ack | `cli.py:1534 diag_traceroute`; pin: none | `commands.rs::run_diag_traceroute` | `-P functional: test_cli_diag_traceroute_sends_the_trace_route_rpc` | byte | match | `[D]`; no oracle test. RE8 RT86 asserts the RPC. |
+| cli | diag | `diag nslookup HOST [--dry-run]` → `nslookup` RPC or ack | `cli.py:1559 diag_nslookup`; pin: none | `commands.rs::run_diag_nslookup` | `-P functional: test_cli_diag_nslookup_sends_the_nslookup_rpc` | byte | match | `[D]`; no oracle test. RE8 RT86 asserts the RPC. |
+| cli | diag | `diag arping [--dry-run]` → `arping` RPC or ack | `cli.py:1568 diag_arping`; pin: none | `commands.rs::run_diag_arping` | `-P functional: test_cli_diag_arping_sends_the_arping_rpc` | byte | match | `[D]`; no oracle test. RE8 RT86 asserts the RPC. |
+| cli | diag | `diag dhcp-servers [--dry-run]` → `DhcpServerList` RPC or ack | `cli.py:1576 diag_dhcp_servers`; pin: none | `commands.rs::run_diag_dhcp_servers` | `-P functional: test_cli_diag_dhcp_servers_sends_the_dhcp_server_list_rpc` | byte | match | `[D]`; no oracle test. A write (`run_write`), owned by RE8 RT86, not a read. |
 | cli | diag | `diag arp` → scalar ARP table rows | `cli.py:1584 diag_arp`; pin: none | `commands.rs::run_diag_arp` | `-P functional: test_cli_diag_arp` | semantic | match | `[C]`; `scalars` of each table (`cli.py:1588-1591`). `cli_diag_arp.json` is synthesized (`oracle: false`). |
-| cli | diag | `diag speedtest [--servers] [--dry-run]` → speed test RPC or ack | `cli.py:1594 diag_speedtest`; pin: none | `commands.rs::run_diag_speedtest` | `-P functional: cli_diag_speedtest` | byte | unverified | `[D]`; `SpeedTestGetServersList` or `speedTestClient` (`cli.py:1600-1601`). |
+| cli | diag | `diag speedtest [--servers] [--dry-run]` → speed test RPC or ack | `cli.py:1594 diag_speedtest`; pin: none | `commands.rs::run_diag_speedtest` | `-P functional: test_cli_diag_speedtest_sends_the_speed_test_rpc`; `-P functional: test_cli_diag_speedtest_servers_uses_the_list_method` | byte | match | `[D]`; `SpeedTestGetServersList` or `speedTestClient` (`cli.py:1600-1601`). RE8 RT86 asserts both methods. |
 | cli | diag | `diag speedtest-results` → last speed test status/history | `cli.py:1604 diag_speedtest_results`; pin: none | `commands.rs::run_diag_speedtest_results` | `-P functional: test_cli_diag_speedtest_results` | semantic | match | `[C]`; arbitrary nested history with floats (`cli.py:1608`). `cli_diag_speedtest_results.json` is synthesized (`oracle: false`). |
-| **Total** | **8 leaves** | — | — | — | — | — | **2 match / 6 unverified** | `arp` and `speedtest-results` are read and `match`; the six write leaves stay `unverified`. |
+| **Total** | **8 leaves** | — | — | — | — | — | **8 match / 0 unverified** | `arp` and `speedtest-results` are read; the six write leaves landed with RE8. |
 
 #### `system` leaves (5)
 
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
-| cli | system | `system reboot [--dry-run] [--yes]` → `{ok:true}`; without `--yes` exits 6 | `cli.py:1619 system_reboot`; pin: `ST:61 test_destructive_needs_yes` | `commands.rs::run_system_reboot` | `-P functional: cli_system_reboot_confirm` (mocked, RE8.RT89) | byte | unverified | `[T] [D] [O]`; the oracle test uses a fake router. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite (`PINS.md:42-47`). |
-| cli | system | `system factory-reset [--mode] [--dry-run] [--yes]` → `reinitialize`; exit 6 without `--yes` | `cli.py:1628 system_factory_reset`; pin: none | `commands.rs::run_system_factory_reset` | `-P functional: cli_system_factory_reset_confirm` | byte | unverified | `[D] [O]`; destructive live action is operator-only. |
-| cli | system | `system password --new ... [--old] [--dry-run] [--yes]` → `changeClearPassword`; exit 6 without `--yes` | `cli.py:1643 system_password`; pin: none | `commands.rs::run_system_password` | `-P functional: cli_system_password_confirm` | byte | unverified | `[D] [O]`; old password from config/env (`cli.py:1651-1652`). |
+| cli | system | `system reboot [--dry-run] [--yes]` → `{ok:true}`; without `--yes` exits 6 | `cli.py:1619 system_reboot`; pin: `ST:61 test_destructive_needs_yes` | `commands.rs::run_system_reboot` | `-P functional: test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing`; `-P functional: test_cli_system_reboot_with_yes_sends_one_reboot_action` (mocked, RE8.RT89) | byte | unverified | `[T] [D] [O]`; the oracle test uses a fake router and both target tests use the loopback fake modem (the mocked `--yes` test records exactly one POST). Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite (`PINS.md:42-47`). |
+| cli | system | `system factory-reset [--mode] [--dry-run] [--yes]` → `reinitialize`; exit 6 without `--yes` | `cli.py:1628 system_factory_reset`; pin: none | `commands.rs::run_system_factory_reset` | `-P functional: test_cli_system_factory_reset_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_system_factory_reset_mode_dry_run_matches_the_fixture`; `-P functional: test_cli_system_factory_reset_with_yes_sends_one_reinitialize`; `-P functional: test_cli_system_factory_reset_without_yes_exits_six_and_sends_nothing` | byte | match | `[D] [O]`; RE8 RT87 asserts the `reinitialize`, the `--mode` parameter and the exit-6 zero-send refusal. The live destructive action is operator-only. |
+| cli | system | `system password --new ... [--old] [--dry-run] [--yes]` → `changeClearPassword`; exit 6 without `--yes` | `cli.py:1643 system_password`; pin: none | `commands.rs::run_system_password` | `-P functional: test_cli_system_password_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_system_password_old_flag_wins_over_the_configured_password`; `-P functional: test_cli_system_password_with_yes_sends_one_change_clear_password`; `-P functional: test_cli_system_password_without_yes_exits_six_and_sends_nothing` | byte | match | `[D] [O]`; old password from config/env (`cli.py:1651-1652`). RE8 RT87 asserts the `changeClearPassword` and the exit-6 refusal. The live destructive action is operator-only. |
 | cli | system | `system logs [--save] [--tail]` → download the log URI and write text | `cli.py:1667 system_logs`; pin: none | `commands.rs::run_system_logs` | `-P functional: test_cli_system_logs`; `-P functional: test_cli_system_logs_tail`; `-P functional: test_cli_system_logs_save` | semantic | match | `[C]`; no `@output_options`; raw text; non-deterministic timestamps; the second GET has no status check (`cli.py:1681`). `--save` writes mode 0600 and passes the redaction pass before write (target hardening; `DESIGN.md` §12.2); the log text is otherwise raw. `cli_system_logs.json` is synthesized (`oracle: false`). |
 | cli | system | `system accounts` → `[{name,write[],read_only[]}]` | `cli.py:1692 system_accounts`; pin: none | `commands.rs::run_system_accounts` | `-P functional: test_cli_system_accounts` | semantic | match | `[C]`; arrays of strings (`cli.py:1696-1710`). `cli_system_accounts.json` is synthesized (`oracle: false`), so the tier is `semantic`: it proves the row's shape, not the oracle's bytes. |
-| **Total** | **5 leaves** | — | — | — | — | — | **2 match / 3 unverified** | `logs` and `accounts` are read and `match`; the three destructive leaves stay `unverified`. |
+| **Total** | **5 leaves** | — | — | — | — | — | **4 match / 1 unverified** | `logs` and `accounts` are read and `match`; `factory-reset`/`password` are `match` via RE8; `system reboot` stays `unverified` because only its mocked test exists — the live reboot is deferred until all epics are complete and the operator is onsite. |
 
 ### 4.4 Output, redaction, exit, config, session cache (17 rows)
 
@@ -518,7 +523,7 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | output | `-o tsv` → header from the union of keys in first-seen order; tab/newline replaced in cells | `output.py:102-114`; pin: `ST:43 test_where_and_tsv` | `output.rs::render_tsv` | `-P unit: test_out_tsv`; `-P unit: test_out_tsv_cell_replaces_tab_and_newline` | semantic | match | Cell sanitising and key-union order are oracle-specific (`output.py:103-109`), a named semantic exclusion (§7.2). RE6 RT62 implements the renderer and RT65 promotes the row. |
 | cli | output | `-o raw` → a string as-is; other values through the cell renderer | `output.py:115-116`; pin: none | `output.rs::render_raw` | `-P unit: test_out_raw` | semantic | match | Pass-through, a named semantic exclusion (§7.2). RE6 RT62 implements the renderer and RT65 promotes the row. |
 | cli | output | errors → compact `{"error":{"type","message",...}}` on stderr plus a newline; `ensure_ascii=True` | `output.py:141-142`; pin: `ST:61`, `ST:70`, `ST:76` | `output.rs::render_error` | `-P unit: test_out_error_json_returns_exact_bytes`; `-P unit: test_out_error_escapes_non_ascii`; `-P unit: test_out_error_escapes_astral_character_as_surrogate_pair` | byte | match | ASCII escaping is the stderr side of condition (c); test with a non-ASCII message. The merged envelope uses type `auth`/`router`, carries the `code`/`xpath` extras from a router reply, and prints the raw router description as the message. RE0 RT16 promotes the byte surface; RE7 Phase 0 fixed the type and extra fields. |
-| cli | output | redaction: key-suffix regex → `"***"`; exempt `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_`; strings only; unless `--show-secrets` | `output.py:8-21`, `:130-131`; pin: `ST:100 test_secrets_redacted` | `output.rs::redact` | `-P unit: test_redact_key_suffix`; `-P unit: test_redact_sentinels`; `-P unit: test_redact_strings_only` | byte | match | Preserve the regex, `"***"`, and the sentinels verbatim (`source-inventory.md:117-119`). RE6 RT62 implements redaction and RT65 promotes the row: the key suffixes, the three exempt sentinels, and the strings-only rule are each asserted. |
+| cli | output | redaction: key-suffix regex → `"***"`; exempt `""`, `_XMO_WRITE_ONLY_`, `_XMO_UNDEFINED_WRITE_ONLY_`; strings only; unless `--show-secrets` | `output.py:8-21`, `:130-131`; pin: `ST:100 test_secrets_redacted` | `output.rs::redact` | `-P unit: test_redact_key_suffix`; `-P unit: test_redact_sentinels`; `-P unit: test_redact_strings_only` | byte | match | Preserve the regex, `"***"`, and the sentinels verbatim (`source-inventory.md:117-119`). RE6 RT62 implements redaction and RT65 promotes the row: the key suffixes, the three exempt sentinels, and the strings-only rule are each asserted. RE8 adds `RD-10` (target hardening): a write preview also redacts `parameters.value` for a secret-suffixed xpath, which the key-suffix rule cannot see, and no other preview byte changes. |
 | cli | output | filter `-w` → keep list rows matching all predicates: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n` | `output.py:47-82`, `:132`; pin: `ST:43` | `output.rs::filter_rows` | `-P unit: test_where_filter`; `-P unit: test_where_bad_expression_is_usage` | semantic | match | Numeric comparisons use `float` (`output.py:72-75`); booleans/None are `json.dumps` (`:62`). RE6 RT65 promotes the row: all five operators, case-insensitive `=`/`!=`/`~`, AND semantics, and the usage error are asserted. |
 | cli | output | limit `-n` → truncate list rows only | `output.py:133-134`; pin: `ST:94` | `output.rs::limit_rows` | `-P unit: test_limit_rows` | semantic | match | Non-lists are unchanged. RE6 RT65 promotes the row. |
 | cli | output | project `-f` → keep dotted paths; list indexes allowed | `output.py:37-44`, `:135`; pin: `ST:37` | `output.rs::project_fields` | `-P unit: test_project_fields`; `-P unit: test_project_missing_is_null` | semantic | match | Missing paths become `None` (`output.py:24-34`). RE6 RT65 promotes the row. |
@@ -526,10 +531,10 @@ contracts. The group row exists so no group is silently forgotten at cutover.
 | cli | config | flags > environment > `.env` > `cli.toml`; env `SAGEMCOM_*` with legacy `SALTROUTER_*` fallback; `.env` does not override existing env | `config.py:6`, `:9-25`, `:28-29`; `cli.py:236-261`; pin: none for precedence | `config.rs::resolve` | `-P unit: test_config_flags_host_beats_environment`; `-P unit: test_config_environment_host_beats_env_file`; `-P unit: test_config_env_file_fills_missing_environment`; `-P unit: test_config_sagemcom_key_beats_legacy_saltrouter_key`; `-P unit: test_config_defaults_are_the_oracle_values`; `-P unit: test_cli_resolve_config_uses_flag_host_and_user` | semantic | match | Defaults host `192.168.1.1`, user `admin` (`cli.py:237-238`, `sr_client.py:140-141`); `cli.toml` is a new layer (`DESIGN.md:975-1010`, §12.6) with no oracle row. RE0 RT15 promotes this row: four layers plus the `SALTROUTER_*` fallback and the `.env` non-override are all asserted. |
 | cli | cache | session cache under `$XDG_CACHE_HOME` or `~/.cache`, mode 0600, content `{session_id,nonce,request_id,created}`, no TTL, no lock | `sr_client.py:118-120`, `:123-128`, `:153-155`, `:162-184`; pin: `SC:20`, `SC:26` | `cache.rs::SessionCache` | `-P unit: cache_key_hmac`; `-P unit: cache_roundtrip`; `-P unit: cache_reloads_after_new_instance`; `-P unit: cache_mode_0600` | semantic | fixed | `RD-2`: the file name uses keyed HMAC instead of the oracle's password-verifier derivation (`ADR-010`, `ARCHITECTURE.md:429-438`); the content, the 0600 mode and the restart re-read are unchanged. RE6 RT64 implements the cache and RT65 promotes the row; `cache_reloads_after_new_instance` proves the file survives a restart. The daemon-never-reads-the-cache claim is proof by crate graph (the daemon has no CLI dependency), not a runtime test. |
 | cli | root | global flags `-o/-f/-w/-n/--show-secrets/--timeout/--no-cache/--ca-cert/--insecure/--password/--host/--user/--config/--env-file` accepted globally and after the subcommand; `--dry-run`/`--yes` are root-global here, where the oracle attaches them per write command (a recorded superset) | `cli.py:59-93`, `:236-244`; pin: `ST:38` (`-f` after `hosts`), `ST:44` (`-o tsv` after `hosts`) | `cli.rs::GlobalArgs` | `-P functional: test_cli_global_flag_after_subcommand`; `-P functional: test_cli_root_help_lists_output_flags` | semantic | match | Click callbacks mutate the root context (`cli.py:53-56`); the Rust equivalent is `clap` global args plus shared state. RE6 RT60 registers the flags and the functional tests prove a trailing global flag parses and the root help lists them; `--timeout`/`--no-cache` are oracle root flags (`cli.py:241-242`), `--ca-cert`/`--insecure` are target-only, and root-global `--yes`/`--dry-run` are a recorded superset. |
-| cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: destructive_requires_yes` | semantic | unverified | `[O]` Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. RE6 registers `--yes` but no destructive command exists yet; the row flips in RE8. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite. |
-| cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: dry_run_sends_nothing` | byte | unverified | The action order and insertion order are part of the byte contract. RE6 registers the flag; the write path that consumes it lands in RE8, so the row stays `unverified`. |
+| cli | root | destructive commands require `--yes`; without it exit 6 and send nothing | `cli.py:100-101`, `:129-140`, `:459-460`; pin: `ST:61` | `commands.rs::confirm` | `-P functional: test_cli_delete_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_host_forget_without_yes_exits_six_and_sends_no_delete`; `-P functional: test_cli_dhcp_unreserve_without_yes_exits_six_and_sends_no_delete`; `-P functional: test_cli_portfw_rm_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_rpc_reboot_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_system_factory_reset_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_system_password_without_yes_exits_six_and_sends_nothing`; `-P functional: test_cli_batch_destructive_without_yes_exits_six_and_sends_nothing` | semantic | match | `[O]` Applies to `delete`, `batch`, `rpc reboot/reinitialize`, `system reboot/factory-reset/password`, and the delete leaves. RE8 RT81/RT82/RT83/RT85/RT87 give each path its exit-6 zero-send test, and the shared helper `assert_missing_yes_exits_six_and_sends_nothing` holds the assertion once. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite. |
+| cli | root | `--dry-run` → `{dry_run:true,actions:[...]}` and sends nothing | `cli.py:129-133`; pin: `ST:55 test_dry_run_sends_nothing` | `commands.rs::run_write` | `-P functional: test_cli_set_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_batch_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_diag_ping_dry_run_matches_the_fixture_and_sends_nothing`; `-P functional: test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing` | byte | match | The action order and insertion order are part of the byte contract; every write leaf's dry-run test compares the `{dry_run:true,actions:[…]}` fixture (parsed JSON) and asserts zero requests, and `system reboot` is byte-compared against the RT06 literal. RE8 lands the write path and the shared `assert_no_requests` helper. |
 | cli | output | `--show-secrets` disables redaction only | `output.py:130`; pin: `ST:100` | `output.rs::emit` | `-P unit: test_show_secrets_bypasses_redaction_only` | byte | match | No other pipeline change. RE6 RT62 scopes the bypass to redaction and RT65 promotes the row. |
-| **Total** | **17 rows** | — | — | — | — | — | **14 match / 1 fixed / 2 unverified** | The output pipeline is the highest-leverage byte surface; float repr keeps `pretty`/`tsv`/`raw` semantic (§7.2). RE6 promotes eleven more rows (four formats, redaction, filter, limit, project, exit codes, global flags, `--show-secrets`) and fixes the cache under `RD-2`; `--yes` and `--dry-run` wait for RE8. |
+| **Total** | **17 rows** | — | — | — | — | — | **16 match / 1 fixed / 0 unverified** | The output pipeline is the highest-leverage byte surface; float repr keeps `pretty`/`tsv`/`raw` semantic (§7.2). RE6 promotes eleven more rows (four formats, redaction, filter, limit, project, exit codes, global flags, `--show-secrets`) and fixes the cache under `RD-2`; RE8 promotes the `--yes` and `--dry-run` write gates. |
 
 **Target-only CLI surface (not an oracle row; excluded from the 156 oracle total).** The oracle
 exposes only `verify_ssl`; these flags are new surface and change no oracle bytes.
@@ -554,38 +559,39 @@ policy flags; the CLI is the only consumer of the saltrouter-compatible semantic
 | cli | action | `getValue` multi-node predicate → one callback per match; one value → scalar, many → list | `sr_client.py:291-294`; pin: `SC:41 test_multi_match_predicate_returns_list` | `action.rs::ActionOutcome.value` | `-P unit: get_value_multi_match` | semantic | match | The Python-oracle `get_values_by_xpaths` returns one scalar per xpath (`client.py:685`); the saltrouter primitive returns a list. |
 | cli | action | `unwrap_value` → strip a single-key `{Leaf: value}`; multi-key dicts unchanged | `sr_client.py:343-347`; pin: `SC:67 test_unwrap_and_lenient_json` | `action.rs::unwrap_value` | `-P unit: unwrap_value`; `-P unit: unwrap_value_multi_key_unchanged` | byte | match | Pure function; exact scalar result. |
 | cli | action | `parse_json` → strict JSON, then retry after removing trailing commas | `sr_client.py:350-358`; pin: `SC:67` | `transport.rs::parse_json_lenient` | `-P unit: parse_json_lenient`; `-P unit: parse_json_lenient_single_pass` | semantic | match | Some firmware emits trailing commas; the retry is one non-overlapping pass, like the oracle's `re.sub`. |
-| cli | action | `rpc(xpath, method, parameters?)` → one action; `reboot` forces `{"source":"GUI"}` | `sr_client.py:328-331`; pin: `SC:62 test_rpc_reboot_forces_gui_source` | `action.rs::Action::Rpc`; `commands.rs::run_rpc` | `-P unit: rpc_keeps_caller_parameters` (primitive); `commands.rs::run_rpc` and `rpc_reboot_source_gui` are **RE8.RT82 planned** | byte | unverified | `[O]` The source override belongs in the CLI command, not the generic primitive (`DESIGN.md:531-532`). RE5 proves the primitive keeps caller parameters; the CLI half does not exist yet, so the row stays `unverified`. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite. |
+| cli | action | `rpc(xpath, method, parameters?)` → one action; `reboot` forces `{"source":"GUI"}` | `sr_client.py:328-331`; pin: `SC:62 test_rpc_reboot_forces_gui_source` | `action.rs::Action::Rpc`; `commands.rs::run_rpc` | `-P unit: rpc_keeps_caller_parameters` (primitive); `-P functional: test_cli_rpc_reboot_dry_run_sends_nothing`; `-P functional: test_cli_rpc_reboot_without_yes_exits_six_and_sends_nothing` | byte | match | `[O]` The source override belongs in the CLI command, not the generic primitive (`DESIGN.md:531-532`). RE5 proves the primitive keeps caller parameters; RE8 RT82 proves `commands.rs::run_rpc` forces `{"source":"GUI"}` in the dry-run fixture and gates `--yes`. Operator-only; no agent executes the live command; the live proof waits until all epics are complete and the operator is onsite. |
 | cli | action | `get_many({name:xpath})` → `{name:value}` in chunks of 90; default `raise_on_error=false`; a failed xpath → `None` | `sr_client.py:305-314`; pin: `SC:46 test_get_many_tolerates_errors` | `client.rs::get_many` | `-P unit: get_many_chunks`; `-P unit: get_many_records_failure_as_none` | semantic | match | The 90 chunk size is an oracle constant; request count is observable. |
 | cli | action | `getValue` capability is passed through as `result["capability"]` | `sr_client.py:295-296`; pin: `SC:57 test_capability_is_returned` | `action.rs::ActionOutcome.capability` | `-P unit: capability_passthrough` | semantic | match | Used by `describe` (`cli.py:354-371`). |
-| **Total** | **12 rows** | — | — | — | — | — | **10 match / 1 fixed / 1 unverified** | The primitive is the CLI escape hatch; its byte surface is the action/envelope shape, its semantic surface is the session/partial-error behavior. `request(actions)` is `fixed` under `RD-8` (a short reply is refused, not silently truncated); the `rpc` row waits on RE8's `run_rpc` for its reboot-override half. |
+| **Total** | **12 rows** | — | — | — | — | — | **11 match / 1 fixed / 0 unverified** | The primitive is the CLI escape hatch; its byte surface is the action/envelope shape, its semantic surface is the session/partial-error behavior. `request(actions)` is `fixed` under `RD-8` (a short reply is refused, not silently truncated); the `rpc` row's CLI half landed with RE8 RT82. |
 
 ### 4.6 CLI totals
 
 | Matrix | Rows | `match` | `fixed` | `mismatch` | `unverified` |
 |---|---:|---:|---:|---:|---:|
 | Groups | 10 | 10 | 0 | 0 | 0 |
-| Top-level leaves | 23 | 17 | 1 | 0 | 5 |
-| `host` leaves | 4 | 1 | 0 | 0 | 3 |
-| `wifi` leaves | 9 | 5 | 0 | 0 | 4 |
-| `dhcp` leaves | 5 | 2 | 0 | 0 | 3 |
-| `portfw` leaves | 5 | 1 | 0 | 0 | 4 |
-| `dmz` leaves | 3 | 1 | 0 | 0 | 2 |
-| `firewall` leaves | 3 | 1 | 0 | 0 | 2 |
-| `ddns` leaves | 2 | 1 | 0 | 0 | 1 |
-| `upnp` leaves | 3 | 1 | 0 | 0 | 2 |
-| `diag` leaves | 8 | 2 | 0 | 0 | 6 |
-| `system` leaves | 5 | 2 | 0 | 0 | 3 |
-| Output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
-| Raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI total** | **109** | **68** | **3** | **0** | **38** |
-| **Leaf total** | **70** | **34** | **1** | **0** | **35** |
+| Top-level leaves | 23 | 22 | 1 | 0 | 0 |
+| `host` leaves | 4 | 4 | 0 | 0 | 0 |
+| `wifi` leaves | 9 | 9 | 0 | 0 | 0 |
+| `dhcp` leaves | 5 | 5 | 0 | 0 | 0 |
+| `portfw` leaves | 5 | 5 | 0 | 0 | 0 |
+| `dmz` leaves | 3 | 3 | 0 | 0 | 0 |
+| `firewall` leaves | 3 | 3 | 0 | 0 | 0 |
+| `ddns` leaves | 2 | 2 | 0 | 0 | 0 |
+| `upnp` leaves | 3 | 3 | 0 | 0 | 0 |
+| `diag` leaves | 8 | 8 | 0 | 0 | 0 |
+| `system` leaves | 5 | 4 | 0 | 0 | 1 |
+| Output/exit/config/cache | 17 | 16 | 1 | 0 | 0 |
+| Raw-action primitives | 12 | 11 | 1 | 0 | 0 |
+| **CLI total** | **109** | **105** | **3** | **0** | **1** |
+| **Leaf total** | **70** | **69** | **1** | **0** | **0** |
 
 The 70 leaf rows are the command-tree completeness gate: every leaf in `cli.py` has a row, a target
-symbol, a named test, and an evidence marker. RE7 registers and tests 33 read leaves (16 top-level
-plus 17 group leaves); the 35 write leaves stay `unverified` until RE8, and `login`/`logout` are the
-remaining `match` leaves. `paths` is one of the 33 read leaves but its row is `fixed` under `RD-9`
-(the catalog is not bundled, so only the typed refusal is ported). A leaf with no fixture and no gate
-test is `unverified` and blocks cutover.
+symbol, a named test, and an evidence marker. RE7 registered and tested 33 read leaves (16 top-level
+plus 17 group leaves); RE8 landed the 35 write leaves, so every leaf now has an in-gate test except
+the live half of `system reboot`, whose mocked test is green but whose row stays `unverified`.
+`login`/`logout` are `match`. `paths` is one of the 33 read leaves but its row is `fixed` under
+`RD-9` (the catalog is not bundled, so only the typed refusal is ported). A leaf with no fixture and
+no gate test is `unverified` and blocks cutover.
 
 ---
 
@@ -593,12 +599,12 @@ test is `unverified` and blocks cutover.
 
 ### 5.1 Committed fixture inventory
 
-Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). The manifest records 50 files: the original
+Root: `fixtures/python-sagemcom-api/` (`PINS.md:29-34`). The manifest records 71 files: the original
 11 copied from the oracle's `tests/fixtures/` (MIT test data), one live-readonly capture
-(`wan_ip_data.json`), the synthesized API shapes (§5.6), and the RE7 CLI leaf fixtures
-(`cli_*.json`, synthesized and labelled `oracle: false`). SHA-256 is recorded for every file;
-`manifest.json` is the sole registry and `fixtures-verify.sh` rejects an extra or changed file
-(§5.3 step 3, §8 item 2).
+(`wan_ip_data.json`), the synthesized API shapes (§5.6), the RE7 CLI read leaf fixtures and the RE8
+write `--dry-run` shape captures (`cli_*.json`, synthesized and labelled `oracle: false`). SHA-256 is
+recorded for every file; `manifest.json` is the sole registry and `fixtures-verify.sh` rejects an
+extra or changed file (§5.3 step 3, §8 item 2).
 
 | Fixture | Bytes | SHA-256 | Source assertion | Kind | Rows it serves |
 |---|---:|---|---|---|---|
@@ -691,7 +697,7 @@ The manifest entry records at least:
 
 `kind` is `oracle` (source test/harness), `live-readonly` (a read-only live call), or
 `synthesized` (a shape fixture with no oracle; it cannot flip a `match` row). `manifest.json` exists
-and records all 50 fixtures; `scripts/fixtures-verify.sh` verifies them offline.
+and records all 71 fixtures; `scripts/fixtures-verify.sh` verifies them offline.
 
 **Step 4 — Verify offline.** `scripts/fixtures-verify.sh` reads the manifest, recomputes SHA-256 for
 every fixture, fails on mismatch, missing, or extra files, and makes no network call. The script
@@ -749,8 +755,10 @@ send nothing; they are the only agent-safe modes. The live mode requires `--i-am
 refuses `AGENT=1` or `CI=1`. No agent runs it.
 
 The in-gate proof is `-P unit: api_reboot_action`, `-P unit: api_reboot_connector_only` and
-`-P unit: api_reboot_post_send_io_not_resent`; the CLI confirm test `cli_system_reboot_confirm` and
-the daemon `control_reboot_requires_confirm` are **RE8/RE12-planned** and do not exist yet. The live
+`-P unit: api_reboot_post_send_io_not_resent`; the CLI mock tests
+`test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing` and
+`test_cli_system_reboot_with_yes_sends_one_reboot_action` exist from RE8 RT89, while the daemon
+`control_reboot_requires_confirm` is **RE12-planned**. The live
 test `-P smoke: operator_live_reboot` is operator-run, not CI. If the operator declines the
 disruptive reboot, the cutover is blocked with an explicit `BLOCKING:` line (§7.3).
 
@@ -951,6 +959,7 @@ oracle rows, so it does not change the oracle totals; it is a separate gate that
 | `RD-7` | `get_logs` rejects a non-origin-relative device URI, where the oracle concatenates the returned path blindly | `client.py:866-880`; `client.rs:1019,1645` | A device-supplied absolute URL would make the client GET a third-party origin with its session headers; the target accepts only an origin-relative path. | `-P unit: api_logs_rejects_absolute_uri` (`client/tests.rs:5067`) | `fixed` at cutover |
 | `RD-8` | A batch reply whose `reply.actions` length differs from the sent batch returns a typed `Protocol` error, where the oracle's `zip` silently drops the missing positions | `sr_client.py:266-272`; `client.rs:1167` | A truncated reply must not make `get_many` return fewer keys than requested; positional outcomes are a contract. | `-P unit: request_short_reply_is_protocol` | `fixed` at cutover |
 | `RD-9` | `paths` does not search the GUI `XPath` catalog: the command returns the typed `UnknownPath("catalog unavailable")` router error (exit 4) instead of `[{name,xpath}]` | `cli.py:296-317`; `source-inventory.md:98-100` | The 368,674-byte `gui_xpaths.json` is derived from firmware JavaScript and its licensing is unresolved, so the asset is not bundled (RT05 decision 2026-12-07). The row's contract narrows to the refusal. | `-P functional: test_cli_paths_catalog_unavailable_exit_four` | `fixed` at cutover |
+| `RD-10` | A write preview redacts `parameters.value` when the action's `xpath` ends in `Password`, `KeyPassphrase`, `Passphrase`, `Secret` or `Key`, where key-suffix redaction alone misses a `setValue` secret | `cli.py:129-133` (`run_write` dry-run); `output.py:8-21` (key-suffix redaction) | Target hardening: `wifi set --password` and `ddns set --password` carry the secret under `parameters.value`, and the oracle's `--dry-run` prints it in cleartext. `system reboot --dry-run` stays byte-exact because its xpath has no secret. | `-P functional: test_cli_wifi_set_password_dry_run_redacts_the_key_passphrase`; `-P functional: test_cli_ddns_set_password_dry_run_redacts_the_password` | `fixed` at cutover |
 
 `RD-1` is a source defect: `block_traffic` is a comma-separated string from the router
 (`client.py:918`), so `bool("false")` is `True`. The target must parse `"true"/"false"` explicitly
@@ -964,7 +973,10 @@ deviation: the oracle concatenates a device-supplied URI onto the base URL, so a
 send the request to another origin. `RD-8` is a robustness deviation: the oracle's `zip` silently
 truncates a short reply, while the target refuses it so a positional outcome can never be invented.
 `RD-9` is a scope deviation: the catalog asset is not bundled, so `paths` ports only its typed
-refusal and never claims a search.
+refusal and never claims a search. `RD-10` is a target-hardening security deviation: the oracle's
+write preview prints a new Wi-Fi passphrase or DDNS password in cleartext under
+`parameters.value`, so the target redacts that value from the action's secret-suffixed xpath; no
+other preview byte changes.
 A `fixed` row is not green until its regression test is in the gate.
 
 ### 7.2 Named exclusions
@@ -1035,7 +1047,7 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
 | `commands` output structure | `commands` | Semantic port; the row never claims byte. |
 | `time`/`usb` arbitrary payloads | `time`, `usb` | Semantic; a read-only capture gives shape, not byte. |
 | `get_logs` text | `get_logs` | Semantic; redacted shape fixture. |
-| 61 untested CLI leaves | §4.3 | Synthesized cases from the source command functions; `--dry-run` for writes, read-only for reads. |
+| 61 untested CLI leaves | §4.3 | Synthesized cases from the source command functions; `--dry-run` for writes, read-only for reads. **Closed by RE7/RE8:** every read leaf landed in RE7 and every write leaf has a `--dry-run`/action test in the `-P functional` gate. |
 | Legacy HTTP 401 mapping | `transport status` (§3.3) | Legacy 401 maps to `Unknown`: every non-200 status except 400 and 404 (`vendor/python-sagemcom-api/sagemcom_api/client.py:254-266`). The RE0 sheet's earlier `Authentication` wording was wrong and is corrected. |
 | Non-ASCII envelope escaping | `Legacy envelope` (§3.2) | The oracle's `json.dumps` uses the default `ensure_ascii=True` (`vendor/python-sagemcom-api/sagemcom_api/client.py:310`); `serde_json` emits raw UTF-8. The target does not emulate escaping because credentials and xpaths are ASCII in the supported surface; a decoded non-ASCII round-trip is proven instead. |
 | `get_value_by_xpath` on a present callback without `parameters.value` | `get_value_by_xpath` | The target returns `Value::Null`; the oracle catches `KeyError` and returns `None` (`client.py:217-230`), so both read as absent rather than raising. |
@@ -1050,7 +1062,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 
 1. **Pin integrity.** `v1.6.0` = `3759c4c...`; saltrouter `2a1303c...`; both vendor trees clean;
    the §1.2 module hashes match.
-2. **Fixture manifest.** `fixtures/python-sagemcom-api/manifest.json` exists and verifies all 50
+2. **Fixture manifest.** `fixtures/python-sagemcom-api/manifest.json` exists and verifies all 71
    fixtures (per-fixture SHA-256/bytes/capture command/pin/kind), and `scripts/fixtures-verify.sh`
    passes offline.
 3. **Oracle rows.** Every oracle row in §3–§4 (the target-only TLS row excepted) is `match` or a
@@ -1082,22 +1094,24 @@ The gate is open only when **all** of the following are true. Anything else is `
 | API models | 5 | 2 | 1 | 0 | 2 |
 | **API subtotal** | **47** | **33** | **2** | **0** | **12** |
 | CLI groups | 10 | 10 | 0 | 0 | 0 |
-| CLI top-level leaves | 23 | 17 | 1 | 0 | 5 |
-| CLI group leaves | 47 | 17 | 0 | 0 | 30 |
-| CLI output/exit/config/cache | 17 | 14 | 1 | 0 | 2 |
-| CLI raw-action primitives | 12 | 10 | 1 | 0 | 1 |
-| **CLI subtotal** | **109** | **68** | **3** | **0** | **38** |
-| **Oracle total** | **156** | **101** | **5** | **0** | **50** |
+| CLI top-level leaves | 23 | 22 | 1 | 0 | 0 |
+| CLI group leaves | 47 | 46 | 0 | 0 | 1 |
+| CLI output/exit/config/cache | 17 | 16 | 1 | 0 | 0 |
+| CLI raw-action primitives | 12 | 11 | 1 | 0 | 0 |
+| **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
+| **Oracle total** | **156** | **138** | **5** | **0** | **13** |
 | Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
 
-The oracle gate is **closed**: 101 of 156 rows are `match` and 5 are `fixed` (the sanctioned
+The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
 under `RD-2`, and `paths` under `RD-9` divergences). RE7 promoted 43 rows — the ten groups, the 16
-top-level read leaves and the 17 group read leaves — leaving 50 oracle rows `unverified`: 35 write
-leaves + the `rpc` primitive row + the two §4.4 write gates + 12 API rows = 50. `paths` counts among
-the 43 but is `fixed`, not `match`, under `RD-9`. The daemon self-spec gate is separate
-and **closed**: 0 of 40 rows are `match`. The matrix is the contract the `/plan-run` epics must
-satisfy; it is not a claim that the port is done.
+top-level read leaves and the 17 group read leaves — and RE8 promoted 37 more: the five §4.2 write
+leaves, 29 of the 30 §4.3 write leaves, the two §4.4 write gates and the §4.5 `rpc` row. That leaves
+13 oracle rows `unverified`: `system reboot` (mocked test only; the live reboot is deferred until all
+epics are complete and the operator is onsite) + 12 API rows (the REST/PortMapping/WanStatus surface
+under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
+self-spec gate is separate and **closed**: 0 of 40 rows are `match`. The matrix is the contract the
+`/plan-run` epics must satisfy; it is not a claim that the port is done.
 
 ---
 

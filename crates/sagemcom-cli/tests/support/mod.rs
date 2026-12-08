@@ -173,6 +173,15 @@ const CLI_WIFI_NEIGHBORS: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_wifi_neighbors.json"
 ));
 
+/// Hold a synthesized `SSIDs` reply whose network has no `Alias`.
+const CLI_WIFI_SSIDS_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/SSIDs","parameters":{"value":[{"SSID":"home-5g","Enable":true,"LowerLayers":"Device/WiFi/Radios/Radio[RADIO5G]"}]}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `AccessPoints` reply whose access point has no `Alias`.
+const CLI_WIFI_APS_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/AccessPoints","parameters":{"value":[{"SSIDReference":"Device/WiFi/SSIDs/SSID[Alias=\"WL_PRIV_5G\"]","Security":{"ModeEnabled":"WPA2_PERSONAL","KeyPassphrase":""}}]}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `StaticAddresses` reply whose row has no `Alias`.
+const CLI_DHCP_RESERVATION_NO_ALIAS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses","parameters":{"value":[{"Chaddr":"AA:BB:CC:00:00:01","Yiaddr":"192.0.2.50","Enable":true}]}}]}],"events":[]}}"#;
+
 /// Hold the synthesized `dhcp leases` reply with its two actions.
 const CLI_DHCP_LEASES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -357,10 +366,16 @@ pub enum Fixture {
     CliWifiClients,
     /// Answer the `wifi neighbors` read with its synthesized reply.
     CliWifiNeighbors,
+    /// Answer the `SSIDs` read with a network that has no `Alias`.
+    CliWifiSsidsNoAlias,
+    /// Answer the `AccessPoints` read with an access point that has no `Alias`.
+    CliWifiApsNoAlias,
     /// Answer the `dhcp leases` read with its synthesized two-action reply.
     CliDhcpLeases,
     /// Answer the `dhcp reservations` read with its synthesized reply.
     CliDhcpReservations,
+    /// Answer the `StaticAddresses` read with a row that has no `Alias`.
+    CliDhcpReservationNoAlias,
     /// Answer the `portfw list` read with its synthesized reply.
     CliPortfwList,
     /// Answer the `dmz show` read with its synthesized reply.
@@ -405,6 +420,10 @@ pub enum Fixture {
 impl Fixture {
     /// Return the reply body.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per fixture reply body keeps the registry exhaustive"
+    )]
     pub fn body(self) -> &'static str {
         match self {
             Self::LoginSuccess => LOGIN_SUCCESS,
@@ -432,8 +451,11 @@ impl Fixture {
             Self::CliWifiRadios => CLI_WIFI_RADIOS,
             Self::CliWifiClients => CLI_WIFI_CLIENTS,
             Self::CliWifiNeighbors => CLI_WIFI_NEIGHBORS,
+            Self::CliWifiSsidsNoAlias => CLI_WIFI_SSIDS_NO_ALIAS,
+            Self::CliWifiApsNoAlias => CLI_WIFI_APS_NO_ALIAS,
             Self::CliDhcpLeases => CLI_DHCP_LEASES,
             Self::CliDhcpReservations => CLI_DHCP_RESERVATIONS,
+            Self::CliDhcpReservationNoAlias => CLI_DHCP_RESERVATION_NO_ALIAS,
             Self::CliPortfwList => CLI_PORTFW_LIST,
             Self::CliDmzShow => CLI_DMZ_SHOW,
             Self::CliFirewallShow => CLI_FIREWALL_SHOW,

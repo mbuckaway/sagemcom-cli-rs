@@ -403,6 +403,9 @@ requires `--yes` for `reboot`/`reinitialize`; `batch` runs per-action and gates 
 `--dry-run` returns `{dry_run:true,actions:[…]}` and sends nothing.
 **Exit:** every §4.5 write and §4.2 raw-write row has a test; a test asserts zero HTTP requests on
 `--dry-run`; exit 6 is asserted for each destructive path.
+**Status (2026-12-08):** RT80–RT82 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
+mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE8.P2 — Group writes
 
@@ -414,6 +417,9 @@ diag actions, `leds on/off`, `system factory-reset/password` each emit the oracl
 `--dry-run`/`--yes`.
 **Exit:** every write leaf in §4.3 has a test; destructive leaves exit 6 without `--yes`; no task
 executes a live action.
+**Status (2026-12-08):** RT83–RT88 green. 999 unit / 230 functional / 1 doc test; 71 fixtures;
+mocked reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE8.P3 — System reboot (operator-gated)
 
@@ -425,6 +431,9 @@ RT52 procedure against a live modem.
 script captures pre/post `reboot_count`/uptime and the modem's return.
 **Exit:** the mocked test asserts one action and zero live sends; the operator transcript is
 recorded or the cutover blocker stands; `PARITY.md` §8 item 10 (no agent reboot) passes its grep.
+**Status (2026-12-08):** RT89 green. 999 unit / 230 functional / 1 doc test; 71 fixtures; mocked
+reboot only; live reboot deferred until all epics are complete and the operator is onsite;
+PR pending.
 
 ### RE9.P1 — Control client and daemon commands
 

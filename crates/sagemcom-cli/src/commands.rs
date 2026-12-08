@@ -1467,6 +1467,19 @@ fn resolve_wifi(ident: &str, rows: &[Value]) -> Result<Value, CliError> {
     })
 }
 
+/// Return one resolved Wi-Fi identity field, or a typed protocol error.
+///
+/// # Errors
+///
+/// Return [`ApiError::Protocol`] when the projection has no alias, so a write
+/// never targets an empty predicate such as `SSID[Alias=""]`.
+fn wifi_identity<'a>(row: &'a Value, key: &str, what: &str) -> Result<&'a str, CliError> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CliError::Api(ApiError::Protocol(format!("wifi network has no {what}"))))
+}
+
 /// Project the radio rows, keeping only the present keys (`cli.py:769-785`).
 fn wifi_radio_rows(radios: &Value) -> Vec<Value> {
     list(Some(radios))
@@ -2689,8 +2702,19 @@ pub(crate) fn run_paths(
 /// Name the batch gate in its confirmation message (`cli.py:460`).
 const BATCH_WHAT: &str = "batch";
 
+/// Select the confirmation shape of one write run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteKind {
+    /// Report a batch confirmation, whose oracle envelope carries no actions.
+    Batch,
+    /// Report a single `delete` confirmation.
+    Delete,
+    /// Report any other single-leaf confirmation.
+    Other,
+}
+
 /// Select the options of one write run (`cli.py:129-140`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WriteGate {
     /// Set whether the run previews its actions instead of sending them.
     pub(crate) dry_run: bool,
@@ -2704,6 +2728,8 @@ pub(crate) struct WriteGate {
     /// `system password` gates even though `changeClearPassword` is not in the
     /// destructive method set (`cli.py:1643-1664`).
     pub(crate) requires_confirmation: bool,
+    /// Select the confirmation shape, so no string comparison picks it.
+    pub(crate) kind: WriteKind,
 }
 
 impl WriteGate {
@@ -2714,6 +2740,23 @@ impl WriteGate {
             yes: context.global.yes,
             what: what.to_owned(),
             requires_confirmation: false,
+            kind: WriteKind::Other,
+        }
+    }
+
+    /// Build the gate of the `batch` leaf, whose error carries no action list.
+    fn batch(context: &RunContext<'_>) -> Self {
+        Self {
+            kind: WriteKind::Batch,
+            ..Self::from_context(context, BATCH_WHAT)
+        }
+    }
+
+    /// Build the gate of the `delete` leaf.
+    fn delete(context: &RunContext<'_>) -> Self {
+        Self {
+            kind: WriteKind::Delete,
+            ..Self::from_context(context, "delete")
         }
     }
 
@@ -2728,7 +2771,7 @@ impl WriteGate {
 
     /// Return the confirmation message for a destructive action.
     fn message(&self) -> String {
-        if self.what == BATCH_WHAT {
+        if self.kind == WriteKind::Batch {
             return "batch contains destructive actions; re-run with --yes".to_owned();
         }
         format!(
@@ -2756,10 +2799,13 @@ fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, Cli
             .iter()
             .any(|action| is_destructive(action_method(action)));
     if destructive && !gate.yes {
-        let actions = if gate.what == BATCH_WHAT {
-            Value::Null
+        let actions = if gate.kind == WriteKind::Batch {
+            None
         } else {
-            write_action_values(actions)?
+            // A confirmation envelope is an error path, so the output
+            // redaction never runs on it. Redact the key-suffixed secrets here,
+            // at every depth, or `system password` leaks both credentials.
+            Some(crate::output::redact(&write_action_values(actions)?))
         };
         return Err(CliError::Confirmation {
             message: gate.message(),
@@ -2770,8 +2816,49 @@ fn write_gate(actions: &[Action], gate: &WriteGate) -> Result<Option<Value>, Cli
 }
 
 /// Build the `{dry_run:true,actions:[...]}` preview (`cli.py:131-133`).
+///
+/// The output pipeline redacts key-suffixed secrets, but a `setValue` carries
+/// its secret as `parameters.value` under an xpath that names it. Replace that
+/// value here, so a preview never prints a new Wi-Fi or DDNS secret.
 fn write_preview(actions: &[Action]) -> Result<Value, CliError> {
-    Ok(json!({"dry_run": true, "actions": write_action_values(actions)?}))
+    let mut values = write_action_values(actions)?;
+    redact_xpath_secrets(&mut values);
+    Ok(json!({"dry_run": true, "actions": values}))
+}
+
+/// Replace `parameters.value` of every `setValue` whose xpath names a secret.
+fn redact_xpath_secrets(actions: &mut Value) {
+    let Some(items) = actions.as_array_mut() else {
+        return;
+    };
+    for action in items {
+        let Some(object) = action.as_object_mut() else {
+            continue;
+        };
+        if object.get("method").and_then(Value::as_str) != Some("setValue") {
+            continue;
+        }
+        let secret = object
+            .get("xpath")
+            .and_then(Value::as_str)
+            .is_some_and(is_secret_xpath);
+        if !secret {
+            continue;
+        }
+        if let Some(parameters) = object.get_mut("parameters").and_then(Value::as_object_mut)
+            && let Some(value) = parameters.get_mut("value")
+        {
+            *value = Value::String(crate::output::REDACTED.to_owned());
+        }
+    }
+}
+
+/// Return whether one xpath names a secret leaf that a `setValue` writes.
+fn is_secret_xpath(xpath: &str) -> bool {
+    let lower = xpath.to_lowercase();
+    ["password", "keypassphrase", "passphrase", "secret", "key"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
 }
 
 /// Serialize the actions the way the oracle prints them.
@@ -2997,7 +3084,7 @@ pub(crate) async fn run_delete(
     xpath: &str,
 ) -> Result<RunOutput, CliError> {
     let actions = vec![Action::delete_child(xpath)];
-    Session::write(context, actions, WriteGate::from_context(context, "delete")).await
+    Session::write(context, actions, WriteGate::delete(context)).await
 }
 
 /// Run `rpc XPATH METHOD [KEY=VAL...] [--json JSON] [--dry-run] [--yes]`
@@ -3047,12 +3134,7 @@ pub(crate) async fn run_batch(
     let value: Value =
         serde_json::from_str(&text).map_err(|error| CliError::Usage(error.to_string()))?;
     let actions = parse_batch_actions(&value)?;
-    Session::batch(
-        context,
-        actions,
-        WriteGate::from_context(context, BATCH_WHAT),
-    )
-    .await
+    Session::batch(context, actions, WriteGate::batch(context)).await
 }
 
 /// Read one batch file without blocking the async runtime.
@@ -3204,6 +3286,19 @@ fn quote_predicate(value: &str) -> String {
 fn host_uid(host: &Device) -> Result<i64, CliError> {
     host.uid
         .ok_or_else(|| CliError::Api(ApiError::Protocol("host has no uid".to_owned())))
+}
+
+/// Return the IPv4 address of one resolved host.
+///
+/// # Errors
+///
+/// Return [`ApiError::Protocol`] when the host carries no IPv4 address, so a
+/// write never sends the `null` or empty-address sentinel as a target.
+fn host_ipv4(host: &Device) -> Result<&str, CliError> {
+    host.ip_address
+        .as_deref()
+        .filter(|address| !address.is_empty())
+        .ok_or_else(|| CliError::Api(ApiError::Protocol("host has no IPv4 address".to_owned())))
 }
 
 /// Return the reservation MAC in the oracle's upper-case colon form
@@ -3758,8 +3853,8 @@ pub(crate) async fn run_wifi_set(
     let mut session = Session::open(context).await?;
     let rows = wifi_rows(&wifi_read(&mut session).await?);
     let row = resolve_wifi(ident, &rows)?;
-    let alias = row.get("alias").and_then(Value::as_str).unwrap_or_default();
-    let ap = row.get("ap").and_then(Value::as_str).unwrap_or_default();
+    let alias = wifi_identity(&row, "alias", "alias")?;
+    let ap = wifi_identity(&row, "ap", "access-point alias")?;
     let actions = wifi_set_actions(alias, ap, options);
     if actions.is_empty() {
         return Err(nothing_to_change());
@@ -3807,7 +3902,7 @@ pub(crate) async fn run_wifi_wps(
     let mut session = Session::open(context).await?;
     let rows = wifi_rows(&wifi_read(&mut session).await?);
     let row = resolve_wifi(ident, &rows)?;
-    let ap = row.get("ap").and_then(Value::as_str).unwrap_or_default();
+    let ap = wifi_identity(&row, "ap", "access-point alias")?;
     let xpath = format!(
         "Device/WiFi/AccessPoints/AccessPoint[Alias={}]",
         quote_predicate(ap)
@@ -3898,7 +3993,8 @@ pub(crate) async fn run_dhcp_unreserve(
     let alias = reservation
         .get("Alias")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .filter(|alias| !alias.is_empty())
+        .ok_or_else(|| CliError::Api(ApiError::Protocol("reservation has no alias".to_owned())))?;
     let actions = vec![Action::delete_child(&reservation_xpath(alias))];
     session
         .write_with(
@@ -3945,10 +4041,7 @@ pub(crate) async fn run_portfw_add(
         options.ip.clone()
     } else {
         let hosts = read_hosts(&mut session).await?;
-        resolve_host(&options.ip, &hosts)?
-            .ip_address
-            .clone()
-            .unwrap_or_default()
+        host_ipv4(resolve_host(&options.ip, &hosts)?)?.to_owned()
     };
     let mappings = session.read_wire_one(PORT_MAPPINGS_XPATH).await?;
     let rule = portfw_rule(&ip, options, &mappings)?;
@@ -4046,7 +4139,7 @@ pub(crate) async fn run_dmz_set(
     let mut session = Session::open(context).await?;
     let hosts = read_hosts(&mut session).await?;
     let host = resolve_host(target, &hosts)?;
-    let ip = host.ip_address.clone().map_or(Value::Null, Value::String);
+    let ip = Value::String(host_ipv4(host)?.to_owned());
     session
         .write_with(
             context,

@@ -228,7 +228,7 @@ fn test_main_write_error_confirmation_envelope_has_actions() {
     let message = "this action is destructive; re-run with --yes";
     let error = CliError::Confirmation {
         message: message.to_owned(),
-        actions: json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+        actions: Some(json!([{"method": "deleteChild", "xpath": "Device.WiFi"}])),
     };
     let mut writer = Vec::new();
 
@@ -249,7 +249,7 @@ fn test_main_write_error_confirmation_without_actions_has_no_actions_key() {
     let message = "batch contains destructive actions; re-run with --yes";
     let error = CliError::Confirmation {
         message: message.to_owned(),
-        actions: serde_json::Value::Null,
+        actions: None,
     };
     let mut writer = Vec::new();
 

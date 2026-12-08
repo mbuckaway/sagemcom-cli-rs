@@ -96,15 +96,15 @@ fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
 
 /// Build the envelope extras for one error.
 ///
-/// A confirmation carries the pending actions unless they are null, because
-/// the oracle's batch confirmation has none (`cli.py:459-460`). A router error
+/// A confirmation carries the pending actions when it has them, because the
+/// oracle's batch confirmation has none (`cli.py:459-460`). A router error
 /// carries `code` and `xpath` when the reply held them (`cli.py:218-220`).
 /// Every other error adds nothing.
 fn error_extras(error: &CliError) -> Map<String, Value> {
     match error {
         CliError::Confirmation { actions, .. } => {
             let mut extras = Map::new();
-            if !actions.is_null() {
+            if let Some(actions) = actions {
                 extras.insert("actions".to_owned(), actions.clone());
             }
             extras
