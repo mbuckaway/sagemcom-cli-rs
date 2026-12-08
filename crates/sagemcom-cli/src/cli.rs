@@ -386,9 +386,9 @@ impl CliError {
     }
 }
 
-/// Report a run without any password (`cli.py:121-123`).
+/// Report a run without any password (`cli.py:115-117`).
 const NO_PASSWORD: &str =
-    "no password: set SAGEMCOM_PASSWORD (or SAGEMCOM_PW), a .env file, or --password";
+    "no password: set SALTROUTER_PASSWORD (or SALTROUTER_PW), a .env file, or --password";
 
 /// Hold the rendered result of one command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -592,26 +592,26 @@ async fn run_login(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
 
 /// Log out, clear the cache and render the logout result.
 ///
-/// The cache is cleared even when the server logout fails, so a failed logout
-/// never leaves a stale session file behind.
+/// Clear the cache first, so a failed logout never leaves a stale session file
+/// behind. The oracle swallows a transport or API failure from the `logOut`
+/// request (`client.py:237-243`); a local cache warning stays on stderr and
+/// never fails the command.
 ///
 /// # Errors
 ///
-/// Return the client-build or logout error, or the pipeline error.
+/// Return the client-build error or the output pipeline error.
 async fn run_logout(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let BuiltClient {
         mut client,
         cache,
         warning,
     } = build_client(context.global, context.resolved)?;
-    let outcome = if client.is_logged_in() {
-        client.logout().await
-    } else {
-        Ok(())
-    };
     let mut warnings: Vec<String> = warning.into_iter().collect();
     warnings.extend(clear_cache(cache.as_ref()));
-    outcome?;
+    if client.is_logged_in() {
+        // Best effort: the oracle ignores a failed `logOut` (`client.py:237-243`).
+        client.logout().await.unwrap_or_default();
+    }
     finish(&json!({"ok": true}), warnings, context.options)
 }
 

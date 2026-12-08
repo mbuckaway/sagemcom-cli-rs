@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ApiError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR, XMO_INVALID_PATH_ERR,
-    XMO_INVALID_SESSION_ERR, XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR,
+    ApiError, RouterError, XMO_ACCESS_RESTRICTION_ERR, XMO_AUTHENTICATION_ERR,
+    XMO_INVALID_PATH_ERR, XMO_INVALID_SESSION_ERR, XMO_LOGIN_RETRY_ERR, XMO_MAX_SESSION_COUNT_ERR,
     XMO_NON_WRITABLE_PARAMETER_ERR, XMO_REQUEST_ID_ERR, XMO_SESSION_LOGOUT_ERR,
     XMO_SESSION_TIMEOUT_ERR, XMO_UNKNOWN_PATH_ERR, from_error_description, from_legacy_status,
     from_rest_status, from_transport, is_session_error,
@@ -362,4 +362,112 @@ fn poisoned_lock_maps_to_protocol() {
 
     // Assert
     assert_eq!(error, ApiError::Protocol("lock poisoned".to_owned()));
+}
+
+#[test]
+fn authentication_display_is_raw_description() {
+    // Arrange
+    let error = ApiError::Authentication(XMO_AUTHENTICATION_ERR.to_owned());
+
+    // Act
+    let text = error.to_string();
+
+    // Assert — the oracle emits the raw description (`cli.py:215-217`).
+    assert_eq!(text, XMO_AUTHENTICATION_ERR);
+}
+
+#[test]
+fn unauthorized_display_is_raw_description() {
+    // Arrange
+    let error = ApiError::Unauthorized("no session".to_owned());
+
+    // Act
+    let text = error.to_string();
+
+    // Assert
+    assert_eq!(text, "no session");
+}
+
+#[test]
+fn unknown_path_display_is_raw_description() {
+    // Arrange
+    let error = ApiError::UnknownPath(XMO_UNKNOWN_PATH_ERR.to_owned());
+
+    // Act
+    let text = error.to_string();
+
+    // Assert
+    assert_eq!(text, XMO_UNKNOWN_PATH_ERR);
+}
+
+#[test]
+fn unknown_display_is_raw_description() {
+    // Arrange
+    let error = ApiError::Unknown("http status 500".to_owned());
+
+    // Act
+    let text = error.to_string();
+
+    // Assert
+    assert_eq!(text, "http status 500");
+}
+
+#[test]
+fn router_display_is_raw_description() {
+    // Arrange
+    let error = ApiError::Router(RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: Some(16_777_248),
+        xpath: Some("Device/Nope".to_owned()),
+    });
+
+    // Act
+    let text = error.to_string();
+
+    // Assert — no `thiserror` prefix (`cli.py:218-220`).
+    assert_eq!(text, "XMO_UNKNOWN_PATH_ERR");
+}
+
+#[test]
+fn router_error_carries_code_and_xpath() {
+    // Arrange
+    let error = RouterError {
+        description: "XMO_UNKNOWN_PATH_ERR".to_owned(),
+        code: Some(16_777_248),
+        xpath: Some("Device/Nope".to_owned()),
+    };
+
+    // Act
+    let cloned = error.clone();
+
+    // Assert
+    assert_eq!(cloned, error);
+    assert_eq!(cloned.code, Some(16_777_248));
+    assert_eq!(cloned.xpath.as_deref(), Some("Device/Nope"));
+}
+
+#[test]
+fn auth_and_router_variants_display_raw_descriptions() {
+    // Arrange — every auth- and router-class variant renders its raw payload
+    // (`cli.py:215-220`).
+    let cases = [
+        (ApiError::Authentication("a".to_owned()), "a"),
+        (ApiError::AccessRestriction("b".to_owned()), "b"),
+        (ApiError::NonWritableParameter("c".to_owned()), "c"),
+        (ApiError::UnknownPath("d".to_owned()), "d"),
+        (ApiError::LoginRetry("e".to_owned()), "e"),
+        (ApiError::InvalidSession("f".to_owned()), "f"),
+        (ApiError::Unauthorized("g".to_owned()), "g"),
+        (ApiError::UnsupportedHost("h".to_owned()), "h"),
+        (ApiError::BadRequest("i".to_owned()), "i"),
+        (ApiError::Unknown("j".to_owned()), "j"),
+        (ApiError::Protocol("k".to_owned()), "k"),
+    ];
+
+    // Act
+    let rendered: Vec<String> = cases.iter().map(|(error, _)| error.to_string()).collect();
+
+    // Assert
+    let expected: Vec<&str> = cases.iter().map(|(_, expected)| *expected).collect();
+    assert_eq!(rendered, expected);
 }

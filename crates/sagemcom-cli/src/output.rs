@@ -470,14 +470,6 @@ fn render_raw(value: &Value) -> String {
     }
 }
 
-/// Render one value as compact JSON plus one trailing newline.
-#[must_use]
-pub fn render_json(value: &Value) -> String {
-    let mut text = value.to_string();
-    text.push('\n');
-    text
-}
-
 /// Render one error as the ASCII-escaped envelope plus one trailing newline.
 ///
 /// The envelope holds `type` and `message` first, then each key of `extras` in

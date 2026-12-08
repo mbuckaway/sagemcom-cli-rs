@@ -95,12 +95,24 @@ fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
 
 /// Build the envelope extras for one error.
 ///
-/// A confirmation carries the pending actions; every other error adds nothing.
+/// A confirmation carries the pending actions. A router error carries `code`
+/// and `xpath` when the reply held them (`cli.py:218-220`). Every other error
+/// adds nothing.
 fn error_extras(error: &CliError) -> Map<String, Value> {
     match error {
         CliError::Confirmation { actions, .. } => {
             let mut extras = Map::new();
             extras.insert("actions".to_owned(), actions.clone());
+            extras
+        }
+        CliError::Api(sagemcom_api::ApiError::Router(router)) => {
+            let mut extras = Map::new();
+            if let Some(code) = router.code {
+                extras.insert("code".to_owned(), Value::from(code));
+            }
+            if let Some(xpath) = &router.xpath {
+                extras.insert("xpath".to_owned(), Value::String(xpath.clone()));
+            }
             extras
         }
         CliError::Usage(_) | CliError::Api(_) | CliError::NotFound { .. } => Map::new(),

@@ -2,6 +2,7 @@
 
 //! Check the help, usage and error paths of the built `sagemcom` binary.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
@@ -203,17 +204,18 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(output.stdout.as_slice(), b"");
     assert_eq!(
         output.stderr.as_slice(),
-        b"{\"error\":{\"type\":\"authentication\",\"message\":\"authentication failed: XMO_AUTHENTICATION_ERR\"}}\n"
+        b"{\"error\":{\"type\":\"auth\",\"message\":\"XMO_AUTHENTICATION_ERR\"}}\n"
     );
     assert!(output.stderr.is_ascii());
     assert!(!String::from_utf8_lossy(&output.stderr).contains(password));
     Ok(())
 }
 
-/// Set the stderr envelope that a run without any password must print.
+/// Set the stderr envelope that a run without any password must print
+/// (`cli.py:115-117`).
 const NO_PASSWORD_STDERR: &str = concat!(
-    r#"{"error":{"type":"authentication","message":"authentication failed: no password: set "#,
-    r#"SAGEMCOM_PASSWORD (or SAGEMCOM_PW), a .env file, or --password"}}"#,
+    r#"{"error":{"type":"auth","message":"no password: set "#,
+    r#"SALTROUTER_PASSWORD (or SALTROUTER_PW), a .env file, or --password"}}"#,
     "\n"
 );
 
@@ -252,7 +254,7 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
         envelope
             .pointer("/error/type")
             .and_then(serde_json::Value::as_str),
-        Some("authentication")
+        Some("auth")
     );
     let message = envelope
         .pointer("/error/message")
@@ -669,7 +671,7 @@ fn test_login_failed_exits_three_and_writes_no_cache() -> Result<(), Box<dyn std
     assert_eq!(output.stdout.as_slice(), b"");
     assert_eq!(
         output.stderr.as_slice(),
-        b"{\"error\":{\"type\":\"authentication\",\"message\":\"authentication failed: XMO_AUTHENTICATION_ERR\"}}\n"
+        b"{\"error\":{\"type\":\"auth\",\"message\":\"XMO_AUTHENTICATION_ERR\"}}\n"
     );
     assert_eq!(cache.session_files()?, Vec::<PathBuf>::new());
     assert!(cache.cache_dir().join("cache.key").exists());
@@ -750,15 +752,16 @@ fn test_logout_without_cache_still_ok() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
-fn test_logout_failure_still_clears_cache() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a stored session, then a server failure on the logout.
-    let (_runtime, mut modem) = start_modem()?;
+fn test_logout_server_error_is_swallowed_and_clears_cache() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange — a stored session, then HTTP 500 on the `logOut` request.
+    let (runtime, mut modem) = start_modem()?;
     let url = modem.url();
     let cache = TempCacheRoot::new("logout-failure")?;
     let login = run_login(&cache, &url)?;
     assert_eq!(login.status.code(), Some(0));
     assert_eq!(cache.session_files()?.len(), 1);
-    modem.set_mode(support::Mode::Status500);
+    modem.set_logout_status(500);
 
     // Act
     let logout = run_cli(
@@ -774,10 +777,16 @@ fn test_logout_failure_still_clears_cache() -> Result<(), Box<dyn std::error::Er
         ],
     )?;
 
-    // Assert — the router fault exits 4, but the stale session file is gone.
-    assert_eq!(logout.status.code(), Some(4));
-    assert_eq!(logout.stdout.as_slice(), b"");
+    // Assert — the oracle swallows the failed `logOut` and still succeeds
+    // (`client.py:237-243`); the cache is cleared first.
+    assert_eq!(logout.status.code(), Some(0));
+    assert_eq!(logout.stdout.as_slice(), b"{\"ok\":true}\n");
+    assert_eq!(logout.stderr.as_slice(), b"");
     assert_eq!(cache.session_files()?.len(), 0);
+    assert_eq!(
+        count_method(&runtime.block_on(modem.recording()), "logOut"),
+        1
+    );
     Ok(())
 }
 
@@ -863,6 +872,36 @@ fn test_no_cache_skips_cache() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(login.status.code(), Some(0));
     assert_eq!(cache.session_files()?.len(), 0);
     assert!(!cache.cache_dir().exists());
+    Ok(())
+}
+
+#[test]
+fn test_bad_cache_key_disables_cache_and_still_succeeds() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange — 64 characters that are not hexadecimal, owner-only mode.
+    let (_runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("bad-key")?;
+    std::fs::create_dir_all(cache.cache_dir())?;
+    let key_path = cache.cache_dir().join("cache.key");
+    std::fs::write(&key_path, "z".repeat(64))?;
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))?;
+
+    // Act — the command still runs against the fake modem.
+    let login = run_login(&cache, &url)?;
+
+    // Assert — the disabled cache warns on stderr and the command exits 0.
+    assert_eq!(login.status.code(), Some(0));
+    assert_eq!(
+        login.stdout.as_slice(),
+        format!("{{\"ok\":true,\"host\":\"{url}\",\"user\":\"admin\",\"session_id\":12345}}\n")
+            .as_bytes()
+    );
+    assert_eq!(
+        login.stderr.as_slice(),
+        b"session cache disabled: the cache key is not valid hex\n"
+    );
+    assert_eq!(cache.session_files()?.len(), 0);
     Ok(())
 }
 

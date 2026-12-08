@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE5 are merged (RE5 at `89c878a`); RE6 is in progress on
-`topic/re6-cli-framework`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE6 are merged (RE6 at `47acebf`); RE7 is in progress on
+`topic/re7-cli-read-surface`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 
@@ -371,7 +371,7 @@ a write action.
 **Entry:** RE7.P1 Exit.
 **Prove:** `host show`, `wifi list/show/radios/clients/neighbors`,
 `dhcp leases/reservations`, `portfw list`, `dmz show`, `firewall show`, `ddns show`, `upnp show`,
-`diag arp/dhcp-servers/speedtest-results` and `system logs/accounts` each return the oracle row
+`diag arp/speedtest-results` and `system logs/accounts` each return the oracle row
 shape; host resolution prefers active and accepts uid/MAC/IP/name.
 **Exit:** every read leaf in §4.3 has a test; the host-resolution precedence test passes; a write
 leaf is not registered until its RE8 task lands and no stub/placeholder command exists.
@@ -1154,10 +1154,11 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   `{enabled,igd,mappings[]}`; no write is sent (`cli.py:1237-1460`). *RFR-45, RFR-46, RFR-47,
   RFR-48.* `tdd-rust-writer`.
 - **RT75 [PORT]** `diag` read leaves and `system logs/accounts`. Implement `diag arp`,
-  `diag dhcp-servers` (read form), `diag speedtest-results` and `system logs/accounts`; `logs --save`
-  writes the downloaded text. *Acceptance:* each returns the oracle shape; `logs --tail` limits rows;
-  `accounts` returns name/write/read-only lists (`cli.py:1504-1681`). *RFR-49, RFR-50.*
-  `tdd-rust-writer`.
+  `diag speedtest-results` and `system logs/accounts`; `logs --save` writes the downloaded text.
+  *Acceptance:* each returns the oracle shape; `logs --tail` limits rows; `accounts` returns
+  name/write/read-only lists (`cli.py:1504-1681`). `diag dhcp-servers` is a write
+  (`run_write([action("DhcpServerList", "Device", {})])`, `cli.py:1576-1581`), owned by RT86.
+  *RFR-49, RFR-50.* `tdd-rust-writer`.
 
 #### RE7.P3 — Raw reads and self-introspection
 

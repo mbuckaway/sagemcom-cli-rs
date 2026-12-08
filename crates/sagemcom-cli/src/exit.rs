@@ -28,11 +28,13 @@
 //!
 //! | `ApiError` | type | code |
 //! |---|---|---:|
-//! | `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` | `authentication` | 3 |
-//! | `AccessRestriction`, `NonWritableParameter`, `UnknownPath`, `UnsupportedHost`, `BadRequest`, `InvalidSession`, `Protocol` | `router` | 4 |
-//! | `Unknown` | `unknown` | 4 |
+//! | `Authentication`, `Unauthorized`, `LoginRetry`, `MaximumSessionCount` | `auth` | 3 |
+//! | `AccessRestriction`, `NonWritableParameter`, `UnknownPath`, `UnsupportedHost`, `BadRequest`, `InvalidSession`, `Protocol`, `Unknown`, `Router` | `router` | 4 |
 //! | `Connection`, `Timeout`, `LoginTimeout`, `Tls` | `network` | 5 |
 //! | `NotSupportedInRest` | `usage` | 2 |
+//!
+//! The oracle emits `auth` for an `AuthError` and `router` for an `XmoError`
+//! (`cli.py:215-220`).
 //!
 //! A command-line usage failure carries `usage`. `InvalidSession` and
 //! `Protocol` are router faults in `DESIGN.md` §12.3; they map to 4 because a
@@ -80,18 +82,22 @@ pub fn error_type(error: &CliError) -> &'static str {
 }
 
 /// Return the exit code and type string for one API error.
+///
+/// The oracle emits `auth` for an `AuthError` and `router` for an `XmoError`
+/// (`cli.py:215-220`).
 fn api_class(error: &ApiError) -> (u8, &'static str) {
     match error {
         ApiError::NotSupportedInRest(_) => (EXIT_USAGE, "usage"),
         ApiError::Authentication(_)
         | ApiError::Unauthorized(_)
         | ApiError::LoginRetry(_)
-        | ApiError::MaximumSessionCount => (EXIT_AUTHENTICATION, "authentication"),
+        | ApiError::MaximumSessionCount => (EXIT_AUTHENTICATION, "auth"),
         ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
             (EXIT_NETWORK, "network")
         }
-        ApiError::Unknown(_) => (EXIT_ROUTER, "unknown"),
-        ApiError::AccessRestriction(_)
+        ApiError::Unknown(_)
+        | ApiError::Router(_)
+        | ApiError::AccessRestriction(_)
         | ApiError::NonWritableParameter(_)
         | ApiError::UnknownPath(_)
         | ApiError::UnsupportedHost(_)

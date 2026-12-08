@@ -7,7 +7,7 @@
 | Milestone | `M4` |
 | Size | L (13 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re7-cli-read-surface` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE7, §4 RE7, §4.0 (`RFR-41`–`RFR-59`, `RFR-51`–`RFR-52`); `PARITY.md` §4.1–§4.3; `DESIGN.md` §12.1, §12.5 |
 
@@ -21,8 +21,9 @@ action.
 Exact ownership: `crates/sagemcom-cli/src/commands.rs` read leaves (flat and grouped), `get`/`tree`/
 `describe`/`commands`/`paths`, and the read-side test suites.
 
-Non-goals: no write leaf (RE8), no `paths` catalog bundling until RT05's decision clears it, no
-duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
+Non-goals: no write leaf (RE8), including `diag dhcp-servers` (`DhcpServerList`, RE8 RT86); no
+`paths` catalog bundling until RT05's decision clears it, no duplicate WAN parse (must reuse
+`get_wan_status`), no daemon command (RE9).
 
 ## 2 Prerequisites & entry criteria
 
@@ -148,8 +149,9 @@ duplicate WAN parse (must reuse `get_wan_status`), no daemon command (RE9).
 
 ### RT75 — `diag` read leaves and `system logs/accounts` [PORT]
 
-- **Build:** `diag arp`, `diag dhcp-servers` (read form), `diag speedtest-results` and
-  `system logs/accounts`; `logs --save` writes the downloaded text.
+- **Build:** `diag arp`, `diag speedtest-results` and `system logs/accounts`; `logs --save` writes
+  the downloaded text. `diag dhcp-servers` is a write (`run_write([action("DhcpServerList", "Device",
+  {})])`, `cli.py:1576-1581`), owned by RE8 RT86.
 - **Dev-steps:**
   - Red: one test per leaf, including `--tail` and `--save`.
   - Green: implement the reads.
@@ -373,7 +375,7 @@ No deployment. Artifacts land: flat reads (`commands.rs`), group reads, `get`/`t
 - [ ] If the catalog is not bundled, the exclusion is recorded in `PARITY.md` §7.2 and the command
       exits with a typed error, never a panic.
 
-Status line: `2026-12-06 — RE7 pending; depends on RE3, RE4, RE6; 61 leaves need synthesized cases.`
+Status line: `2026-12-07 — RE7 in progress on topic/re7-cli-read-surface; depends on RE3, RE4, RE6; 61 leaves need synthesized cases.`
 
 ## 12 Open questions & risks
 

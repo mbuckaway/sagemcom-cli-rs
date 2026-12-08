@@ -42,6 +42,24 @@ fn get_value_body(xpath: &str) -> String {
     }))
 }
 
+/// Build one `getValue` envelope whose action carries no xpath.
+fn get_value_body_without_xpath() -> String {
+    request_body(&json!({
+        "request": {
+            "id": 8,
+            "session-id": 12345,
+            "priority": false,
+            "actions": [{
+                "id": 0,
+                "method": "getValue",
+                "options": {}
+            }],
+            "cnonce": 42,
+            "auth-key": "deadbeef"
+        }
+    }))
+}
+
 /// Build one `logIn` envelope with a hand-written action.
 fn login_body() -> String {
     request_body(&json!({
@@ -511,5 +529,146 @@ async fn test_fake_modem_login_auth_error_returns_the_fixture()
         reply.body.as_slice(),
         Fixture::LoginAuthError.body().as_bytes()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_get_value_two_xpaths_return_their_own_fixtures()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: two mapped xpaths share one server lifetime.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    modem.set_get_reply_for("Device/DeviceInfo/Uptime", Fixture::XpathValueTimestamp);
+    let url = modem.url();
+
+    // Act
+    let object = post(&url, &get_value_body("Device/DeviceInfo")).await?;
+    let timestamp = post(&url, &get_value_body("Device/DeviceInfo/Uptime")).await?;
+
+    // Assert
+    assert_eq!(object.status, 200);
+    assert_eq!(timestamp.status, 200);
+    assert_eq!(
+        object.body.as_slice(),
+        Fixture::XpathValueObject.body().as_bytes()
+    );
+    assert_eq!(
+        timestamp.body.as_slice(),
+        Fixture::XpathValueTimestamp.body().as_bytes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_get_value_unmapped_xpath_returns_the_default_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: only one xpath is mapped.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/WiFi/Status")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), Fixture::XpathValue.body().as_bytes());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_get_value_mapped_xpath_overrides_the_default_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: the mapped xpath must win over the configured default.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply(Fixture::XpathValueTimestamp);
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/DeviceInfo")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::XpathValueObject.body().as_bytes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_get_value_default_setter_serves_unmapped_xpaths()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: the default setter still overrides every unmapped xpath.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply(Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body("Device/WiFi/Status")).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::XpathValueObject.body().as_bytes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_get_value_without_xpath_returns_the_default_fixture()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: an xpath-less `getValue` action cannot match a mapping.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &get_value_body_without_xpath()).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), Fixture::XpathValue.body().as_bytes());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_login_ignores_the_get_value_reply_map()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: a configured read payload must not change the login reply.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply(Fixture::XpathValueTimestamp);
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &login_body()).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body.as_slice(),
+        Fixture::LoginSuccess.body().as_bytes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_fake_modem_logout_ignores_the_get_value_reply_map()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: a configured read payload must not change the logout reply.
+    let mut modem = FakeModem::start().await?;
+    modem.set_get_reply(Fixture::XpathValueTimestamp);
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::XpathValueObject);
+    let url = modem.url();
+
+    // Act
+    let reply = post(&url, &logout_body()).await?;
+
+    // Assert
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.as_slice(), Fixture::LoggedOut.body().as_bytes());
     Ok(())
 }

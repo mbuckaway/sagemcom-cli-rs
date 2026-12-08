@@ -12,8 +12,9 @@ the current state, not a pre-edit snapshot.
   letter-suffixed `RT11A`), 75 `RFR` entries, **156 parity oracle rows** + 40 daemon self-spec rows
   (+1 explicitly non-oracle CLI TLS row); WBS-100% verified; the parity gate is honestly **CLOSED**
   (0 `match`).
-- **Cross-document drift is reconciled** for every item in the decision set below. Two items remain
-  `OPEN:` because they were not in this pass's decision set; neither is silently deferred.
+- **Cross-document drift is reconciled** for every item in the decision set below. One item remains
+  `OPEN:` because it was not in this pass's decision set (`publish = false`); the
+  `Session.request_id` item is closed below. Neither is silently deferred.
 - The former **P0 merge-gate** conflict is resolved: `CI-AND-RELEASE.md` remains the authority and
   `PROJECTPLAN.md` / `DESIGN.md` / `PARITY.md` now carry the same gate definition (unit-only merge
   gate; functional/integration local release gates).
@@ -108,10 +109,13 @@ the current state, not a pre-edit snapshot.
 - Task-count references (`PROJECTPLAN.md:26,1486,1502,1695`; `docs/README.md:13`) — 126 → 127, with
   RT11A as the addition.
 
+### Closed since this review
+- **`Session.request_id: u32` vs the oracle's `-1` after logout — CLOSED.** The merged
+  `SessionState.request_id` is `i64` and stores the `-1` logout sentinel, so `Client::is_logged_in`
+  tests `id > 0`; `DESIGN.md` §12.7 and `PARITY.md` §3.2 `session state` agree. Evidence:
+  `client.py:96-98,583-585`; `crates/sagemcom-api/src/session.rs`.
+
 ### OPEN (not in this pass's decision set)
-- **`Session.request_id: u32` vs the oracle's `-1` after logout.** Type it `i64` (or store the next
-  id) and reconcile `DESIGN.md` and `PROJECTPLAN.md` RT30. Owner: RE0/RE2 API owner. Evidence:
-  `client.py:96-98,583-585`; `PARITY.md` §3.2 `session state`.
 - **`publish = false` scope.** `DESIGN.md` §1 and `PROJECTPLAN.md` RT08 must agree on whether it is
   on the API crate only or all three members. Owner: workspace/CI owner.
 
@@ -131,5 +135,32 @@ P0 merge-gate conflict is resolved, so RE15 no longer waits on that decision.
 
 ## Confidence
 ≈ 92% — the doc structure is complete, the gate is honestly closed, and the decided cross-doc
-reconciliations are applied. The two `OPEN:` items above are narrow and owner-assigned; resolving
-them lifts this above 95%.
+reconciliations are applied. The one remaining `OPEN:` item is narrow and owner-assigned; resolving
+it lifts this above 95%.
+
+## Epic reviews
+
+Post-merge audits of the implemented epics. Each entry records the findings and where they were
+fixed.
+
+### RE6 (47acebf)
+
+The RE6 audit found nine defects; all are fixed in RE7 Phase 0 (this PR).
+
+- **M1 — error envelope `type`/`message`/`code`.** The stderr envelope carries `type` `auth`/`router`,
+  the message, and the `code`/`xpath` extras with the raw router description.
+- **M2 — logout failure path.** A failed `logOut` is swallowed, the cache is cleared first, and
+  `{"ok":true}` exits 0, matching `client.py:237-243`.
+- **M3 — cache `expect`.** The production `expect` in the cache path is removed.
+- **M4 — stale renderer citations.** `PARITY.md` §4.4 cited the deleted `render_json` and a
+  `render_pretty` that never existed; both rows now cite `output.rs::render`.
+- **M5 — stale status board and RE6 sheet.** RE6 still read `in-progress` / `PR pending` after the
+  merge; both now record `merged` at `47acebf`.
+- **M6 — missing register sections.** This file and `rust-review-findings.md` had no RE6 entry; both
+  are added in this PR.
+- **M7 — DESIGN `is_logged_in` sentence.** `session id != 0` is corrected to `> 0`, with the `-1`
+  logout sentinel as the reason.
+- **M8 — README/AGENTS staleness.** README still described the walking skeleton and "no `-o`
+  selector"; AGENTS still said "once generated". Both are corrected.
+- **M9 — fake-modem single-fixture harness.** The functional suite could exercise only one `getValue`
+  reply; the harness now maps a reply per xpath and keeps the fallback.

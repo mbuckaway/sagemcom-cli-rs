@@ -170,7 +170,9 @@ pub fn default_cache_dir() -> Option<PathBuf> {
 /// caller disables the cache for the run; a failure never aborts the command.
 pub fn open(dir: &Path, identity: &CacheIdentity) -> Result<SessionCache, String> {
     let key = load_or_create_key(dir).map_err(|reason| format!("{WARNING_PREFIX}: {reason}"))?;
-    let path = dir.join(session_file_name(&key, identity));
+    let name = session_file_name(&key, identity)
+        .map_err(|reason| format!("{WARNING_PREFIX}: {reason}"))?;
+    let path = dir.join(name);
     if std::fs::metadata(&path).is_ok_and(|metadata| !is_private(&metadata)) {
         return Err(format!(
             "{WARNING_PREFIX}: the session file grants group or other access"
@@ -181,21 +183,19 @@ pub fn open(dir: &Path, identity: &CacheIdentity) -> Result<SessionCache, String
 
 /// Return the HMAC-SHA512 cache file name for one identity.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics only if HMAC-SHA512 rejects a key, which it never does for a key of
-/// any length.
-#[expect(
-    clippy::expect_used,
-    reason = "HMAC-SHA512 accepts a key of any length, so `new_from_slice` cannot fail"
-)]
-fn session_file_name(key: &[u8], identity: &CacheIdentity) -> String {
-    let mut mac = <HmacSha512 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+/// Return the key error that HMAC-SHA512 reports. The algorithm accepts a key
+/// of any length, so the error never occurs; the caller disables the cache
+/// with a warning instead of panicking if it does.
+fn session_file_name(key: &[u8], identity: &CacheIdentity) -> Result<String, String> {
+    let mut mac = <HmacSha512 as Mac>::new_from_slice(key)
+        .map_err(|_| "the cache key is not a valid HMAC key".to_owned())?;
     mac.update(identity.cache_message().as_bytes());
     let digest = mac.finalize().into_bytes();
     let hex = hex_encode(digest.as_slice());
     let prefix: String = hex.chars().take(FILE_NAME_HEX_LEN).collect();
-    format!("{prefix}{FILE_SUFFIX}")
+    Ok(format!("{prefix}{FILE_SUFFIX}"))
 }
 
 /// Return whether one file is readable only by its owner.

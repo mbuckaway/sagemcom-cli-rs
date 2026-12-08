@@ -1193,13 +1193,17 @@ impl<T: Transport> Client<T> {
             policy: RetryPolicy::None,
         };
         let reply = self.send_batch_with_relogin(&wire_actions, options).await?;
-        let (_, description) = action::reply_error(&reply)?;
+        let (code, description) = action::reply_error(&reply)?;
         if description == XMO_AUTHENTICATION_ERR {
             self.session.reset_after_invalid_session();
             return Err(from_error_description(description));
         }
         if !is_batch_success(description) {
-            return Err(from_error_description(description));
+            return Err(ApiError::Router(crate::errors::RouterError {
+                description: description.to_owned(),
+                code,
+                xpath: wire_actions.first().and_then(|action| action.xpath.clone()),
+            }));
         }
         let reply_actions = reply
             .pointer("/reply/actions")
@@ -1506,6 +1510,7 @@ fn is_unsupported_rest_endpoint(error: &ApiError, endpoint: &str) -> bool {
         | ApiError::InvalidSession(_)
         | ApiError::Unauthorized(_)
         | ApiError::Unknown(_)
+        | ApiError::Router(_)
         | ApiError::Connection(_)
         | ApiError::Timeout
         | ApiError::LoginTimeout
@@ -1708,6 +1713,7 @@ fn should_fallback_to_rest(error: &ApiError) -> bool {
         | ApiError::LoginRetry(_)
         | ApiError::InvalidSession(_)
         | ApiError::Unauthorized(_)
+        | ApiError::Router(_)
         | ApiError::Connection(_)
         | ApiError::Timeout
         | ApiError::LoginTimeout

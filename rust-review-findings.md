@@ -121,3 +121,37 @@ One further NOTE (the doctest vs RS-21 rule) is recorded in the table, not count
 **PRODUCTION READY for the mocked surface.** No HIGH finding. The §4.5 `rpc` row stays
 `unverified` until RE8's `cmd_rpc` lands, and the live reboot acceptance remains operator-only
 and unexecuted (carried `BLOCKING:`).
+
+---
+
+# Rust review — RE6 CLI framework, output, config and cache
+
+Date: 2026-12-07 · Branch: `topic/re6-cli-framework` · Project: `cargo-workspace`, async
+Reviewers: standards+ownership (Phase 1–2), security (3), performance (4a), simplification (4c),
+test-quality (5). Read-only review; fixes applied afterwards in the same branch.
+
+## Totals
+
+| Phase | critical | high | medium | low |
+|---|---:|---:|---:|---:|
+| 1–2 standards / ownership / type safety | 0 | 0 | 0 | 1 |
+| 3 error handling / security | 0 | 0 | 0 | 0 |
+| 4a performance | 0 | 0 | 2 | 0 |
+| 4c simplification | 0 | 0 | 0 | 1 |
+| 5 test quality / coverage | 0 | 0 | 0 | 1 |
+| **Total** | **0** | **0** | **2** | **2** |
+
+## Findings and resolution
+
+| # | Severity | Category | Where | Resolution |
+|---|---|---|---|---|
+| 1 | MEDIUM | pipeline clones | `output.rs::emit` stage chain | **CARRY (RE7/RE8)**: each stage clones the value once; no behaviour bug, the pipeline is cold and the clone is bounded per row |
+| 2 | MEDIUM | transport rebuild | `cli.rs::build_transport` per command | **CARRY (RE7/RE8)**: every command builds a fresh client and transport; no behaviour bug, each CLI run serves one command |
+| 3 | LOW | type placement | `cli.rs::Format`, `cli.rs::CliError` | **CARRY (RE7/RE8)**: both live in `cli.rs` rather than a module of their own; no behaviour bug, and moving them widens the diff without changing a contract |
+| 4 | LOW | test naming | `cache/tests.rs::cache_key_hmac` | **CARRY (RE7/RE8)**: the name marks RD-2's keyed-HMAC contract rather than the behaviour; no behaviour bug, and renaming it breaks the `PARITY.md` §7.1 citation |
+
+## Final status
+
+**PRODUCTION READY for the mocked surface.** No HIGH finding and no behaviour bug; the four
+simplification/performance items are carried to RE7/RE8, where the read and write surfaces exercise
+the pipeline and the client construction at scale.

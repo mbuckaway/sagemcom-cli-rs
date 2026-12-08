@@ -8,6 +8,7 @@
 //! `logOut` reply is the only synthesized body because the pin has no closed
 //! `logOut` fixture.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -139,14 +140,18 @@ struct Shared {
     mode: Arc<Mutex<Mode>>,
     /// Set the reply body for a `logIn` action.
     login_reply: Arc<Mutex<Fixture>>,
-    /// Set an optional reply body override for a `getValue` action.
-    get_reply: Arc<Mutex<Option<Fixture>>>,
+    /// Set the fallback reply body for a `getValue` action with an unmapped xpath.
+    default_get_reply: Arc<Mutex<Option<Fixture>>>,
+    /// Set one reply body per `getValue` xpath.
+    get_replies: Arc<Mutex<BTreeMap<String, Fixture>>>,
     /// Hold every decoded request in arrival order.
     recorded: Arc<Mutex<Vec<RecordedRequest>>>,
     /// Set the optional auth-key check.
     auth_check: Arc<Mutex<Option<AuthCheck>>>,
     /// Set whether the next `getValue` answers with an invalid session.
     invalid_session_once: Arc<Mutex<bool>>,
+    /// Set the HTTP status that a `logOut` request answers, if any.
+    logout_status: Arc<Mutex<Option<u16>>>,
 }
 
 /// Hold the credential that the fake modem checks on every request.
@@ -258,9 +263,20 @@ impl FakeModem {
         *lock(&self.shared.login_reply) = fixture;
     }
 
-    /// Override the reply body for a `getValue` action.
+    /// Override the fallback reply body for a `getValue` action.
+    ///
+    /// The fallback answers every `getValue` xpath that has no mapping. The
+    /// default is [`Fixture::XpathValue`].
     pub fn set_get_reply(&mut self, fixture: Fixture) {
-        *lock(&self.shared.get_reply) = Some(fixture);
+        *lock(&self.shared.default_get_reply) = Some(fixture);
+    }
+
+    /// Set the reply body for one `getValue` xpath.
+    ///
+    /// A mapped xpath wins over the fallback set by [`Self::set_get_reply`].
+    /// The xpath is the percent-decoded string that the client sends.
+    pub fn set_get_reply_for(&mut self, xpath: &str, fixture: Fixture) {
+        lock(&self.shared.get_replies).insert(xpath.to_owned(), fixture);
     }
 
     /// Answer the next `getValue` with the invalid-session fixture.
@@ -269,6 +285,14 @@ impl FakeModem {
     /// normal `getValue` reply.
     pub fn set_invalid_session_once(&mut self) {
         *lock(&self.shared.invalid_session_once) = true;
+    }
+
+    /// Answer one `logOut` request with the given HTTP status.
+    ///
+    /// The request is still recorded, so a test can prove it was sent. The
+    /// status applies only to `logOut`; every other method answers normally.
+    pub fn set_logout_status(&mut self, status: u16) {
+        *lock(&self.shared.logout_status) = Some(status);
     }
 
     /// Require every request to carry the auth key of this credential.
@@ -318,12 +342,18 @@ async fn handle(State(shared): State<Shared>, body: Bytes) -> Response {
         record_request(&shared, record);
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let get_reply = if take_invalid_session(&shared, &record.method) {
-        Some(Fixture::LoginInvalidSession)
+    let logout_status = if record.method == "logOut" {
+        *lock(&shared.logout_status)
     } else {
-        *lock(&shared.get_reply)
+        None
     };
-    let Some(fixture) = fixture_for(&record.method, *lock(&shared.login_reply), get_reply) else {
+    if let Some(status) = logout_status {
+        record_request(&shared, record);
+        return StatusCode::from_u16(status)
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
+    }
+    let Some(fixture) = fixture_for(&shared, &record) else {
         record_request(&shared, record);
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -384,14 +414,25 @@ fn take_invalid_session(shared: &Shared, method: &str) -> bool {
     take
 }
 
-/// Select the reply fixture for one action method.
-fn fixture_for(method: &str, login_reply: Fixture, get_reply: Option<Fixture>) -> Option<Fixture> {
-    match method {
-        "logIn" => Some(login_reply),
+/// Select the reply fixture for one recorded action.
+fn fixture_for(shared: &Shared, record: &RecordedRequest) -> Option<Fixture> {
+    match record.method.as_str() {
+        "logIn" => Some(*lock(&shared.login_reply)),
         "logOut" => Some(Fixture::LoggedOut),
-        "getValue" => Some(get_reply.unwrap_or(Fixture::XpathValue)),
+        "getValue" => Some(get_value_fixture(shared, record.xpath.as_deref())),
         _ => None,
     }
+}
+
+/// Select the reply fixture for one `getValue` action.
+fn get_value_fixture(shared: &Shared, xpath: Option<&str>) -> Fixture {
+    if take_invalid_session(shared, "getValue") {
+        return Fixture::LoginInvalidSession;
+    }
+    let mapped = xpath.and_then(|xpath| lock(&shared.get_replies).get(xpath).copied());
+    mapped
+        .or(*lock(&shared.default_get_reply))
+        .unwrap_or(Fixture::XpathValue)
 }
 
 /// Return the value of one form field.

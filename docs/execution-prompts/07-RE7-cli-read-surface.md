@@ -61,8 +61,8 @@ Deliver, in order:
    filter; pool alias resolved once.
 8. **RT74** — `dmz`/`firewall`/`ddns`/`upnp` reads. Traces `RFR-45`–`RFR-48`. Acceptance: four shapes
    asserted; no write sent.
-9. **RT75** — `diag` reads, `system logs/accounts`. Traces `RFR-49`, `RFR-50`. Acceptance: shapes;
-   `--tail`; `--save`; accounts lists.
+9. **RT75** — `diag arp`/`speedtest-results` and `system logs/accounts` reads. Traces `RFR-49`,
+   `RFR-50`. Acceptance: shapes; `--tail`; `--save`; accounts lists.
 10. **RT76** — `get`/`tree`/`describe`. Trace `RFR-52`. Acceptance: multi-match list; `tree` never
     dumps values.
 11. **RT77** — `commands`/`paths`. Trace `RFR-51`. Acceptance: every node listed; filters; typed

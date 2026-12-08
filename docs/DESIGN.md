@@ -1016,6 +1016,9 @@ flag exists for oracle parity.
 - Key file: `cache.key`, 32 random bytes, hex, mode 0600, created once. If it is missing, create
   it atomically. If it cannot be created or read, disable the cache for this run with a warning;
   never fail the command.
+- Owner-only check: a key file or an existing session file that grants group or other access
+  (`mode & 0o077 != 0`) disables the cache for this run with a warning, never fails the command
+  (`cache.rs::is_private`).
 - Content: `{session_id, nonce, request_id, created}`.
 - Write after every successful POST; delete on logout and on auth/session errors
   (`sr_client.py:162-182`).
@@ -1028,7 +1031,8 @@ The cache is CLI-side, so the API crate exposes a small public session seam rath
 cache itself. `SessionState { session_id, nonce, request_id }` is `Serialize`/`Deserialize` and its
 manual `Debug` redacts both the session id and the nonce; `Client::session_state()` snapshots the
 live session, `Client::restore_session(state)` installs it and selects legacy mode, and
-`Client::is_logged_in()` (session id `!= 0`) and `Client::base_url()` (the bare-host form) are the
+`Client::is_logged_in()` (session id `> 0`; the legacy logout sentinel is `-1`, so a `!= 0` test
+would treat a logged-out session as live) and `Client::base_url()` (the bare-host form) are the
 two predicates `get`/`logout` and the cache key need. `Client::logout()` returns `Ok(())` without
 sending `logOut` when `!is_logged_in()` (`client.py:237-243`); a restored session still sends it.
 `restore_session` only ever carries a legacy session, so the cache is meaningful for legacy mode
