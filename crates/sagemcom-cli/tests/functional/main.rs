@@ -329,6 +329,122 @@ fn test_cli_timeout_rejects_zero_and_negative() -> Result<(), Box<dyn std::error
 }
 
 #[test]
+fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: the default format is compact JSON plus one trailing newline.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut modem = runtime.block_on(FakeModem::start())?;
+    modem.set_get_reply(Fixture::XpathValueObject);
+    let url = modem.url();
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command.args([
+        "--host",
+        url.as_str(),
+        "--password",
+        "fixture-input", // ggignore — non-secret test fixture
+        "get",
+        "Device/DeviceInfo",
+    ]);
+
+    // Act
+    let output = command.output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"{\"serial\":\"A1B2\",\"up\":true}\n"
+    );
+    assert_eq!(output.stderr.as_slice(), b"");
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_output_jsonl() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: a non-list value is one compact JSON row.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut modem = runtime.block_on(FakeModem::start())?;
+    modem.set_get_reply(Fixture::XpathValueObject);
+    let url = modem.url();
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command.args([
+        "--host",
+        url.as_str(),
+        "--password",
+        "fixture-input", // ggignore — non-secret test fixture
+        "--output",
+        "jsonl",
+        "get",
+        "Device/DeviceInfo",
+    ]);
+
+    // Act
+    let output = command.output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"{\"serial\":\"A1B2\",\"up\":true}\n"
+    );
+    assert_eq!(output.stderr.as_slice(), b"");
+    Ok(())
+}
+
+#[test]
+fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange: the same read runs once with the inherited environment and
+    // once with `TZ=UTC`; the output must not depend on the host locale.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut modem = runtime.block_on(FakeModem::start())?;
+    modem.set_get_reply(Fixture::XpathValueObject);
+    let url = modem.url();
+    let expected = b"{\"serial\":\"A1B2\",\"up\":true}\n";
+
+    let mut inherited = Command::cargo_bin("sagemcom")?;
+    inherited.args([
+        "--host",
+        url.as_str(),
+        "--password",
+        "fixture-input", // ggignore — non-secret test fixture
+        "get",
+        "Device/DeviceInfo",
+    ]);
+    let mut utc = Command::cargo_bin("sagemcom")?;
+    utc.args([
+        "--host",
+        url.as_str(),
+        "--password",
+        "fixture-input", // ggignore — non-secret test fixture
+        "get",
+        "Device/DeviceInfo",
+    ])
+    .env("TZ", "UTC");
+
+    // Act
+    let inherited_output = inherited.output()?;
+    let utc_output = utc.output()?;
+
+    // Assert
+    assert_eq!(inherited_output.status.code(), Some(0));
+    assert_eq!(utc_output.status.code(), Some(0));
+    assert_eq!(inherited_output.stdout.as_slice(), expected);
+    assert_eq!(
+        utc_output.stdout.as_slice(),
+        inherited_output.stdout.as_slice()
+    );
+    Ok(())
+}
+
+#[test]
 fn test_cli_get_output_pretty() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let runtime = tokio::runtime::Builder::new_multi_thread()

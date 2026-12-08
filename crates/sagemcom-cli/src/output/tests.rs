@@ -881,7 +881,13 @@ fn test_out_float_corpus_is_semantic() -> Result<(), Box<dyn std::error::Error>>
     let text = emit(&value, &options(Format::Json))?;
     let parsed: Value = serde_json::from_str(&text)?;
 
-    // Assert: the tier is semantic, so the parsed value must round-trip.
+    // Assert: the tier is semantic. The parsed value round-trips, and `1e-7`
+    // keeps the `serde_json` spelling (`1e-7`); Python spells it `1e-07`, and
+    // this test makes no Python-byte claim.
     assert_eq!(parsed, value);
+    assert_eq!(
+        text.as_bytes(),
+        b"{\"f1\":1e+20,\"f2\":1.0,\"f3\":-0.0,\"f4\":0.12345678901234568,\"s1\":1e-7}\n"
+    );
     Ok(())
 }
