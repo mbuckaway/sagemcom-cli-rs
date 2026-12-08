@@ -96,6 +96,57 @@ pub enum Command {
     /// Close the cached session.
     #[command(about = "Close the cached session.")]
     Logout,
+    /// Show the one-shot health summary.
+    #[command(about = "Return a one-shot health summary.")]
+    Status,
+    /// Show the device identity and system state.
+    #[command(about = "Return the device identity and system state.")]
+    Info {
+        /// Include the process table.
+        #[arg(long, help = "Include the process table.")]
+        processes: bool,
+    },
+    /// List the connected devices.
+    #[command(about = "List the connected devices.")]
+    Hosts {
+        /// Include inactive hosts.
+        #[arg(short = 'a', long = "all", help = "Include inactive/remembered hosts.")]
+        all: bool,
+        /// Return the full host objects.
+        #[arg(
+            long,
+            help = "Return the full host objects instead of the compact rows."
+        )]
+        raw: bool,
+    },
+    /// Show the internet interface.
+    #[command(about = "Return the internet interface status.")]
+    Wan {
+        /// Return the full `IP_DATA` object.
+        #[arg(long, help = "Return the full IP_DATA interface object.")]
+        raw: bool,
+    },
+    /// Show the optical module.
+    #[command(about = "Return the optical module status.")]
+    Fiber,
+    /// Show the LAN configuration.
+    #[command(about = "Return the LAN configuration.")]
+    Lan,
+    /// Show the DNS settings.
+    #[command(about = "Return the DNS settings.")]
+    Dns,
+    /// Show the clock and NTP state.
+    #[command(about = "Return the clock and NTP state.")]
+    Time,
+    /// Show the telephony state.
+    #[command(about = "Return the telephony state.")]
+    Voice,
+    /// Show the USB state.
+    #[command(about = "Return the USB state.")]
+    Usb,
+    /// Show the LED power-saving state.
+    #[command(about = "Return the LED power-saving state.")]
+    Leds,
     /// Manage the host settings.
     Host {
         /// Select one host command.
@@ -419,13 +470,13 @@ pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
 }
 
 /// Hold the settings that every command shares.
-struct RunContext<'a> {
+pub(crate) struct RunContext<'a> {
     /// Hold the global flags.
-    global: &'a GlobalArgs,
+    pub(crate) global: &'a GlobalArgs,
     /// Hold the resolved settings.
-    resolved: &'a ResolvedConfig,
+    pub(crate) resolved: &'a ResolvedConfig,
     /// Hold the output options.
-    options: &'a OutputOptions,
+    pub(crate) options: &'a OutputOptions,
 }
 
 /// Run one command with the resolved settings.
@@ -433,11 +484,26 @@ struct RunContext<'a> {
 /// # Errors
 ///
 /// Return the error of the command handler.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the flat dispatch table mirrors the registered command tree"
+)]
 async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput, CliError> {
     match command {
         Command::Get { xpath } => run_get(context, &xpath).await,
         Command::Login => run_login(context).await,
         Command::Logout => run_logout(context).await,
+        Command::Status => crate::commands::run_status(context).await,
+        Command::Info { processes } => crate::commands::run_info(context, processes).await,
+        Command::Hosts { all, raw } => crate::commands::run_hosts(context, all, raw).await,
+        Command::Wan { raw } => crate::commands::run_wan(context, raw).await,
+        Command::Fiber => crate::commands::run_fiber(context).await,
+        Command::Lan => crate::commands::run_lan(context).await,
+        Command::Dns => crate::commands::run_dns(context).await,
+        Command::Time => crate::commands::run_time(context).await,
+        Command::Voice => crate::commands::run_voice(context).await,
+        Command::Usb => crate::commands::run_usb(context).await,
+        Command::Leds => crate::commands::run_leds(context).await,
         Command::Host { command } => match command {},
         Command::Wifi { command } => match command {},
         Command::Dhcp { command } => match command {},
@@ -481,13 +547,13 @@ fn split_fields(fields: Option<&str>) -> Vec<String> {
 
 /// Hold one built client and the session cache that it uses.
 #[derive(Debug)]
-struct BuiltClient {
+pub(crate) struct BuiltClient {
     /// Hold the client for one command.
-    client: Client<ReqwestTransport>,
+    pub(crate) client: Client<ReqwestTransport>,
     /// Hold the session cache, or `None` when the cache is disabled.
-    cache: Option<SessionCache>,
+    pub(crate) cache: Option<SessionCache>,
     /// Hold the warning that a disabled cache produced.
-    warning: Option<String>,
+    pub(crate) warning: Option<String>,
 }
 
 /// Build the modem client from the resolved settings and the session cache.
@@ -496,7 +562,10 @@ struct BuiltClient {
 ///
 /// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
 /// is available, or [`CliError::Usage`] when the transport cannot be built.
-fn build_client(global: &GlobalArgs, resolved: &ResolvedConfig) -> Result<BuiltClient, CliError> {
+pub(crate) fn build_client(
+    global: &GlobalArgs,
+    resolved: &ResolvedConfig,
+) -> Result<BuiltClient, CliError> {
     build_client_with_cache_dir(global, resolved, cache::default_cache_dir().as_deref())
 }
 
@@ -654,7 +723,7 @@ async fn read_value(client: &mut Client<ReqwestTransport>, xpath: &str) -> Resul
 }
 
 /// Save the session to the cache and return a warning when the write fails.
-fn save_session(cache: Option<&SessionCache>, state: SessionState) -> Option<String> {
+pub(crate) fn save_session(cache: Option<&SessionCache>, state: SessionState) -> Option<String> {
     let cache = cache?;
     let session = CachedSession {
         state,
@@ -667,7 +736,7 @@ fn save_session(cache: Option<&SessionCache>, state: SessionState) -> Option<Str
 }
 
 /// Remove the cached session and return a warning when the removal fails.
-fn clear_cache(cache: Option<&SessionCache>) -> Option<String> {
+pub(crate) fn clear_cache(cache: Option<&SessionCache>) -> Option<String> {
     let cache = cache?;
     cache
         .clear()
@@ -676,7 +745,7 @@ fn clear_cache(cache: Option<&SessionCache>) -> Option<String> {
 }
 
 /// Return whether an error means the cached session is unusable.
-fn clears_cache(error: &ApiError) -> bool {
+pub(crate) fn clears_cache(error: &ApiError) -> bool {
     matches!(
         error,
         ApiError::Authentication(_) | ApiError::InvalidSession(_)
@@ -688,7 +757,7 @@ fn clears_cache(error: &ApiError) -> bool {
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when the output pipeline cannot render.
-fn finish(
+pub(crate) fn finish(
     value: &Value,
     warnings: Vec<String>,
     options: &OutputOptions,

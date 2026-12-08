@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:974 lan_cmd",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]/IPv4Addresses",
+            "parameters": {
+              "value": {
+                "IPv4Addresses": [
+                  {
+                    "IPAddress": "192.168.1.1",
+                    "SubnetMask": "255.255.255.0",
+                    "AddressingType": "Static"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]",
+            "parameters": {
+              "value": {
+                "Pool": {
+                  "Enable": true,
+                  "Status": "Enabled",
+                  "IPInterface": "Device/IP/Interfaces/Interface[IP_BR_LAN]",
+                  "MinAddress": "192.168.1.10",
+                  "MaxAddress": "192.168.1.200",
+                  "SubnetMask": "255.255.255.0",
+                  "IPRouters": "192.168.1.1",
+                  "DNSServers": "192.168.1.1",
+                  "DomainName": "lan",
+                  "LeaseTime": 86400
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 2,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DHCPv4/Server/Enable",
+            "parameters": {
+              "value": {"Enable": true}
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

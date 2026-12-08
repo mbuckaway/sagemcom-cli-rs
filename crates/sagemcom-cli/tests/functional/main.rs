@@ -929,3 +929,514 @@ fn test_stale_cache_relogins() -> Result<(), Box<dyn std::error::Error>> {
     assert!(request_id(&after) > request_id(&before));
     Ok(())
 }
+
+/// Run one read leaf against one fake modem.
+fn run_leaf(
+    cache: &TempCacheRoot,
+    url: &str,
+    args: &[&str],
+) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let mut command = vec![
+        "--host",
+        url,
+        "--user",
+        "admin",
+        "--password",
+        TEST_PASSWORD,
+    ];
+    command.extend_from_slice(args);
+    run_cli(cache, &command)
+}
+
+/// Return the parsed stdout of one run.
+fn stdout_json(
+    output: &std::process::Output,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Return the object keys of one JSON object, sorted.
+fn object_keys(value: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .map(|object| object.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    keys
+}
+
+/// Set the expected compact stdout of the `status` leaf (`cli.py:515-555`).
+const STATUS_STDOUT: &str = concat!(
+    r#"{"model":"FAST3896","fw":"sw1.2.3","serial":"SER-1","uptime_s":3600,"reboots":7,"#,
+    r#""cpu_pct":12,"mem_used_pct":75.0,"temp_c":42,"wan":{"status":"UP","ipv4":"203.0.113.7","#,
+    r#""gw":"203.0.113.1","dns":"203.0.113.53","ipv6_prefix":["2001:db8::/56"]},"#,
+    r#""fiber":{"status":"UP","rx_dbm":-19.8,"tx_dbm":3.2,"alarm":"NO_ALARM"},"#,
+    r#""wifi":[{"alias":"RADIO2G4","ssid":"home","on":true,"status":"UP"}],"#,
+    r#""hosts_active":1,"hosts_known":2}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_status() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliStatus);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-status")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["status"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), STATUS_STDOUT.as_bytes());
+    assert_eq!(output.stderr.as_slice(), b"");
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_method(&recorded, "setValue"), 0);
+    assert_eq!(
+        recorded.iter().map(|request| request.action_count).max(),
+        Some(5)
+    );
+    Ok(())
+}
+
+/// Set the expected compact stdout of `info` without `--processes`.
+const INFO_STDOUT: &str = concat!(
+    r#"{"model_name":"FAST3896","software_version":"sw1.2.3","serial_number":"SER-1","#,
+    r#""up_time":3600,"simple_logs":true,"country":"CH","MemoryStatus":{"total":200,"#,
+    r#""available":50},"CPUUsage":12,"Temperatures":[42]}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_info() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliInfo);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-info")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["info"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), INFO_STDOUT.as_bytes());
+    assert_eq!(
+        count_method(&runtime.block_on(modem.recording()), "getValue"),
+        1
+    );
+    Ok(())
+}
+
+/// Set the expected compact stdout of `info --processes`.
+const INFO_PROCESSES_STDOUT: &str = concat!(
+    r#"{"model_name":"FAST3896","software_version":"sw1.2.3","serial_number":"SER-1","#,
+    r#""up_time":3600,"simple_logs":true,"country":"CH","MemoryStatus":{"total":200,"#,
+    r#""available":50},"CPUUsage":12,"Temperatures":[42],"Processes":[{"PID":11,"#,
+    r#""Command":"xmo","Size":100,"CPUTime":7,"State":"Running"},{"PID":12,"#,
+    r#""Command":"ntpd","Size":200,"CPUTime":3,"State":"Sleeping"}]}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_info_processes() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliInfo);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-info-processes")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["info", "--processes"])?;
+
+    // Assert — `--processes` adds no request: the aggregate carries the table.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), INFO_PROCESSES_STDOUT.as_bytes());
+    assert_eq!(
+        count_method(&runtime.block_on(modem.recording()), "getValue"),
+        1
+    );
+    Ok(())
+}
+
+/// Set the expected compact stdout of `hosts` without flags.
+const HOSTS_STDOUT: &str = concat!(
+    r#"[{"uid":1,"name":"laptop","ip":"192.0.2.10","mac":"AA:BB:CC:00:00:01","#,
+    r#""active":true,"link":"Ethernet:AA:BB:CC:00:00:01","src":"DHCP","type":"COMPUTER","#,
+    r#""lease_s":3600},{"uid":3,"name":"AA:BB:CC:00:00:03","ip":null,"#,
+    r#""mac":"AA:BB:CC:00:00:03","active":true,"link":"","src":"NONE","type":null,"#,
+    r#""lease_s":null}]"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_hosts() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliHosts);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-hosts")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["hosts"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), HOSTS_STDOUT.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_all_includes_inactive() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliHosts);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-hosts-all")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["hosts", "-a"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let rows = stdout_json(&output)?;
+    let rows = rows.as_array().ok_or("hosts prints a list")?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.get(1).and_then(|row| row.get("name")),
+        Some(&serde_json::json!("printer"))
+    );
+    assert_eq!(
+        rows.get(1).and_then(|row| row.get("active")),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        rows.get(1).and_then(|row| row.get("type")),
+        Some(&serde_json::json!("PRINTER"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_raw_returns_full_objects() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliHosts);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-hosts-raw")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["hosts", "--raw"])?;
+
+    // Assert — the typed objects keep every model field.
+    assert_eq!(output.status.code(), Some(0));
+    let rows = stdout_json(&output)?;
+    let rows = rows.as_array().ok_or("hosts --raw prints a list")?;
+    assert_eq!(rows.len(), 2);
+    let first = rows.first().ok_or("one active host")?;
+    assert_eq!(first.get("uid"), Some(&serde_json::json!(1)));
+    assert_eq!(
+        first.get("phys_address"),
+        Some(&serde_json::json!("AA:BB:CC:00:00:01"))
+    );
+    assert_eq!(
+        first.get("user_friendly_name"),
+        Some(&serde_json::json!("laptop"))
+    );
+    assert_eq!(object_keys(first).len(), 37);
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_missing_name_renders() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliHosts);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-hosts-missing-name")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["hosts"])?;
+
+    // Assert — the third host has no name and falls back to its MAC.
+    assert_eq!(output.status.code(), Some(0));
+    let rows = stdout_json(&output)?;
+    assert_eq!(
+        rows.get(1).and_then(|row| row.get("name")),
+        Some(&serde_json::json!("AA:BB:CC:00:00:03"))
+    );
+    Ok(())
+}
+
+/// Set the `IP_DATA` xpath that the `wan` leaf reads.
+const WAN_XPATH: &str = "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]";
+
+#[test]
+fn test_cli_wan() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(WAN_XPATH, Fixture::WanIpData);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-wan")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["wan"])?;
+
+    // Assert — the typed method sends exactly one IP_DATA read.
+    assert_eq!(output.status.code(), Some(0));
+    let row = stdout_json(&output)?;
+    assert_eq!(
+        object_keys(&row),
+        vec![
+            "ifname",
+            "ipv4",
+            "ipv6",
+            "ipv6_prefixes",
+            "last_change_secs",
+            "stats",
+            "status",
+        ]
+    );
+    assert_eq!(row.get("status"), Some(&serde_json::json!("UP")));
+    assert_eq!(row.get("ifname"), Some(&serde_json::json!("ppp0")));
+    assert_eq!(row.get("last_change_secs"), Some(&serde_json::json!(88255)));
+    assert_eq!(
+        row.pointer("/ipv4/0/IPAddress"),
+        Some(&serde_json::json!("<redacted-ipv4>"))
+    );
+    assert_eq!(
+        row.pointer("/stats/BytesSent"),
+        Some(&serde_json::json!("21749412855"))
+    );
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|request| request.method == "getValue")
+            .filter(|request| request.xpath.as_deref() == Some(WAN_XPATH))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_wan_raw() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(WAN_XPATH, Fixture::WanIpData);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-wan-raw")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["wan", "--raw"])?;
+
+    // Assert — the raw read is the unwrapped interface object.
+    assert_eq!(output.status.code(), Some(0));
+    let row = stdout_json(&output)?;
+    assert_eq!(row.get("status"), Some(&serde_json::json!("UP")));
+    assert_eq!(row.get("ifc_name"), Some(&serde_json::json!("ppp0")));
+    assert!(!object_keys(&row).contains(&"interface"));
+    Ok(())
+}
+
+/// Set the expected compact stdout of `fiber` (`cli.py:920-949`).
+const FIBER_STDOUT: &str = concat!(
+    r#"{"status":"UP","alarm":"NO_ALARM","rx_dbm":-19.8,"tx_dbm":3.2,"temp_c":45.0,"#,
+    r#""voltage_v":3.3,"bias_ma":6.5,"vendor":"ACME","part":"PN-1","last_change_s":120,"#,
+    r#""onu_state":"OPERATION","onu_mode":"ONU","olt_vendor":"ALCL","onu_serial":"SN123","#,
+    r#""images":[{"version":"v1","active":true,"committed":true}]}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_fiber() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliFiber,
+    );
+    modem.set_get_reply_for("Device/Optical/G988", Fixture::CliFiber);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-fiber")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["fiber"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), FIBER_STDOUT.as_bytes());
+    Ok(())
+}
+
+/// Set the expected compact stdout of `lan` (`cli.py:974-997`).
+const LAN_STDOUT: &str = concat!(
+    r#"{"ipv4":[{"IPAddress":"192.168.1.1","SubnetMask":"255.255.255.0","#,
+    r#""AddressingType":"Static"}],"dhcp_server":true,"pool":{"Enable":true,"#,
+    r#""Status":"Enabled","IPInterface":"Device/IP/Interfaces/Interface[IP_BR_LAN]","#,
+    r#""MinAddress":"192.168.1.10","MaxAddress":"192.168.1.200","#,
+    r#""SubnetMask":"255.255.255.0","IPRouters":"192.168.1.1","#,
+    r#""DNSServers":"192.168.1.1","DomainName":"lan","LeaseTime":86400}}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_lan() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]/IPv4Addresses",
+        Fixture::CliLan,
+    );
+    modem.set_get_reply_for(
+        "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]",
+        Fixture::CliLan,
+    );
+    modem.set_get_reply_for("Device/DHCPv4/Server/Enable", Fixture::CliLan);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-lan")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["lan"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), LAN_STDOUT.as_bytes());
+    Ok(())
+}
+
+/// Set the expected compact stdout of `dns` (`cli.py:1337-1355`).
+const DNS_STDOUT: &str = concat!(
+    r#"{"hostnames":"router","local_domains":"lan","servers":[{"Alias":"Cloudflare","#,
+    r#""Enable":true,"Status":"Enabled","DNSServer":"1.1.1.1","Type":"Static"}],"#,
+    r#""relay":{"enable":false,"status":"Disabled","forwarded_queries":0}}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_dns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DNS", Fixture::CliDns);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-dns")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["dns"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), DNS_STDOUT.as_bytes());
+    Ok(())
+}
+
+/// Set the expected compact stdout of `time` (`cli.py:1443-1449`).
+const TIME_STDOUT: &str = concat!(
+    r#"{"current_local_time":"2026-12-07T16:04:58+01:00","time_zone":"CET","#,
+    r#""ntp_server":"pool.ntp.org","enable":true,"offset":1}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_time() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Time", Fixture::CliTime);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-time")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["time"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), TIME_STDOUT.as_bytes());
+    Ok(())
+}
+
+/// Set the expected compact stdout of `voice` (`cli.py:1450-1468`).
+const VOICE_STDOUT: &str = concat!(
+    r#"{"lines":[{"uid":1,"Enable":true,"Status":"Up","DirectoryNumber":"+4155","#,
+    r#""CallState":"Idle"},{"uid":2,"Status":"Down"}],"ports":[{"Alias":"FXS1","#,
+    r#""PhyInterfaceType":"FXS","Status":"Up","Description":"Phone 1"}]}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_voice() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Services/VoiceServices", Fixture::CliVoice);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-voice")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["voice"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), VOICE_STDOUT.as_bytes());
+    Ok(())
+}
+
+/// Set the expected compact stdout of `usb` (`cli.py:1469-1475`).
+const USB_STDOUT: &str = concat!(
+    r#"{"enable":true,"interfaces":{"interface":[{"alias":"USB1","status":"Up","#,
+    r#""devices":[{"device":{"VID":"1d6b","PID":"0002"}}]}]}}"#,
+    "\n"
+);
+
+#[test]
+fn test_cli_usb() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/USB", Fixture::CliUsb);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-usb")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["usb"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), USB_STDOUT.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_read_sends_no_write() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Managers/Led/LedPowerSaving", Fixture::CliLeds);
+    modem.set_get_reply_for("Device/Managers/Led/LedPowerSavingMode", Fixture::CliLeds);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("cli-leds")?;
+
+    // Act
+    let output = run_leaf(&cache, &url, &["leds"])?;
+
+    // Assert — one read request with two actions, and no write action.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"{\"power_saving\":false,\"mode\":\"Auto\"}\n"
+    );
+    let recorded = runtime.block_on(modem.recording());
+    assert_eq!(count_method(&recorded, "getValue"), 1);
+    assert_eq!(count_method(&recorded, "setValue"), 0);
+    assert_eq!(count_method(&recorded, "addChild"), 0);
+    assert_eq!(count_method(&recorded, "deleteChild"), 0);
+    assert_eq!(count_method(&recorded, "reinitialize"), 0);
+    assert_eq!(
+        recorded
+            .iter()
+            .find(|request| request.method == "getValue")
+            .map(|request| request.action_count),
+        Some(2)
+    );
+    Ok(())
+}

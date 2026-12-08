@@ -1141,10 +1141,15 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_cli_command_tree_has_no_stub_leaf() {
     // Arrange
-    let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
-    expected.push("get".to_owned());
-    expected.push("login".to_owned());
-    expected.push("logout".to_owned());
+    let mut expected = GROUP_NAMES
+        .iter()
+        .copied()
+        .chain([
+            "get", "login", "logout", "status", "info", "hosts", "wan", "fiber", "lan", "dns",
+            "time", "voice", "usb", "leds",
+        ])
+        .map(str::to_owned)
+        .collect::<Vec<String>>();
     expected.sort();
 
     // Act
@@ -1419,4 +1424,210 @@ fn test_confirmation_message_is_as_is() {
 
     // Assert
     assert_eq!(message, "this action is destructive; re-run with --yes");
+}
+
+#[test]
+fn test_cli_status_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "status"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Status));
+    Ok(())
+}
+
+#[test]
+fn test_cli_info_processes_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "info", "--processes"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Info { processes: true }));
+    Ok(())
+}
+
+#[test]
+fn test_cli_info_defaults_without_processes() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "info"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Info { processes: false }));
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "hosts", "-a", "--raw"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Hosts {
+            all: true,
+            raw: true
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_defaults_to_active_compact() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "hosts"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Hosts {
+            all: false,
+            raw: false
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wan_raw_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wan", "--raw"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Wan { raw: true }));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wan_defaults_to_summary() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wan"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Wan { raw: false }));
+    Ok(())
+}
+
+#[test]
+fn test_cli_fiber_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "fiber"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Fiber));
+    Ok(())
+}
+
+#[test]
+fn test_cli_lan_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "lan"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Lan));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dns_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dns"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Dns));
+    Ok(())
+}
+
+#[test]
+fn test_cli_time_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "time"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Time));
+    Ok(())
+}
+
+#[test]
+fn test_cli_voice_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "voice"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Voice));
+    Ok(())
+}
+
+#[test]
+fn test_cli_usb_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "usb"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Usb));
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_read_form_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "leds"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(cli.command, CliCommand::Leds));
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_rejects_a_mode_until_re8() {
+    // Arrange — RE8 registers the `on|off` write form.
+    let argv = ["sagemcom", "leds", "on"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
 }

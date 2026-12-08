@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:920 fiber_cmd",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+            "parameters": {
+              "value": {
+                "Interface": {
+                  "Status": "UP",
+                  "Alarm": "NO_ALARM",
+                  "OpticalSignalLevel": -19800,
+                  "TransmitOpticalLevel": 3200,
+                  "Temperature": 45000,
+                  "Voltage": 3300000,
+                  "BIASCurrent": 6500,
+                  "OpticalVendorName": "ACME",
+                  "OpticalPartNumber": "PN-1",
+                  "LastChange": 120
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Optical/G988",
+            "parameters": {
+              "value": {
+                "G988": {
+                  "GponState": "OPERATION",
+                  "OnuMode": "ONU",
+                  "General": {"OltG": {"OltVendorId": "414c434c"}},
+                  "EquipmentManagement": {
+                    "OnuG": {"SerialNumber": "SN123"},
+                    "SoftwareImages": [
+                      {"Version": "7631", "IsActive": true, "IsCommitted": true}
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

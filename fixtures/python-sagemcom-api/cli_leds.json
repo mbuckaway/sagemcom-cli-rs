@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:1476 leds_cmd (read form)",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Managers/Led/LedPowerSaving",
+            "parameters": {
+              "value": {"LedPowerSaving": false}
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Managers/Led/LedPowerSavingMode",
+            "parameters": {
+              "value": {"LedPowerSavingMode": "Auto"}
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

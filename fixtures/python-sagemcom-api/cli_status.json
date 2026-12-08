@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "oracle": false,
+  "source": "vendor/saltrouter-cli/src/saltrouter_cli/cli.py:515 status_cmd",
+  "reply": {
+    "uid": 0,
+    "id": 1,
+    "error": {"code": 16777216, "description": "XMO_REQUEST_NO_ERR"},
+    "actions": [
+      {
+        "uid": 1,
+        "id": 0,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/DeviceInfo",
+            "parameters": {
+              "value": {
+                "DeviceInfo": {
+                  "ModelName": "FAST3896",
+                  "SoftwareVersion": "sw1.2.3",
+                  "SerialNumber": "SER-1",
+                  "UpTime": 3600,
+                  "RebootCount": 7,
+                  "ProcessStatus": {"CPUUsage": 12},
+                  "MemoryStatus": {"Total": 200, "Available": 50},
+                  "TemperatureStatus": {"TemperatureSensors": [{"Value": 42}, {"Value": 44}]}
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 1,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/IP/Interfaces/Interface[Alias=\"IP_DATA\"]",
+            "parameters": {
+              "value": {
+                "Interface": {
+                  "Status": "UP",
+                  "IPv4Addresses": [
+                    {
+                      "IPAddress": "203.0.113.7",
+                      "IPGateway": "203.0.113.1",
+                      "Dns": "203.0.113.53"
+                    }
+                  ],
+                  "IPv6Prefixes": [
+                    {"Prefix": "2001:db8::/56"},
+                    {"Origin": "Static"},
+                    {"Prefix": ""}
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 2,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+            "parameters": {
+              "value": {
+                "Interface": {
+                  "Status": "UP",
+                  "OpticalSignalLevel": -19800,
+                  "TransmitOpticalLevel": 3200,
+                  "Alarm": "NO_ALARM"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 3,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/WiFi/SSIDs",
+            "parameters": {
+              "value": [
+                {"Alias": "RADIO2G4", "SSID": "home", "Enable": true, "Status": "UP"}
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "uid": 1,
+        "id": 4,
+        "error": {"code": 16777238, "description": "XMO_NO_ERR"},
+        "callbacks": [
+          {
+            "uid": 1,
+            "result": {"code": 16777238, "description": "XMO_NO_ERR"},
+            "xpath": "Device/Hosts/Hosts",
+            "parameters": {
+              "value": [
+                {"uid": 1, "Active": true, "PhysAddress": "AA:BB:CC:DD:EE:01"},
+                {"uid": 2, "Active": false, "PhysAddress": "AA:BB:CC:DD:EE:02"}
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": []
+  }
+}

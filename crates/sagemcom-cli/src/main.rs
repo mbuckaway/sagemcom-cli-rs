@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 
 pub mod cache;
 pub mod cli;
+pub mod commands;
 pub mod config;
 pub mod exit;
 pub mod output;

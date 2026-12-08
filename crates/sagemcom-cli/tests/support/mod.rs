@@ -65,6 +65,72 @@ const LOGIN_INVALID_SESSION: &str = include_str!(concat!(
 /// request-level success description that `Client::logout` accepts.
 const LOGGED_OUT: &str = r#"{"reply":{"uid":0,"id":0,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[],"events":[]}}"#;
 
+/// Hold the committed live `IP_DATA` read.
+const WAN_IP_DATA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/wan_ip_data.json"
+));
+
+/// Hold the synthesized `status` reply with its five actions.
+const CLI_STATUS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_status.json"
+));
+
+/// Hold the synthesized `info` reply.
+const CLI_INFO: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_info.json"
+));
+
+/// Hold the synthesized `hosts` reply.
+const CLI_HOSTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_hosts.json"
+));
+
+/// Hold the synthesized `fiber` reply with its two actions.
+const CLI_FIBER: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_fiber.json"
+));
+
+/// Hold the synthesized `lan` reply with its three actions.
+const CLI_LAN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_lan.json"
+));
+
+/// Hold the synthesized `dns` reply.
+const CLI_DNS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_dns.json"
+));
+
+/// Hold the synthesized `time` reply.
+const CLI_TIME: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_time.json"
+));
+
+/// Hold the synthesized `voice` reply.
+const CLI_VOICE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_voice.json"
+));
+
+/// Hold the synthesized `usb` reply.
+const CLI_USB: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_usb.json"
+));
+
+/// Hold the synthesized `leds` read reply with its two actions.
+const CLI_LEDS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/python-sagemcom-api/cli_leds.json"
+));
+
 /// Name one harness reply body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
@@ -84,6 +150,28 @@ pub enum Fixture {
     /// Answer a `getValue` action with a synthesized object that holds a
     /// timestamp string.
     XpathValueTimestamp,
+    /// Answer the `status` read with its synthesized five-action reply.
+    CliStatus,
+    /// Answer the `info` read with its synthesized reply.
+    CliInfo,
+    /// Answer the `hosts` read with its synthesized reply.
+    CliHosts,
+    /// Answer the `wan` read with the committed live `IP_DATA` fixture.
+    WanIpData,
+    /// Answer the `fiber` read with its synthesized two-action reply.
+    CliFiber,
+    /// Answer the `lan` read with its synthesized three-action reply.
+    CliLan,
+    /// Answer the `dns` read with its synthesized reply.
+    CliDns,
+    /// Answer the `time` read with its synthesized reply.
+    CliTime,
+    /// Answer the `voice` read with its synthesized reply.
+    CliVoice,
+    /// Answer the `usb` read with its synthesized reply.
+    CliUsb,
+    /// Answer the `leds` read with its synthesized two-action reply.
+    CliLeds,
 }
 
 impl Fixture {
@@ -98,6 +186,17 @@ impl Fixture {
             Self::XpathValue => XPATH_VALUE,
             Self::XpathValueObject => XPATH_VALUE_OBJECT,
             Self::XpathValueTimestamp => XPATH_VALUE_TIMESTAMP,
+            Self::CliStatus => CLI_STATUS,
+            Self::CliInfo => CLI_INFO,
+            Self::CliHosts => CLI_HOSTS,
+            Self::WanIpData => WAN_IP_DATA,
+            Self::CliFiber => CLI_FIBER,
+            Self::CliLan => CLI_LAN,
+            Self::CliDns => CLI_DNS,
+            Self::CliTime => CLI_TIME,
+            Self::CliVoice => CLI_VOICE,
+            Self::CliUsb => CLI_USB,
+            Self::CliLeds => CLI_LEDS,
         }
     }
 }
