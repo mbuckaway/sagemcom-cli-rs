@@ -44,7 +44,7 @@ use crate::auth::{
 };
 use crate::errors::ApiError;
 use crate::retry::{self, Clock, RetryPolicy};
-use crate::session::ApiMode;
+use crate::session::{ApiMode, SessionState};
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use crate::{Action, DeviceInfo, SpeedTestResult};
 
@@ -6041,4 +6041,138 @@ mod contract {
         );
         Ok(())
     }
+}
+
+#[test]
+fn client_session_state_roundtrip() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+    let state = SessionState {
+        session_id: 7,
+        nonce: "server-nonce".to_owned(),
+        request_id: 42,
+    };
+
+    // Act
+    client.restore_session(state.clone());
+
+    // Assert
+    assert_eq!(client.session_state(), state);
+}
+
+#[test]
+fn client_restore_session_sets_legacy_mode() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let mut client = Client::new(
+        transport,
+        rest_config(),
+        SequenceNonceSource::new(Vec::new()),
+    );
+    assert_eq!(client.active_api_mode(), ApiMode::Rest);
+    let state = SessionState {
+        session_id: 7,
+        nonce: "server-nonce".to_owned(),
+        request_id: 3,
+    };
+
+    // Act
+    client.restore_session(state);
+
+    // Assert
+    assert_eq!(client.active_api_mode(), ApiMode::Legacy);
+    assert!(client.is_logged_in());
+}
+
+#[tokio::test]
+async fn client_logout_without_session_sends_nothing() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(recorder.requests().len(), 0);
+}
+
+#[test]
+fn client_base_url_formats_bare_host() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+
+    // Act
+    let base_url = client.base_url();
+
+    // Assert
+    assert_eq!(base_url, "http://192.168.1.1");
+}
+
+#[test]
+fn client_base_url_keeps_scheme() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let settings = ClientConfig {
+        host: "https://192.168.1.1:8443".to_owned(),
+        ..config()
+    };
+    let client = Client::new(transport, settings, SequenceNonceSource::new(Vec::new()));
+
+    // Act
+    let base_url = client.base_url();
+
+    // Assert
+    assert_eq!(base_url, "https://192.168.1.1:8443");
+}
+
+#[test]
+fn client_is_logged_in_tracks_session_id() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+    assert!(!client.is_logged_in());
+    client.restore_session(SessionState {
+        session_id: 0,
+        nonce: String::new(),
+        request_id: -1,
+    });
+    assert!(!client.is_logged_in());
+
+    // Act
+    client.restore_session(SessionState {
+        session_id: 5,
+        nonce: "server-nonce".to_owned(),
+        request_id: 0,
+    });
+
+    // Assert
+    assert!(client.is_logged_in());
+
+    // Act — the logout sentinel is -1, not a logged-in session.
+    client.session.reset_after_logout();
+
+    // Assert
+    assert!(!client.is_logged_in());
+}
+
+#[tokio::test]
+async fn client_logout_after_logout_sends_nothing() {
+    // Arrange — one successful logout leaves the -1 sentinel in the session.
+    let transport = RecordingTransport::new(vec![ok_response(reply("XMO_REQUEST_NO_ERR", vec![]))]);
+    let recorder = transport.recorder();
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(vec![NONCE]));
+    client.session.store_login(12_345, SERVER_NONCE);
+    client.logout().await.expect("the first logout succeeds");
+
+    // Act
+    let result = client.logout().await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(recorder.requests().len(), 1);
 }

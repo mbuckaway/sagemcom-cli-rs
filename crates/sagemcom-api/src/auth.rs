@@ -32,7 +32,7 @@ const SALTROUTER_NONCE_UPPER: u64 = 4_294_967_296;
 /// The API draws `randrange(0, 500000)` (`client.py:151-153`); the saltrouter
 /// compat mode draws `randint(0, UINT_MAX)` inclusive (`sr_client.py:195`).
 #[must_use]
-pub fn nonce_upper(saltrouter: bool) -> u64 {
+pub(crate) fn nonce_upper(saltrouter: bool) -> u64 {
     if saltrouter {
         SALTROUTER_NONCE_UPPER
     } else {
@@ -47,7 +47,7 @@ pub fn nonce_upper(saltrouter: bool) -> u64 {
 /// would exceed the 32-bit maximum (`client.py:155-157`;
 /// `sr_client.py:191-194`).
 #[must_use]
-pub fn next_request_id(current: i64, saltrouter: bool) -> i64 {
+pub(crate) fn next_request_id(current: i64, saltrouter: bool) -> i64 {
     let next = current.saturating_add(1);
     if saltrouter && next > i64::from(u32::MAX) {
         1
@@ -101,7 +101,7 @@ pub(crate) fn digest_none(value: String) -> String {
     reason = "the dispatch mirrors the oracle's argument tuple, which every \
               request needs at once"
 )]
-pub fn auth_key(
+pub(crate) fn auth_key(
     method: EncryptionMethod,
     user: &str,
     password: &str,

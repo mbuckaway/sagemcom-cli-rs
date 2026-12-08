@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ApiMode, CookieMap, Session};
+use super::{ApiMode, CookieMap, Session, SessionState};
 
 const NONCE: &str = "abcdef1234567890";
 
@@ -301,4 +301,44 @@ fn invalid_session_keeps_cookies() {
     // Assert
     assert_eq!(session.cookies().get("a"), Some("1"));
     assert_eq!(session.cookies().header(), Some("a=1".to_owned()));
+}
+
+#[test]
+fn session_restore_sets_state_and_clears_cookies() {
+    // Arrange
+    let mut session = Session::default();
+    session.set_mode(ApiMode::Rest);
+    session.accept_cookie("sess", "abc");
+
+    // Act
+    session.restore(SessionState {
+        session_id: 9,
+        nonce: "server-nonce".to_owned(),
+        request_id: 5,
+    });
+
+    // Assert
+    assert_eq!(session.id(), 9);
+    assert_eq!(session.nonce(), "server-nonce");
+    assert_eq!(session.request_id(), 5);
+    assert!(session.cookies().is_empty());
+}
+
+#[test]
+fn session_state_debug_redacts_session_id_and_nonce() {
+    // Arrange
+    let state = SessionState {
+        session_id: 12_345,
+        nonce: "secret-server-nonce".to_owned(),
+        request_id: 42,
+    };
+
+    // Act
+    let rendered = format!("{state:?}");
+
+    // Assert
+    assert!(!rendered.contains("12345"));
+    assert!(!rendered.contains("secret-server-nonce"));
+    assert_eq!(rendered.matches("<redacted>").count(), 2);
+    assert!(rendered.contains("request_id: 42"));
 }

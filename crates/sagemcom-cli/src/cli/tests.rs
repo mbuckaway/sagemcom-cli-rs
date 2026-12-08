@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use clap::CommandFactory;
 use clap::Parser;
 use clap::error::ErrorKind;
-use sagemcom_api::{ApiError, BoxFuture, ClientConfig, TransportError};
-use serde_json::{Value, json};
+use clap::{CommandFactory, ValueEnum};
+use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportError};
+use serde_json::json;
 
 use super::{
-    Cli, CliError, Command as CliCommand, GlobalArgs, NO_PASSWORD, ResolvedConfig, build_transport,
-    resolve_config, run_with,
+    Cli, CliError, Command as CliCommand, Format, GlobalArgs, NO_PASSWORD, ResolvedConfig,
+    build_client_with_cache_dir, build_transport, clear_cache, clears_cache, client_config, finish,
+    output_options, resolve_config, run, save_session, split_fields,
 };
+use crate::cache::CachedSession;
 use crate::config::{Config, ConfigFlags};
+use crate::output::{self, OutputOptions};
 
 // A throwaway self-signed public test certificate. It was generated with
 // `openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -keyout k.pem
@@ -47,6 +51,33 @@ fn write_temp_pem(name: &str, contents: &[u8]) -> Result<PathBuf, std::io::Error
 
 fn remove_temp_pem(path: &Path) -> Result<(), std::io::Error> {
     std::fs::remove_file(path)
+}
+
+/// Hold one temporary cache directory that removes itself on drop.
+struct TempCacheDir {
+    path: PathBuf,
+}
+
+impl TempCacheDir {
+    fn new(label: &str) -> Result<Self, std::io::Error> {
+        let path = std::env::temp_dir().join(format!(
+            "sagemcom-cli-client-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempCacheDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 #[test]
@@ -224,6 +255,21 @@ fn test_cli_root_help_lists_global_flags() {
 }
 
 #[test]
+fn test_cli_help_documents_password_exposure() {
+    // Arrange
+    let argv = ["sagemcom", "--help"];
+
+    // Act
+    let help = Cli::try_parse_from(argv)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("process list"));
+}
+
+#[test]
 fn test_cli_get_help_exits_zero() {
     // Arrange
     let argv = ["sagemcom", "get", "--help"];
@@ -265,9 +311,17 @@ fn test_cli_help_shows_no_password_default() {
         .map(|error| error.to_string())
         .unwrap_or_default();
 
-    // Assert
-    assert!(help.contains("--password <PASSWORD>"));
-    assert!(!help.contains("default:"));
+    // Assert — the password has no default; the timeout does (30 s, like the
+    // oracle's `show_default`). Clap renders a long option's default on its own
+    // line, so inspect the block rather than the header line alone.
+    let password_block = help
+        .lines()
+        .skip_while(|line| !line.contains("--password"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!password_block.contains("default:"));
+    assert!(help.contains("[default: 30]"));
 }
 
 #[test]
@@ -290,8 +344,28 @@ fn test_cli_config_flags_carry_host_user_and_password() {
             host: Some("h".to_owned()),
             user: Some("u".to_owned()),
             password: Some("p".to_owned()),
+            ..ConfigFlags::default()
         }
     );
+}
+
+#[test]
+fn test_cli_config_flags_carry_output_and_tls() {
+    // Arrange
+    let global = GlobalArgs {
+        output: Some(Format::Tsv),
+        ca_cert: Some(PathBuf::from("ca.pem")),
+        insecure: true,
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let flags = global.config_flags();
+
+    // Assert
+    assert_eq!(flags.output, Some(Format::Tsv));
+    assert_eq!(flags.ca_cert, Some(PathBuf::from("ca.pem")));
+    assert!(flags.insecure);
 }
 
 #[test]
@@ -357,10 +431,10 @@ fn test_cli_api_timeout_maps_to_five() {
 fn test_cli_build_transport_without_tls_flags_keeps_verification()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let args = GlobalArgs::default();
+    let timeout = Duration::from_secs(30);
 
     // Act
-    let transport = build_transport(&args)?;
+    let transport = build_transport(None, false, timeout)?;
 
     // Assert
     assert_eq!(transport.trust_anchor_count(), 0);
@@ -369,16 +443,25 @@ fn test_cli_build_transport_without_tls_flags_keeps_verification()
 }
 
 #[test]
+fn test_cli_build_transport_applies_timeout() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let timeout = Duration::from_millis(1_500);
+
+    // Act
+    let transport = build_transport(None, false, timeout)?;
+
+    // Assert
+    assert_eq!(transport.timeout(), timeout);
+    Ok(())
+}
+
+#[test]
 fn test_cli_ca_cert_adds_trust_anchor() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let path = write_temp_pem("valid", TEST_CERT_PEM.as_bytes())?;
-    let args = GlobalArgs {
-        ca_cert: Some(path.clone()),
-        ..GlobalArgs::default()
-    };
 
     // Act
-    let transport = build_transport(&args);
+    let transport = build_transport(Some(path.as_path()), false, Duration::from_secs(30));
     remove_temp_pem(&path)?;
     let transport = transport?;
 
@@ -389,14 +472,8 @@ fn test_cli_ca_cert_adds_trust_anchor() -> Result<(), Box<dyn std::error::Error>
 
 #[test]
 fn test_cli_insecure_sets_danger_accept_invalid_certs() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let args = GlobalArgs {
-        insecure: true,
-        ..GlobalArgs::default()
-    };
-
     // Act
-    let transport = build_transport(&args)?;
+    let transport = build_transport(None, true, Duration::from_secs(30))?;
 
     // Assert
     assert!(transport.accepts_invalid_certs());
@@ -406,13 +483,10 @@ fn test_cli_insecure_sets_danger_accept_invalid_certs() -> Result<(), Box<dyn st
 #[test]
 fn test_cli_unreadable_ca_cert_is_usage_error() {
     // Arrange
-    let args = GlobalArgs {
-        ca_cert: Some(PathBuf::from("/nonexistent/sagemcom-cli/ca.pem")),
-        ..GlobalArgs::default()
-    };
+    let path = Path::new("/nonexistent/sagemcom-cli/ca.pem");
 
     // Act
-    let result = build_transport(&args);
+    let result = build_transport(Some(path), false, Duration::from_secs(30));
 
     // Assert
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
@@ -423,13 +497,9 @@ fn test_cli_unreadable_ca_cert_is_usage_error() {
 fn test_cli_invalid_pem_is_usage_error() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let path = write_temp_pem("invalid", b"not a pem")?;
-    let args = GlobalArgs {
-        ca_cert: Some(path.clone()),
-        ..GlobalArgs::default()
-    };
 
     // Act
-    let result = build_transport(&args);
+    let result = build_transport(Some(path.as_path()), false, Duration::from_secs(30));
     remove_temp_pem(&path)?;
 
     // Assert
@@ -525,84 +595,270 @@ fn resolved_config(password: Option<&str>) -> ResolvedConfig {
             user: "flag-user".to_owned(),
         },
         password: password.map(str::to_owned),
+        output_format: None,
+        ca_cert: None,
+        insecure: false,
     }
 }
 
-/// Return one ready result as the seam's boxed future.
-fn fetched(result: Result<Value, CliError>) -> BoxFuture<'static, Result<Value, CliError>> {
-    Box::pin(async move { result })
-}
-
-#[tokio::test]
-async fn test_cli_get_without_password_returns_authentication_error() {
+#[test]
+fn test_cli_build_client_without_password_returns_authentication_error() {
     // Arrange
+    let global = GlobalArgs::default();
     let resolved = resolved_config(None);
-    let command = CliCommand::Get {
-        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
-    };
 
     // Act
-    let result = run_with(&resolved, command, |_config, _xpath| {
-        fetched(Err(CliError::Usage("the fetch must not run".to_owned())))
-    })
-    .await;
+    let error = build_client_with_cache_dir(&global, &resolved, None).err();
 
     // Assert
     assert_eq!(
-        result,
-        Err(CliError::Api(ApiError::Authentication(
+        error,
+        Some(CliError::Api(ApiError::Authentication(
             NO_PASSWORD.to_owned()
         )))
     );
 }
 
-#[tokio::test]
-async fn test_cli_get_returns_the_fetched_value() {
+#[test]
+fn test_cli_build_client_no_cache_skips_the_cache() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let seen: std::sync::Mutex<Option<(ClientConfig, String)>> = std::sync::Mutex::new(None);
-    let resolved = resolved_config(Some("fixture-input"));
-    let command = CliCommand::Get {
-        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+    let dir = TempCacheDir::new("no-cache")?;
+    let global = GlobalArgs {
+        no_cache: true,
+        ..GlobalArgs::default()
     };
+    let resolved = resolved_config(Some("fixture-input"));
 
     // Act
-    let result = run_with(&resolved, command, |config, xpath| {
-        *seen.lock().expect("the test mutex is not poisoned") = Some((config, xpath));
-        fetched(Ok(json!({"serial": "A1B2"})))
-    })
-    .await;
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
 
     // Assert
-    assert_eq!(result, Ok(json!({"serial": "A1B2"})));
-    assert_eq!(
-        seen.into_inner()
-            .expect("the test mutex is not poisoned")
-            .map(|(config, xpath)| (config.host, config.user, config.password, xpath)),
-        Some((
-            "flag-host".to_owned(),
-            "flag-user".to_owned(),
-            "fixture-input".to_owned(),
-            "Device/DeviceInfo/SerialNumber".to_owned()
-        ))
-    );
+    assert!(built.cache.is_none());
+    assert_eq!(built.warning, None);
+    assert!(!dir.path().join("cache.key").exists());
+    Ok(())
 }
 
-#[tokio::test]
-async fn test_cli_get_propagates_api_error() {
+#[test]
+fn test_cli_build_client_without_directory_skips_the_cache()
+-> Result<(), Box<dyn std::error::Error>> {
     // Arrange
+    let global = GlobalArgs::default();
     let resolved = resolved_config(Some("fixture-input"));
-    let command = CliCommand::Get {
-        xpath: "Device/DeviceInfo/SerialNumber".to_owned(),
+
+    // Act
+    let built = build_client_with_cache_dir(&global, &resolved, None)?;
+
+    // Assert
+    assert!(built.cache.is_none());
+    assert_eq!(built.warning, None);
+    Ok(())
+}
+
+#[test]
+fn test_cli_build_client_opens_the_cache() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempCacheDir::new("open")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+
+    // Act
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+
+    // Assert
+    assert!(built.cache.is_some());
+    assert_eq!(built.warning, None);
+    assert!(dir.path().join("cache.key").exists());
+    Ok(())
+}
+
+#[test]
+fn test_cli_build_client_restores_cached_session() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempCacheDir::new("restore")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let first = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = first.cache.as_ref().ok_or("the cache is enabled")?;
+    let state = SessionState {
+        session_id: 7,
+        nonce: "server-nonce".to_owned(),
+        request_id: 3,
+    };
+    cache.save(&CachedSession {
+        state: state.clone(),
+        created: 0.0,
+    })?;
+
+    // Act
+    let second = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+
+    // Assert
+    assert!(second.client.is_logged_in());
+    assert_eq!(second.client.session_state(), state);
+    Ok(())
+}
+
+#[test]
+fn test_cli_build_client_bad_key_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — 64 characters, but not hexadecimal.
+    let dir = TempCacheDir::new("bad-key")?;
+    let key_path = dir.path().join("cache.key");
+    std::fs::write(&key_path, "z".repeat(64))?;
+    std::fs::set_permissions(
+        &key_path,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+
+    // Act
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+
+    // Assert
+    assert!(built.cache.is_none());
+    assert_eq!(
+        built.warning,
+        Some("session cache disabled: the cache key is not valid hex".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_save_session_writes_only_with_a_cache() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempCacheDir::new("save-session")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = built.cache.as_ref().ok_or("the cache is enabled")?;
+    let state = SessionState {
+        session_id: 9,
+        nonce: "server-nonce".to_owned(),
+        request_id: 1,
     };
 
     // Act
-    let result = run_with(&resolved, command, |_config, _xpath| {
-        fetched(Err(CliError::Api(ApiError::Timeout)))
-    })
-    .await;
+    let no_cache = save_session(None, state.clone());
+    let saved = save_session(Some(cache), state.clone());
 
     // Assert
-    assert_eq!(result, Err(CliError::Api(ApiError::Timeout)));
+    assert_eq!(no_cache, None);
+    assert_eq!(saved, None);
+    assert_eq!(cache.load().map(|session| session.state), Some(state));
+    Ok(())
+}
+
+#[test]
+fn test_cli_save_session_failure_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — replace the cache directory with a file so the write fails.
+    let dir = TempCacheDir::new("save-session-failure")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = built.cache.as_ref().ok_or("the cache is enabled")?;
+    let state = SessionState {
+        session_id: 9,
+        nonce: "server-nonce".to_owned(),
+        request_id: 1,
+    };
+    std::fs::remove_dir_all(dir.path())?;
+    std::fs::write(dir.path(), b"block the directory")?;
+
+    // Act
+    let warning = save_session(Some(cache), state);
+
+    // Assert
+    let warning = warning.ok_or("the failed write warns")?;
+    assert!(
+        warning.starts_with("session cache write failed: "),
+        "unexpected warning: {warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_clear_cache_failure_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a directory where the session file belongs makes removal fail.
+    let dir = TempCacheDir::new("clear-cache-failure")?;
+    let global = GlobalArgs::default();
+    let resolved = resolved_config(Some("fixture-input"));
+    let built = build_client_with_cache_dir(&global, &resolved, Some(dir.path()))?;
+    let cache = built.cache.as_ref().ok_or("the cache is enabled")?;
+    std::fs::create_dir_all(cache.path())?;
+
+    // Act
+    let warning = clear_cache(Some(cache));
+
+    // Assert
+    let warning = warning.ok_or("the failed removal warns")?;
+    assert!(
+        warning.starts_with("session cache clear failed: "),
+        "unexpected warning: {warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_clear_cache_without_cache_is_silent() {
+    // Act
+    let warning = clear_cache(None);
+
+    // Assert
+    assert_eq!(warning, None);
+}
+
+#[test]
+fn test_cli_client_config_carries_host_user_and_password() {
+    // Arrange
+    let resolved = resolved_config(Some("fixture-input"));
+
+    // Act
+    let config = client_config(&resolved, "fixture-input");
+
+    // Assert
+    assert_eq!(config.host, "flag-host");
+    assert_eq!(config.user, "flag-user");
+    assert_eq!(config.password, "fixture-input");
+    assert!(!config.saltrouter_compat);
+    assert_eq!(config.authentication_method, EncryptionMethod::Sha512);
+    assert_eq!(config.api_mode, ApiMode::Legacy);
+}
+
+#[test]
+fn test_cli_clears_cache_on_authentication_error() {
+    // Arrange
+    let error = ApiError::Authentication("XMO_AUTHENTICATION_ERR".to_owned());
+
+    // Act
+    let clears = clears_cache(&error);
+
+    // Assert
+    assert!(clears);
+}
+
+#[test]
+fn test_cli_clears_cache_on_invalid_session() {
+    // Arrange
+    let error = ApiError::InvalidSession("XMO_INVALID_SESSION_ERR".to_owned());
+
+    // Act
+    let clears = clears_cache(&error);
+
+    // Assert
+    assert!(clears);
+}
+
+#[test]
+fn test_cli_keeps_cache_on_network_error() {
+    // Arrange
+    let error = ApiError::Connection("refused".to_owned());
+
+    // Act
+    let clears = clears_cache(&error);
+
+    // Assert
+    assert!(!clears);
 }
 
 #[test]
@@ -612,17 +868,555 @@ fn test_cli_malformed_certificate_pem_is_usage_error() -> Result<(), Box<dyn std
         "malformed",
         b"-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n",
     )?;
-    let args = GlobalArgs {
-        ca_cert: Some(path.clone()),
-        ..GlobalArgs::default()
-    };
-
     // Act
-    let result = build_transport(&args);
+    let result = build_transport(Some(path.as_path()), false, Duration::from_secs(30));
     remove_temp_pem(&path)?;
 
     // Assert
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
     Ok(())
+}
+
+/// Set the ten group subcommands that the root registers.
+const GROUP_NAMES: [&str; 10] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+];
+
+/// Return the parsed output format for one `--output` value.
+fn parsed_output_format(value: &str) -> Option<Format> {
+    Cli::try_parse_from(["sagemcom", "get", "Device/X", "--output", value])
+        .ok()
+        .and_then(|cli| cli.global.output)
+}
+
+/// Return the clap exit code for one `--timeout` value.
+fn timeout_error_code(value: &str) -> Option<i32> {
+    let argument = format!("--timeout={value}");
+    Cli::try_parse_from(["sagemcom", argument.as_str(), "get", "Device/X"])
+        .err()
+        .map(|error| error.exit_code())
+}
+
+/// Return the duration that one hand-built timeout yields.
+fn duration_for(timeout: f64) -> Duration {
+    GlobalArgs {
+        timeout,
+        ..GlobalArgs::default()
+    }
+    .duration()
+}
+
+/// Return every subcommand name in the tree, sorted and with duplicates kept.
+fn command_tree_names() -> Vec<String> {
+    let root = Cli::command();
+    let mut names: Vec<String> = root
+        .get_subcommands()
+        .flat_map(|subcommand| {
+            std::iter::once(subcommand.get_name().to_owned()).chain(
+                subcommand
+                    .get_subcommands()
+                    .map(|child| child.get_name().to_owned()),
+            )
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn test_cli_format_parses() {
+    // Arrange
+    let values = ["json", "pretty", "jsonl", "tsv", "raw"];
+
+    // Act
+    let formats = values.map(parsed_output_format);
+
+    // Assert
+    assert_eq!(
+        formats,
+        [
+            Some(Format::Json),
+            Some(Format::Pretty),
+            Some(Format::Jsonl),
+            Some(Format::Tsv),
+            Some(Format::Raw),
+        ]
+    );
+}
+
+#[test]
+fn test_cli_format_default_is_json() {
+    // Arrange
+    let format = Format::default();
+
+    // Act
+    let name = format
+        .to_possible_value()
+        .map(|value| value.get_name().to_owned());
+
+    // Assert
+    assert_eq!(format, Format::Json);
+    assert_eq!(name.as_deref(), Some("json"));
+}
+
+#[test]
+fn test_cli_format_rejects_unknown() {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--output", "yaml"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_timeout_accepts_positive() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "--timeout", "12.5", "get", "Device/X"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.duration(), Duration::from_millis(12_500));
+    Ok(())
+}
+
+#[test]
+fn test_cli_timeout_rejects_zero_and_negative() {
+    // Arrange
+    let values = ["0", "-1"];
+
+    // Act
+    let codes = values.map(timeout_error_code);
+
+    // Assert
+    assert_eq!(codes, [Some(2), Some(2)]);
+}
+
+#[test]
+fn test_cli_timeout_rejects_non_finite() {
+    // Arrange
+    let values = ["inf", "NaN"];
+
+    // Act
+    let codes = values.map(timeout_error_code);
+
+    // Assert
+    assert_eq!(codes, [Some(2), Some(2)]);
+}
+
+#[test]
+fn test_cli_timeout_rejects_unrepresentable() {
+    // Arrange — 1e300 is finite but far beyond `Duration`'s range.
+    let value = "1e300";
+
+    // Act
+    let code = timeout_error_code(value);
+
+    // Assert
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn test_cli_timeout_rejects_non_number() {
+    // Arrange
+    let value = "soon";
+
+    // Act
+    let code = timeout_error_code(value);
+
+    // Assert
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn test_cli_default_timeout_is_thirty_seconds() {
+    // Arrange
+    let global = GlobalArgs::default();
+
+    // Act
+    let duration = global.duration();
+
+    // Assert
+    assert_eq!(duration, Duration::from_secs(30));
+}
+
+#[test]
+fn test_cli_duration_falls_back_for_invalid_construction() {
+    // Arrange
+    let values = [0.0, -1.0, f64::NAN, f64::INFINITY];
+
+    // Act
+    let durations = values.map(duration_for);
+
+    // Assert
+    assert_eq!(durations, [Duration::from_secs(30); 4]);
+}
+
+#[test]
+fn test_cli_output_flag_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--output", "json"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.output, Some(Format::Json));
+    assert!(matches!(cli.command, CliCommand::Get { xpath } if xpath == "Device/X"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_short_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "get",
+        "Device/X",
+        "-o",
+        "tsv",
+        "-f",
+        "Device.Name",
+        "-w",
+        "a=1",
+        "-w",
+        "b=2",
+        "-n",
+        "5",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.output, Some(Format::Tsv));
+    assert_eq!(cli.global.fields.as_deref(), Some("Device.Name"));
+    assert_eq!(cli.global.where_, ["a=1".to_owned(), "b=2".to_owned()]);
+    assert_eq!(cli.global.limit, Some(5));
+    Ok(())
+}
+
+#[test]
+fn test_cli_write_and_cache_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "--show-secrets",
+        "--dry-run",
+        "-y",
+        "--no-cache",
+        "get",
+        "Device/X",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(cli.global.show_secrets);
+    assert!(cli.global.dry_run);
+    assert!(cli.global.yes);
+    assert!(cli.global.no_cache);
+    Ok(())
+}
+
+#[test]
+fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "-u", "ada", "get", "Device/X"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.user.as_deref(), Some("ada"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_command_tree_has_no_stub_leaf() {
+    // Arrange
+    let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
+    expected.push("get".to_owned());
+    expected.push("login".to_owned());
+    expected.push("logout".to_owned());
+    expected.sort();
+
+    // Act
+    let names = command_tree_names();
+
+    // Assert
+    assert_eq!(names, expected);
+}
+
+/// Build one resolved configuration with the given output format.
+fn resolved_with_format(format: Option<Format>) -> ResolvedConfig {
+    ResolvedConfig {
+        config: Config {
+            host: "flag-host".to_owned(),
+            user: "flag-user".to_owned(),
+        },
+        password: Some("fixture-input".to_owned()),
+        output_format: format,
+        ca_cert: None,
+        insecure: false,
+    }
+}
+
+/// Build the default output options.
+fn default_options() -> OutputOptions {
+    OutputOptions {
+        format: Format::Json,
+        fields: Vec::new(),
+        where_: Vec::new(),
+        limit: None,
+        show_secrets: false,
+    }
+}
+
+#[test]
+fn test_cli_output_format_flag_wins_over_config() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        output: Some(Format::Tsv),
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(Some(Format::Pretty));
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Tsv);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(Some(Format::Pretty));
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Pretty);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_format_defaults_to_json() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.format, Format::Json);
+    Ok(())
+}
+
+#[test]
+fn test_cli_split_fields_trims() {
+    // Arrange
+    let fields = Some(" a, b ,c ");
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, ["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+}
+
+#[test]
+fn test_cli_split_fields_absent_is_empty() {
+    // Arrange
+    let fields = None;
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, Vec::<String>::new());
+}
+
+#[test]
+fn test_cli_split_fields_empty_field_is_kept() {
+    // Arrange: the oracle splits and strips, without dropping an empty field.
+    let fields = Some("");
+
+    // Act
+    let split = split_fields(fields);
+
+    // Assert
+    assert_eq!(split, [String::new()]);
+}
+
+#[test]
+fn test_cli_output_options_carry_filter_limit_and_secrets() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs {
+        where_: vec!["a=1".to_owned(), "b!=2".to_owned()],
+        limit: Some(3),
+        show_secrets: true,
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved)?;
+
+    // Assert
+    assert_eq!(options.where_.len(), 2);
+    assert_eq!(options.limit, Some(3));
+    assert!(options.show_secrets);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_bad_where_is_usage() {
+    // Arrange
+    let global = GlobalArgs {
+        where_: vec!["bad".to_owned()],
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let result = output_options(&global, &resolved);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_cli_login_payload_renders_expected_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!({
+        "ok": true,
+        "host": "http://127.0.0.1:9",
+        "user": "admin",
+        "session_id": 12345,
+    });
+
+    // Act
+    let text = output::emit(&value, &default_options())?;
+
+    // Assert
+    assert_eq!(
+        text,
+        "{\"ok\":true,\"host\":\"http://127.0.0.1:9\",\"user\":\"admin\",\"session_id\":12345}\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_logout_payload_renders_expected_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!({"ok": true});
+
+    // Act
+    let output = finish(&value, Vec::new(), &default_options())?;
+
+    // Assert
+    assert_eq!(output.text, "{\"ok\":true}\n");
+    assert_eq!(output.warnings, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn test_cli_finish_carries_the_cache_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let value = json!({"ok": true});
+    let warning = vec!["session cache disabled: test".to_owned()];
+
+    // Act
+    let output = finish(&value, warning, &default_options())?;
+
+    // Assert
+    assert_eq!(output.warnings, ["session cache disabled: test".to_owned()]);
+    assert_eq!(output.text, "{\"ok\":true}\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cli_run_bad_where_is_usage() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs {
+            where_: vec!["bad".to_owned()],
+            ..GlobalArgs::default()
+        },
+        command: CliCommand::Get {
+            xpath: "Device/X".to_owned(),
+        },
+    };
+
+    // Act
+    let result = run(cli).await;
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[tokio::test]
+async fn test_cli_run_unreadable_config_is_usage() {
+    // Arrange
+    let cli = Cli {
+        global: GlobalArgs {
+            config: Some(std::env::temp_dir()),
+            ..GlobalArgs::default()
+        },
+        command: CliCommand::Get {
+            xpath: "Device/X".to_owned(),
+        },
+    };
+
+    // Act
+    let result = run(cli).await;
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
+    assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_not_found_message() {
+    // Arrange
+    let error = CliError::NotFound {
+        what: "wifi network".to_owned(),
+        ident: "guest".to_owned(),
+    };
+
+    // Act
+    let message = error.to_string();
+
+    // Assert
+    assert_eq!(message, "no wifi network matching 'guest'");
+}
+
+#[test]
+fn test_confirmation_message_is_as_is() {
+    // Arrange
+    let error = CliError::Confirmation {
+        message: "this action is destructive; re-run with --yes".to_owned(),
+        actions: json!([{"method": "deleteChild"}]),
+    };
+
+    // Act
+    let message = error.to_string();
+
+    // Assert
+    assert_eq!(message, "this action is destructive; re-run with --yes");
 }

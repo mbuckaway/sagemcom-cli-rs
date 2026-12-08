@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Cap one absorbed cookie name at 256 bytes.
 const MAX_COOKIE_NAME_LEN: usize = 256;
 
@@ -139,6 +141,31 @@ fn parse_cookie(entry: &str) -> Option<(&str, &str)> {
     ))
 }
 
+/// Hold the legacy session fields that the CLI cache persists.
+///
+/// `Debug` prints the session id and the server nonce as `<redacted>`, because
+/// both are session credentials; the request id is visible.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionState {
+    /// Set the legacy session id; `0` means no session.
+    pub session_id: i32,
+    /// Set the server nonce returned by `logIn`.
+    pub nonce: String,
+    /// Set the request id of the last legacy request.
+    pub request_id: i64,
+}
+
+impl fmt::Debug for SessionState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionState")
+            .field("session_id", &"<redacted>")
+            .field("nonce", &"<redacted>")
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
 /// Hold the session state shared by the legacy and REST paths.
 ///
 /// Every field is private; the accessors and the transition methods keep the
@@ -197,7 +224,6 @@ impl Session {
     }
 
     /// Return the request id of the last request.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn request_id(&self) -> i64 {
         self.request_id
@@ -220,6 +246,17 @@ impl Session {
         self.id = id;
         self.nonce.clear();
         self.nonce.push_str(nonce);
+    }
+
+    /// Replace the session with one persisted by the CLI cache.
+    ///
+    /// The stored cookies are dropped, because a restored cache entry holds
+    /// only the legacy id, nonce and request counter.
+    pub(crate) fn restore(&mut self, state: SessionState) {
+        self.id = state.session_id;
+        self.nonce = state.nonce;
+        self.request_id = state.request_id;
+        self.cookies = CookieMap::default();
     }
 
     /// Select the API family used by the next request.

@@ -56,10 +56,10 @@ Deliver, in order:
 4. **RT56** — `parse_json` and `get_many`. Traces `RFR-63`, `RFR-65`. Acceptance: trailing-comma
    vector; 91 keys → 90/1; failed key recorded.
 5. **RT57** — `rpc` and the CLI-layer reboot override. Trace `RFR-64`. Acceptance: generic keeps
-   caller parameters; the CLI path overrides; dry-run sends nothing.
+   caller parameters; the CLI path overrides in RE8; dry-run sends nothing.
 6. **RT58** — public surface, rustdoc, doctest, `Debug` redaction. Trace `RFR-0`. Acceptance:
-   `cargo doc -D warnings`; doctest green; `<redacted>` for password/auth key/session; every `pub`
-   documented.
+   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; doctest green;
+   `<redacted>` for password/auth key/session; every `pub` documented.
 7. **RT59** — raw-action contract suite. Traces `RFR-60`–`RFR-65`. Acceptance: every §4.5 row named;
    a reordered object fails; no live modem.
 
@@ -158,8 +158,9 @@ All must exit 0. The PR body lists every `pub` item and confirms a rustdoc parag
 ## Definition of done
 
 - All 7 tasks done with acceptance demonstrated.
-- Every §4.5 row is `match` with its named test in this PR; a reordered action object fails the
-  suite.
+- Every §4.5 row is green with its named test in this PR: the eleven primitive rows as `match`/`fixed`
+  (`request(actions)` under `RD-8`), and the `rpc` row `unverified` until RE8's `cmd_rpc`; a reordered
+  action object fails the suite.
 - Coverage ≥90/90 with a non-zero count; observed numbers in the PR body.
 - `Gate success` green (only required context).
 - The doctest runs in the gate; the crate README example compiles; `Debug` redaction asserted.

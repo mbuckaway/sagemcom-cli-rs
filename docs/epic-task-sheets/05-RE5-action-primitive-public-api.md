@@ -7,7 +7,7 @@
 | Milestone | `M3` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re5-action-primitive-public-api` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE5, §4 RE5, §4.0 (`RFR-0`, `RFR-60`–`RFR-65`); `PARITY.md` §4.5; `DESIGN.md` §9, §14 |
 
@@ -116,8 +116,9 @@ no live reboot (the `rpc` shape is tested with a dry-run only).
   - Red: write the doctest and the redaction assertion first.
   - Green: curate exports and docs.
   - Refactor: no `pub` item without docs; no internal module leaked.
-  - Validate: `cargo doc -- -D warnings` passes.
-- **Acceptance:** `cargo doc -- -D warnings` passes; the doctest runs in the gate; `Debug` prints
+  - Validate: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` passes.
+- **Acceptance:** `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` passes; the
+  doctest runs in the gate; `Debug` prints
   `<redacted>` for password/auth key/session; no public item is undocumented (`DESIGN.md` §14).
 - **RFR-trace:** `RFR-0` — no parity row; public-surface enablement.
 - **Agent:** `tdd-rust-writer`.
@@ -263,12 +264,12 @@ public surface and crate README/doctest, the contract suite. The API crate remai
 
 `RE5.P2` Exit:
 
-- [x] `cargo doc -D warnings` builds.
+- [x] `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` builds.
 - [x] The crate README example runs as a network-free doctest.
 - [x] `lib.rs` exports exactly the documented public API; `Debug` redacts password, auth key and session.
 - [x] The API crate has no CLI/daemon dependency.
 
-Status line: `2026-12-07 — RE5 in progress; RT53–RT59 green at 466 unit tests; PR pending.`
+Status line: `2026-12-07 — RE5 merged at 89c878a (PR #21); RT53–RT59 green at 473 unit tests.`
 
 ## 12 Open questions & risks
 

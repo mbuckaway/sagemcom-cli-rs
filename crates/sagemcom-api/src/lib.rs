@@ -22,7 +22,7 @@ pub use models::{
     Device, DeviceInfo, PortMapping, SpeedTestResult, WanIpv4Address, WanIpv6Address,
     WanIpv6Prefix, WanStats, WanStatus,
 };
-pub use session::ApiMode;
+pub use session::{ApiMode, SessionState};
 pub use transport::{
     BoxFuture, HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError,
 };

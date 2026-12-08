@@ -2,23 +2,473 @@
 
 //! Render the CLI result and error envelopes.
 //!
-//! A success value becomes compact JSON on stdout plus exactly one trailing
-//! newline. The value is written as UTF-8 and a non-ASCII scalar is not
-//! escaped, matching `json.dumps(..., ensure_ascii=False)` (`output.py:118`).
+//! A success value passes through **redact → filter → limit → project →
+//! render** (`output.py:130-138`). [`emit`] returns the finished text with one
+//! trailing newline, or the empty string when the render is empty, so the
+//! caller writes nothing for an empty result.
+//!
+//! A success value is written as UTF-8 and a non-ASCII scalar is not escaped,
+//! matching `json.dumps(..., ensure_ascii=False)` (`output.py:118`).
 //!
 //! A failure becomes the compact `{"error":{"type":…,"message":…}}` envelope on
 //! stderr plus exactly one trailing newline. Every non-ASCII scalar in the
 //! envelope is escaped as `\uXXXX`, and an astral scalar becomes a surrogate
 //! pair, matching `json.dumps(..., ensure_ascii=True)` (`output.py:141-142`).
 //!
-//! Both renderers are pure functions that return a [`String`]. [`write_stdout`]
-//! and [`write_stderr`] write the finished text to the stream that the caller
-//! passes, so a test reads the exact bytes.
+//! Every renderer is a pure function. [`render`] returns the text or a usage
+//! error, and [`write_stdout`] and [`write_stderr`] write the finished text to
+//! the stream that the caller passes, so a test reads the exact bytes.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use serde_json::{Map, Value};
+
+use crate::cli::{CliError, Format};
+
+/// Set the text that replaces a secret value.
+const REDACTED: &str = "***";
+
+/// List the key suffixes that name a secret, lower case.
+const SECRET_SUFFIXES: [&str; 7] = [
+    "password",
+    "passphrase",
+    "secret",
+    "presharedkey",
+    "wepkey",
+    "pin",
+    "token",
+];
+
+/// List the write-only sentinel values that stay readable.
+const WRITE_ONLY_VALUES: [&str; 3] = ["", "_XMO_WRITE_ONLY_", "_XMO_UNDEFINED_WRITE_ONLY_"];
+
+/// Select the format and the pipeline stages of one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputOptions {
+    /// Set the render format.
+    pub format: Format,
+    /// Set the dotted fields to keep; an empty list keeps every field.
+    pub fields: Vec<String>,
+    /// Set the filter conditions, combined with AND.
+    pub where_: Vec<Where>,
+    /// Set the maximum number of list rows.
+    pub limit: Option<usize>,
+    /// Set whether redaction is skipped.
+    pub show_secrets: bool,
+}
+
+/// Select one row filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Where {
+    /// Set the dotted path to compare.
+    key: String,
+    /// Set the comparison to apply.
+    op: WhereOp,
+    /// Set the value to compare with.
+    want: String,
+}
+
+/// Select the comparison of one row filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhereOp {
+    /// Compare with `key=val`.
+    Equal,
+    /// Compare with `key!=val`.
+    NotEqual,
+    /// Search with `key~substr`.
+    Contains,
+    /// Compare with `key>n`.
+    Greater,
+    /// Compare with `key<n`.
+    Less,
+}
+
+/// Redact, filter, limit, project and render one value.
+///
+/// # Errors
+///
+/// Return [`CliError`] when a pipeline stage cannot finish. The current stages
+/// are infallible; the result keeps the caller's single error type.
+pub fn emit(value: &Value, options: &OutputOptions) -> Result<String, CliError> {
+    let redacted = if options.show_secrets {
+        value.clone()
+    } else {
+        redact(value)
+    };
+    let filtered = filter_rows(&redacted, &options.where_);
+    let limited = limit_rows(&filtered, options.limit);
+    let projected = project_fields(&limited, &options.fields);
+    let mut text = render(&projected, options.format)?;
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// Replace every readable secret string with `"***"` (`output.py:13-21`).
+#[must_use]
+pub fn redact(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    let redacted = if is_secret_key(key) {
+                        redact_secret(value)
+                    } else {
+                        redact(value)
+                    };
+                    (key.clone(), redacted)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redact).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Redact one value found under a secret key.
+fn redact_secret(value: &Value) -> Value {
+    match value {
+        Value::String(text) if !is_write_only(text) => Value::String(REDACTED.to_owned()),
+        other => redact(other),
+    }
+}
+
+/// Return whether one key ends with a secret suffix, ignoring case.
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    SECRET_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+}
+
+/// Return whether one string is a write-only sentinel that stays readable.
+fn is_write_only(value: &str) -> bool {
+    WRITE_ONLY_VALUES.contains(&value)
+}
+
+/// Parse the repeatable `--where` expressions.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when an expression has no supported operator or
+/// an empty or malformed key.
+pub fn parse_where(expressions: &[String]) -> Result<Vec<Where>, CliError> {
+    expressions
+        .iter()
+        .map(|expression| parse_where_expression(expression))
+        .collect()
+}
+
+/// Parse one `key<op>value` expression.
+fn parse_where_expression(expression: &str) -> Result<Where, CliError> {
+    let (position, op) =
+        find_operator(expression).ok_or_else(|| bad_where_expression(expression))?;
+    let key = expression.get(..position).unwrap_or_default();
+    if key.is_empty() || !key.chars().all(is_key_char) {
+        return Err(bad_where_expression(expression));
+    }
+    let want = expression
+        .get(position + op.length()..)
+        .unwrap_or_default()
+        .to_owned();
+    Ok(Where {
+        key: key.to_owned(),
+        op,
+        want,
+    })
+}
+
+/// Find the first supported operator in one expression.
+fn find_operator(expression: &str) -> Option<(usize, WhereOp)> {
+    for (position, character) in expression.char_indices() {
+        match character {
+            '!' => {
+                let next = expression
+                    .get(position + 1..)
+                    .and_then(|rest| rest.chars().next());
+                return (next == Some('=')).then_some((position, WhereOp::NotEqual));
+            }
+            '~' => return Some((position, WhereOp::Contains)),
+            '=' => return Some((position, WhereOp::Equal)),
+            '>' => return Some((position, WhereOp::Greater)),
+            '<' => return Some((position, WhereOp::Less)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Return whether one character can appear in a filter key.
+fn is_key_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '.' | '@' | '-')
+}
+
+/// Build the usage error for one malformed filter expression.
+fn bad_where_expression(expression: &str) -> CliError {
+    CliError::Usage(format!(
+        "bad --where expression `{expression}`; use key=val, key!=val, key~substr, key>n, key<n"
+    ))
+}
+
+impl WhereOp {
+    /// Return the length of the operator text.
+    fn length(self) -> usize {
+        match self {
+            Self::NotEqual => 2,
+            Self::Equal | Self::Contains | Self::Greater | Self::Less => 1,
+        }
+    }
+}
+
+/// Keep the list rows that satisfy every condition (`output.py:60-82`).
+fn filter_rows(value: &Value, conditions: &[Where]) -> Value {
+    if conditions.is_empty() {
+        return value.clone();
+    }
+    let Value::Array(rows) = value else {
+        return value.clone();
+    };
+    Value::Array(
+        rows.iter()
+            .filter(|row| {
+                conditions
+                    .iter()
+                    .all(|condition| row_matches(row, condition))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Return whether one row satisfies one condition.
+fn row_matches(row: &Value, condition: &Where) -> bool {
+    let found = get_path(row, &condition.key);
+    match condition.op {
+        WhereOp::Equal => texts_equal(&filter_text(&found), &condition.want),
+        WhereOp::NotEqual => !texts_equal(&filter_text(&found), &condition.want),
+        WhereOp::Contains => contains_ignore_case(&filter_text(&found), &condition.want),
+        WhereOp::Greater => greater_than(&found, &condition.want),
+        WhereOp::Less => less_than(&found, &condition.want),
+    }
+}
+
+/// Return the text that one filter compares.
+fn filter_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Compare two texts without regard to case.
+fn texts_equal(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+/// Return whether one text holds another, ignoring case.
+fn contains_ignore_case(text: &str, wanted: &str) -> bool {
+    text.to_lowercase().contains(&wanted.to_lowercase())
+}
+
+/// Return whether one value is greater than one numeric text.
+fn greater_than(value: &Value, wanted: &str) -> bool {
+    number_pair(value, wanted).is_some_and(|(left, right)| left > right)
+}
+
+/// Return whether one value is less than one numeric text.
+fn less_than(value: &Value, wanted: &str) -> bool {
+    number_pair(value, wanted).is_some_and(|(left, right)| left < right)
+}
+
+/// Parse both sides of a numeric comparison.
+fn number_pair(value: &Value, wanted: &str) -> Option<(f64, f64)> {
+    Some((number_of(value)?, wanted.parse().ok()?))
+}
+
+/// Return one value as a number when it has a numeric form.
+fn number_of(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Keep at most `limit` rows of a list (`output.py:133-134`).
+fn limit_rows(value: &Value, limit: Option<usize>) -> Value {
+    match (value, limit) {
+        (Value::Array(rows), Some(limit)) => {
+            Value::Array(rows.iter().take(limit).cloned().collect())
+        }
+        _ => value.clone(),
+    }
+}
+
+/// Keep the requested fields of each value (`output.py:37-43`).
+fn project_fields(value: &Value, fields: &[String]) -> Value {
+    if fields.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::Array(rows) => {
+            Value::Array(rows.iter().map(|row| project_fields(row, fields)).collect())
+        }
+        Value::Object(_) => {
+            let mut projected = Map::new();
+            for field in fields {
+                projected.insert(field.clone(), get_path(value, field));
+            }
+            Value::Object(projected)
+        }
+        scalar => scalar.clone(),
+    }
+}
+
+/// Return the value at one dotted path, or `Null` when it is missing.
+fn get_path(value: &Value, path: &str) -> Value {
+    let mut current = value;
+    for part in path.split('.') {
+        match current {
+            Value::Object(object) => {
+                let Some(next) = object.get(part) else {
+                    return Value::Null;
+                };
+                current = next;
+            }
+            Value::Array(items) => {
+                let Some(index) = list_index(part, items.len()) else {
+                    return Value::Null;
+                };
+                let Some(next) = items.get(index) else {
+                    return Value::Null;
+                };
+                current = next;
+            }
+            _ => return Value::Null,
+        }
+    }
+    current.clone()
+}
+
+/// Resolve one list index, including a negative index from the end.
+fn list_index(part: &str, length: usize) -> Option<usize> {
+    let digits = part.trim_start_matches('-');
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let index: i64 = part.parse().ok()?;
+    let length = i64::try_from(length).ok()?;
+    let offset = if index < 0 {
+        length.checked_add(index)?
+    } else {
+        index
+    };
+    if offset < 0 || offset >= length {
+        return None;
+    }
+    usize::try_from(offset).ok()
+}
+
+/// Render one value in one format, without a trailing newline.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the pretty serializer cannot encode the
+/// value. Every other format always succeeds.
+pub fn render(value: &Value, format: Format) -> Result<String, CliError> {
+    match format {
+        Format::Json => Ok(value.to_string()),
+        Format::Pretty => serde_json::to_string_pretty(value)
+            .map_err(|error| CliError::Usage(format!("cannot render the value: {error}"))),
+        Format::Jsonl => Ok(render_jsonl(value)),
+        Format::Tsv => Ok(render_tsv(value)),
+        Format::Raw => Ok(render_raw(value)),
+    }
+}
+
+/// Render one compact JSON row per line (`output.py:99-101`).
+fn render_jsonl(value: &Value) -> String {
+    match value {
+        Value::Array(rows) => rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        row => row.to_string(),
+    }
+}
+
+/// Render one tab-separated table (`output.py:102-114`).
+fn render_tsv(value: &Value) -> String {
+    match value {
+        Value::Array(rows) if !rows.is_empty() && rows.iter().all(Value::is_object) => {
+            let objects: Vec<&Map<String, Value>> =
+                rows.iter().filter_map(Value::as_object).collect();
+            render_tsv_table(&objects)
+        }
+        Value::Object(object) => object
+            .iter()
+            .map(|(key, value)| format!("{key}\t{}", cell(value)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Array(items) => items.iter().map(cell).collect::<Vec<_>>().join("\n"),
+        scalar => cell(scalar),
+    }
+}
+
+/// Render one table of objects with the union of their keys as the header.
+fn render_tsv_table(rows: &[&Map<String, Value>]) -> String {
+    let columns = tsv_columns(rows);
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(columns.join("\t"));
+    for row in rows {
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|column| row.get(column.as_str()).map_or_else(String::new, cell))
+            .collect();
+        lines.push(cells.join("\t"));
+    }
+    lines.join("\n")
+}
+
+/// Return the header keys of one table, in first-seen order.
+fn tsv_columns(rows: &[&Map<String, Value>]) -> Vec<String> {
+    let mut columns = Vec::new();
+    for row in rows {
+        for key in row.keys() {
+            if !columns.contains(key) {
+                columns.push(key.clone());
+            }
+        }
+    }
+    columns
+}
+
+/// Render one tab-separated cell (`output.py:85-92`).
+fn cell(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(true) => "true".to_owned(),
+        Value::Bool(false) => "false".to_owned(),
+        Value::Object(_) | Value::Array(_) => value.to_string(),
+        Value::String(text) => sanitize_cell(text),
+        Value::Number(number) => number.to_string(),
+    }
+}
+
+/// Replace the tab and newline characters of one text cell with a space.
+fn sanitize_cell(text: &str) -> String {
+    text.replace(['\t', '\n'], " ")
+}
+
+/// Render one raw string, or one other value through the cell renderer.
+fn render_raw(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => cell(other),
+    }
+}
 
 /// Render one value as compact JSON plus one trailing newline.
 #[must_use]

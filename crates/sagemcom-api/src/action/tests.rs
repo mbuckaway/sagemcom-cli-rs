@@ -596,6 +596,56 @@ fn action_serialize_matches_wire() -> Result<(), serde_json::Error> {
 }
 
 #[test]
+fn action_get_value_with_options_golden() -> Result<(), serde_json::Error> {
+    // Arrange — `action_serialize_matches_wire` compares parsed `Value`s, which
+    // ignore object key order, so it cannot catch an `options` reorder.
+    let get = Action::get_value_with_options(
+        "Device/X",
+        Some(json!({"capability-flags": {"name": true}})),
+    );
+    let set = Action::set_value_with_options("Device/X", json!(5), Some(json!({"a": 1})));
+
+    // Act
+    let get_json = serde_json::to_string(&get)?;
+    let set_json = serde_json::to_string(&set)?;
+
+    // Assert — the literal bytes fix the key order `method`, `xpath`,
+    // (`parameters`,) then `options`.
+    assert_eq!(
+        get_json,
+        r#"{"method":"getValue","xpath":"Device/X","options":{"capability-flags":{"name":true}}}"#
+    );
+    assert_eq!(
+        set_json,
+        r#"{"method":"setValue","xpath":"Device/X","parameters":{"value":5},"options":{"a":1}}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn action_get_value_xpath_verbatim() -> Result<(), serde_json::Error> {
+    // Arrange — the reserved xpath bytes that the typed wire builder would
+    // percent-encode.
+    let xpath = r#"Device/Hosts/Host[Alias="Home"&@uid='1']"#;
+
+    // Act
+    let get_json = serde_json::to_string(&Action::get_value(xpath))?;
+    let set_json = serde_json::to_string(&Action::set_value(xpath, json!(5)))?;
+
+    // Assert — the pre-send builder sends the xpath unencoded; only the JSON
+    // string escaping of `"` appears.
+    assert_eq!(
+        get_json,
+        r#"{"method":"getValue","xpath":"Device/Hosts/Host[Alias=\"Home\"&@uid='1']"}"#
+    );
+    assert_eq!(
+        set_json,
+        r#"{"method":"setValue","xpath":"Device/Hosts/Host[Alias=\"Home\"&@uid='1']","parameters":{"value":5}}"#
+    );
+    Ok(())
+}
+
+#[test]
 fn rpc_keeps_caller_parameters() -> Result<(), serde_json::Error> {
     // Arrange — the caller passes a method the oracle special-cases, plus its
     // own parameters.

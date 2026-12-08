@@ -10,9 +10,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::cli::CliError;
+use crate::cli::{CliError, Format};
 
 /// Set the host used when no layer supplies one (`cli.py:237`).
 pub const DEFAULT_HOST: &str = "192.168.1.1";
@@ -46,6 +46,12 @@ pub struct ResolvedConfig {
     pub config: Config,
     /// Hold the resolved password; the type never prints it.
     pub password: Option<String>,
+    /// Hold the output format, or `None` for the built-in `json` default.
+    pub output_format: Option<Format>,
+    /// Hold the extra certificate authority PEM path, if any.
+    pub ca_cert: Option<PathBuf>,
+    /// Set whether TLS verification is disabled.
+    pub insecure: bool,
 }
 
 impl fmt::Debug for ResolvedConfig {
@@ -54,6 +60,9 @@ impl fmt::Debug for ResolvedConfig {
             .debug_struct("ResolvedConfig")
             .field("config", &self.config)
             .field("password", &self.password.as_ref().map(|_| "redacted"))
+            .field("output_format", &self.output_format)
+            .field("ca_cert", &self.ca_cert)
+            .field("insecure", &self.insecure)
             .finish()
     }
 }
@@ -67,6 +76,12 @@ pub struct ConfigFlags {
     pub user: Option<String>,
     /// Set the `--password` value.
     pub password: Option<String>,
+    /// Set the `--output` format.
+    pub output: Option<Format>,
+    /// Set the `--ca-cert` path.
+    pub ca_cert: Option<PathBuf>,
+    /// Set the `--insecure` flag.
+    pub insecure: bool,
 }
 
 impl fmt::Debug for ConfigFlags {
@@ -76,6 +91,9 @@ impl fmt::Debug for ConfigFlags {
             .field("host", &self.host)
             .field("user", &self.user)
             .field("password", &HiddenPassword(self.password.as_deref()))
+            .field("output", &self.output)
+            .field("ca_cert", &self.ca_cert)
+            .field("insecure", &self.insecure)
             .finish()
     }
 }
@@ -92,22 +110,29 @@ impl fmt::Debug for HiddenPassword<'_> {
     }
 }
 
+/// Hold the default `.env` paths and `cli.toml` path of one run.
+#[derive(Debug, Default)]
+struct DefaultPaths {
+    env_files: Vec<PathBuf>,
+    cli_toml: Option<PathBuf>,
+}
+
 /// Hold the non-flag sources of one run.
 ///
 /// The environment is a function so a unit test supplies it without touching
 /// the process environment.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct LayeredSources<'a> {
     env: &'a dyn Fn(&str) -> Option<String>,
-    env_file: Option<&'a Path>,
-    cli_toml: Option<&'a Path>,
+    env_files: Vec<PathBuf>,
+    cli_toml: Option<PathBuf>,
 }
 
 impl fmt::Debug for LayeredSources<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LayeredSources")
-            .field("env_file", &self.env_file)
+            .field("env_files", &self.env_files)
             .field("cli_toml", &self.cli_toml)
             .finish_non_exhaustive()
     }
@@ -118,17 +143,30 @@ impl<'a> LayeredSources<'a> {
     #[must_use]
     pub fn new(
         env: &'a dyn Fn(&str) -> Option<String>,
-        env_file: Option<&'a Path>,
-        cli_toml: Option<&'a Path>,
+        env_file: Option<&Path>,
+        cli_toml: Option<&Path>,
+    ) -> Self {
+        Self::from_paths(
+            env,
+            env_file.map(Path::to_path_buf).into_iter().collect(),
+            cli_toml.map(Path::to_path_buf),
+        )
+    }
+
+    /// Build the source set from explicit paths.
+    fn from_paths(
+        env: &'a dyn Fn(&str) -> Option<String>,
+        env_files: Vec<PathBuf>,
+        cli_toml: Option<PathBuf>,
     ) -> Self {
         Self {
             env,
-            env_file,
+            env_files,
             cli_toml,
         }
     }
 
-    /// Read the `.env` file and the `cli.toml` file.
+    /// Read every `.env` file and the `cli.toml` file.
     ///
     /// # Errors
     ///
@@ -136,23 +174,67 @@ impl<'a> LayeredSources<'a> {
     /// unreadable or malformed. A missing file is an absent layer, and a
     /// malformed `.env` file is not an error (`config.py:14-15`).
     fn load(&self) -> Result<Layers<'_>, CliError> {
-        let env_file = match self.env_file {
-            Some(path) => read_env_file(path),
-            None => HashMap::new(),
-        };
-        let (toml_host, toml_user) = match self.cli_toml {
-            Some(path) => {
-                let parsed = read_cli_toml(path)?;
-                (parsed.modem.host, parsed.modem.user)
-            }
-            None => (None, None),
+        let env_file = read_env_files(&self.env_files);
+        let toml = match &self.cli_toml {
+            Some(path) => read_cli_toml(path)?,
+            None => CliToml::default(),
         };
         Ok(Layers {
             env: self.env,
             env_file,
-            toml_host,
-            toml_user,
+            toml_host: toml.modem.host,
+            toml_user: toml.modem.user,
+            toml_output_format: toml.output.format,
+            toml_ca_cert: toml.tls.ca_cert,
+            toml_insecure: toml.tls.insecure,
         })
+    }
+}
+
+impl LayeredSources<'static> {
+    /// Build the source set for the binary from the process environment.
+    ///
+    /// The `.env` files load in order: the `--env-file` value, `./.env`,
+    /// `~/.config/sagemcom/.env` and the legacy `~/.config/saltrouter/.env`.
+    /// The `cli.toml` path is the `--config` value, else
+    /// `$XDG_CONFIG_HOME/sagemcom/cli.toml`, else
+    /// `~/.config/sagemcom/cli.toml`.
+    #[must_use]
+    pub fn from_process(env_file: Option<&Path>, cli_toml: Option<&Path>) -> Self {
+        let paths = default_paths(&process_env, env_file, cli_toml);
+        let env: &'static dyn Fn(&str) -> Option<String> = &process_env;
+        Self::from_paths(env, paths.env_files, paths.cli_toml)
+    }
+}
+
+/// Discover the default `.env` paths and `cli.toml` path from one lookup.
+fn default_paths(
+    env: &dyn Fn(&str) -> Option<String>,
+    flag_env_file: Option<&Path>,
+    flag_cli_toml: Option<&Path>,
+) -> DefaultPaths {
+    let home = env("HOME");
+    let mut env_files = Vec::new();
+    if let Some(path) = flag_env_file {
+        env_files.push(path.to_path_buf());
+    }
+    env_files.push(PathBuf::from(".env"));
+    if let Some(home) = home.as_deref() {
+        env_files.push(PathBuf::from(home).join(".config/sagemcom/.env"));
+        env_files.push(PathBuf::from(home).join(".config/saltrouter/.env"));
+    }
+    let xdg_cli = env("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(|dir| PathBuf::from(dir).join("sagemcom/cli.toml"));
+    let home_cli = home
+        .as_deref()
+        .map(|home| PathBuf::from(home).join(".config/sagemcom/cli.toml"));
+    DefaultPaths {
+        env_files,
+        cli_toml: flag_cli_toml
+            .map(Path::to_path_buf)
+            .or(xdg_cli)
+            .or(home_cli),
     }
 }
 
@@ -162,6 +244,9 @@ struct Layers<'a> {
     env_file: HashMap<String, String>,
     toml_host: Option<String>,
     toml_user: Option<String>,
+    toml_output_format: Option<Format>,
+    toml_ca_cert: Option<PathBuf>,
+    toml_insecure: bool,
 }
 
 impl Layers<'_> {
@@ -176,22 +261,45 @@ impl Layers<'_> {
     }
 }
 
-/// Read the modem section of `cli.toml` (`DESIGN.md` §12.6).
+/// Read the modem, output and TLS sections of `cli.toml` (`DESIGN.md` §12.6).
 #[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CliToml {
-    /// Hold the `[modem]` table; the other tables belong to later layers.
+    /// Hold the `[modem]` table.
     #[serde(default)]
     modem: ModemSection,
+    /// Hold the `[output]` table.
+    #[serde(default)]
+    output: OutputSection,
+    /// Hold the `[tls]` table.
+    #[serde(default)]
+    tls: TlsSection,
 }
 
 /// Hold the host and user keys of the `[modem]` table.
 #[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct ModemSection {
     host: Option<String>,
     user: Option<String>,
 }
 
-/// Resolve the host, user and password for one run.
+/// Hold the `[output]` table.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct OutputSection {
+    format: Option<Format>,
+}
+
+/// Hold the `[tls]` table.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TlsSection {
+    ca_cert: Option<PathBuf>,
+    insecure: bool,
+}
+
+/// Resolve the settings for one run.
 ///
 /// # Errors
 ///
@@ -199,13 +307,16 @@ struct ModemSection {
 /// or malformed. A missing file is an absent layer.
 pub fn resolve(
     flags: ConfigFlags,
-    sources: LayeredSources<'_>,
+    sources: &LayeredSources<'_>,
 ) -> Result<ResolvedConfig, CliError> {
     let layers = sources.load()?;
     let ConfigFlags {
         host,
         user,
         password,
+        output,
+        ca_cert,
+        insecure,
     } = flags;
     let host = host
         .or_else(|| layers.first(&HOST_KEYS))
@@ -219,6 +330,9 @@ pub fn resolve(
     Ok(ResolvedConfig {
         config: Config { host, user },
         password,
+        output_format: output.or(layers.toml_output_format),
+        ca_cert: ca_cert.or(layers.toml_ca_cert),
+        insecure: insecure || layers.toml_insecure,
     })
 }
 
@@ -235,12 +349,21 @@ pub fn process_env(key: &str) -> Option<String> {
     std::env::var_os(key).and_then(|value| value.into_string().ok())
 }
 
-/// Read an `.env` file without changing the process environment.
-fn read_env_file(path: &Path) -> HashMap<String, String> {
-    let Ok(entries) = dotenvy::from_path_iter(path) else {
-        return HashMap::new();
-    };
-    entries.filter_map(std::result::Result::ok).collect()
+/// Read the `.env` files without changing the process environment.
+///
+/// The first file that supplies a key wins, matching
+/// `os.environ.setdefault` in `config.py:25`.
+fn read_env_files(paths: &[PathBuf]) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    for path in paths {
+        let Ok(entries) = dotenvy::from_path_iter(path) else {
+            continue;
+        };
+        for (key, value) in entries.flatten() {
+            values.entry(key).or_insert(value);
+        }
+    }
+    values
 }
 
 /// Read and parse one `cli.toml` file.
