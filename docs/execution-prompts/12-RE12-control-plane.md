@@ -121,27 +121,36 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo nextest run -P integration --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
 ```
 
+`-P integration` and `-P functional` are both `kind(test)`, so the functional run selects the
+control suite; a separate `-P integration` run is optional. `cargo audit` takes no `--locked` on the
+installed 0.23.0.
+
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/control.rs
+if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then exit 1; fi
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'TcpListener|TcpStream' crates/sagemcom-daemon/src/control.rs
 ! rg -n 'client\.reboot\(\)' crates/sagemcom-daemon/tests
 ```

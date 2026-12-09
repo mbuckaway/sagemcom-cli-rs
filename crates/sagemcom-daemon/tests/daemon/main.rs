@@ -420,7 +420,7 @@ async fn daemon_no_overlap() {
     .await
     .expect("the daemon must stay up until the trigger");
 
-    // Assert — the slow cycle holds the lock, so the next ticks are skipped.
+    // Assert — the slow cycle is awaited inline, so the extra ticks are coalesced.
     assert_eq!(
         (
             status,
