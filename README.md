@@ -6,9 +6,10 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE8 complete; the daemon (RE10) is next.** The workspace builds, and the `sagemcom` CLI
-> covers the oracle's 70-command surface: the flat reads (`get`, `tree`, `describe`, `commands`,
-> `paths`, `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
+> **Status: RE8 merged; RE10 in progress — the daemon has config, probes and the pure ladder.**
+> The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
+> reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
+> `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
 > the group reads (`host show`, `wifi list/show/radios/clients/neighbors`,
 > `dhcp leases/reservations`, `portfw list`, `dmz show`, `firewall show`, `ddns show`,
 > `upnp show`, `diag arp/speedtest-results`, `system logs/accounts`), `login`/`logout`, five output
@@ -19,8 +20,10 @@ A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api
 > `portfw add/rm/enable/disable`, `dmz set/off`, `firewall level/ping`, `ddns set`, `upnp on/off`,
 > `diag ping/traceroute/nslookup/arping/dhcp-servers/speedtest`, `leds on/off`,
 > `system reboot/factory-reset/password`), every destructive command behind `--yes` and
-> `--dry-run`. The daemon has no behaviour yet; RE10 starts it. The live-modem reboot test is
-> deferred until every epic is complete and the operator is onsite.
+> `--dry-run`. The daemon (RE10) now covers the strict `daemon.toml`, the secret loader and `init`,
+> the local-link/TCP/site probes and the pure ladder `decide`; its monitor loop and reboot actuator
+> are RE11. The live-modem reboot test is deferred until every epic is complete and the operator is
+> onsite.
 
 ## Layout
 
@@ -84,7 +87,24 @@ sends nothing, and every destructive leaf (`delete`, `batch`, `rpc … reboot/re
 to a live modem or reboots one: the live-modem reboot test is deferred until every epic is complete
 and the operator is onsite.
 
-The daemon is not implemented yet; RE10 is the next epic.
+## The daemon
+
+`sagemcom-daemon` (RE10) owns the strict `daemon.toml` schema and validation, the secret loader and
+`init`, the local-link/TCP/site probes, and the pure ladder `decide`. It does **not** run a monitor
+loop and contains **no reboot call**: the loop, login/re-login, policy and the reboot actuator are
+RE11.
+
+```sh
+sagemcom-daemon init [--config PATH] [--force]   # write a commented daemon.toml template
+sagemcom-daemon                                  # startup prelude only
+```
+
+`init` refuses to overwrite without `--force` and writes no secret. With no subcommand the binary
+resolves the config path (`--config`, then `$XDG_CONFIG_HOME/sagemcom/daemon.toml`, then
+`~/.config/sagemcom/daemon.toml`), loads and validates it, then loads `SAGEMCOM_PASSWORD` or
+`SAGEMCOM_PW` (or `--env-file`). It exits 0 with `configuration valid; the monitor loop is not
+implemented yet`, 2 for an invalid config or an unresolvable path, and 3 for a missing secret. The
+password is never printed or logged.
 
 ## Quality gate
 

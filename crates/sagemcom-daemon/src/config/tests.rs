@@ -1,0 +1,1506 @@
+// SPDX-License-Identifier: MIT
+
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use secrecy::ExposeSecret;
+
+use super::{
+    ConfigError, DaemonConfig, InitError, LoadedConfig, Platform, SecretError, default_config_path,
+    default_env_file, default_socket_path, init_config, load_config, load_secret,
+    resolve_config_path,
+};
+use tempfile::TempDir;
+
+/// Return no environment value.
+fn no_env(_key: &str) -> Option<String> {
+    None
+}
+
+/// Build the expected field error.
+fn invalid(field: &'static str, message: &str) -> ConfigError {
+    ConfigError::Invalid {
+        field,
+        message: message.to_owned(),
+    }
+}
+
+/// Write one env file and give it the 0600 mode that the loader requires.
+fn write_private_env(path: &Path, body: &str) -> Result<(), Box<dyn Error>> {
+    fs::write(path, body)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Create a private directory under `dir` for the control socket.
+fn private_dir(dir: &Path) -> PathBuf {
+    let path = dir.join("private");
+    fs::create_dir(&path).expect("create the private directory");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+        .expect("set the private directory mode");
+    path
+}
+
+/// Build a config that passes every validation rule.
+fn valid_config(dir: &Path) -> DaemonConfig {
+    let mut config = DaemonConfig::default();
+    config.modem.host = "192.168.1.1".to_owned();
+    config.control.socket_path = private_dir(dir).join("daemon.sock");
+    config
+}
+
+#[test]
+fn test_config_defaults_match_the_table() {
+    // Arrange
+    let config = DaemonConfig::default();
+
+    // Act
+    let actual = (
+        config.daemon.interval_secs,
+        config.daemon.probe_timeout_secs,
+        config.daemon.failure_threshold,
+        config.daemon.reboot_cooldown_secs,
+        config.daemon.max_reboots_per_day,
+        config.daemon.interface.as_str(),
+        config.modem.host.as_str(),
+        config.modem.port,
+        config.modem.user.as_str(),
+        config.probes.sites.clone(),
+    );
+
+    // Assert
+    assert_eq!(
+        actual,
+        (
+            60,
+            5,
+            5,
+            1800,
+            12,
+            "auto",
+            "",
+            80,
+            "admin",
+            vec![
+                "https://www.google.com/generate_204".to_owned(),
+                "https://cloudflare.com/cdn-cgi/trace".to_owned(),
+                "https://example.com".to_owned(),
+            ],
+        )
+    );
+}
+
+#[test]
+fn test_config_validate_accepts_valid_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let config = valid_config(dir.path());
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_validate_reports_the_daemon_section_first() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = 0;
+    config.modem.port = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_interval_positive_rejects_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_interval_positive_rejects_negative() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = -1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_probe_timeout_positive_rejects_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.probe_timeout_secs = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.probe_timeout_secs",
+            "must be greater than 0"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_threshold_positive_rejects_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.failure_threshold = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.failure_threshold",
+            "must be greater than 0"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_cooldown_nonnegative_rejects_negative() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.reboot_cooldown_secs = -1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.reboot_cooldown_secs",
+            "must be greater than or equal to 0"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_cooldown_nonnegative_accepts_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.reboot_cooldown_secs = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_cap_positive_rejects_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.max_reboots_per_day = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.max_reboots_per_day",
+            "must be greater than 0"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_interface_auto_or_exists_accepts_auto() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interface = "auto".to_owned();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_interface_auto_or_exists_accepts_existing() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    let interface = if_addrs::get_if_addrs()
+        .expect("the host enumerates its interfaces")
+        .into_iter()
+        .next()
+        .expect("the host has at least one interface")
+        .name;
+    config.daemon.interface = interface;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_interface_auto_or_exists_rejects_unknown() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interface = "definitely-not-an-interface0".to_owned();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.interface",
+            "must be \"auto\" or an existing interface"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_host_required_rejects_empty() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.host = String::new();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "modem.host",
+            "must not be empty; run `sagemcom-daemon init` to write a template"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_host_required_rejects_whitespace() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.host = "   ".to_owned();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "modem.host",
+            "must not be empty; run `sagemcom-daemon init` to write a template"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_default_requires_host() {
+    // Arrange
+    let config = DaemonConfig::default();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "modem.host",
+            "must not be empty; run `sagemcom-daemon init` to write a template"
+        ))
+    );
+}
+
+#[test]
+fn test_config_port_range_rejects_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.port = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Err(invalid("modem.port", "must be in 1..=65535")));
+    Ok(())
+}
+
+#[test]
+fn test_config_port_range_rejects_above_max() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.port = 65_536;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Err(invalid("modem.port", "must be in 1..=65535")));
+    Ok(())
+}
+
+#[test]
+fn test_config_port_range_accepts_one() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.port = 1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_port_range_accepts_max() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.port = 65_535;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_user_nonempty_rejects_empty() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.user = String::new();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Err(invalid("modem.user", "must not be empty")));
+    Ok(())
+}
+
+#[test]
+fn test_config_user_nonempty_rejects_whitespace() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.user = " ".to_owned();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Err(invalid("modem.user", "must not be empty")));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_nonempty_rejects_empty() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = Vec::new();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Err(invalid("probes.sites", "must not be empty")));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_nonempty_accepts_defaults() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let config = valid_config(dir.path());
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_absolute_url_required() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["example.com".to_owned()];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "example.com is not an absolute http or https URL"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_scheme_must_be_http() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["ftp://example.com".to_owned()];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "ftp://example.com is not an absolute http or https URL"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_authority_required() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://".to_owned()];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "https:// is not an absolute http or https URL"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_rejects_whitespace_in_authority() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://exa mple.com".to_owned()];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "https://exa mple.com is not an absolute http or https URL"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_accepts_http_path() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["http://192.168.1.1/status".to_owned()];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_cap_rejects_too_many() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://example.com".to_owned(); 17];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("probes.sites", "must hold at most 16 entries"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_cap_accepts_sixteen() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec!["https://example.com".to_owned(); 16];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_sites_length_rejects_too_long() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.probes.sites = vec![format!("https://example.com/{}", "a".repeat(2_048))];
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "probes.sites",
+            "each URL must be at most 2048 characters"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_parent_rejects_world_accessible() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    let parent = dir.path().join("open");
+    fs::create_dir(&parent)?;
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+    config.control.socket_path = parent.join("daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "control.socket_path",
+            "parent must be private (mode 0700)"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_parent_accepts_private() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    let parent = dir.path().join("closed");
+    fs::create_dir(&parent)?;
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+    config.control.socket_path = parent.join("daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_parent_accepts_missing() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.control.socket_path = dir.path().join("absent/daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_parent_rejects_file() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    let file = dir.path().join("not-a-directory");
+    fs::write(&file, "x")?;
+    config.control.socket_path = file.join("daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("control.socket_path", "parent must be a directory"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_parent_rejects_unreadable_path() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    let file = dir.path().join("not-a-directory");
+    fs::write(&file, "x")?;
+    config.control.socket_path = file.join("child/daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(ConfigError::Invalid {
+            field: "control.socket_path",
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_path_without_parent_is_accepted() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.control.socket_path = PathBuf::from("/");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_relative_path_is_accepted() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.control.socket_path = PathBuf::from("daemon.sock");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_toml_string_escapes_special_characters() {
+    // Arrange
+    let value = "a\"b\\c\nd\re\tf\u{1}g";
+
+    // Act
+    let encoded = super::toml_string(value);
+
+    // Assert
+    assert_eq!(encoded, "\"a\\\"b\\\\c\\nd\\re\\tf\\u0001g\"");
+}
+
+#[test]
+fn test_config_unknown_key_rejected() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "[daemon]\nbogus = 1\n")?;
+
+    // Act
+    let result = load_config(&path);
+
+    // Assert
+    assert!(matches!(result, Err(ConfigError::Parse { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_unknown_top_level_key_rejected() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "bogus = 1\n")?;
+
+    // Act
+    let result = load_config(&path);
+
+    // Assert
+    assert!(matches!(result, Err(ConfigError::Parse { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_load_missing_file_uses_defaults() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("absent.toml");
+
+    // Act
+    let loaded: LoadedConfig = load_config(&path)?;
+
+    // Assert
+    assert_eq!(loaded.config, DaemonConfig::default());
+    assert!(loaded.used_defaults);
+    Ok(())
+}
+
+#[test]
+fn test_config_load_reads_the_modem_host() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "[modem]\nhost = \"10.0.0.1\"\n")?;
+
+    // Act
+    let loaded = load_config(&path)?;
+
+    // Assert
+    assert_eq!(loaded.config.modem.host, "10.0.0.1");
+    assert_eq!(loaded.config.daemon.interval_secs, 60);
+    assert!(!loaded.used_defaults);
+    Ok(())
+}
+
+#[test]
+fn test_config_load_empty_file_uses_defaults() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "")?;
+
+    // Act
+    let loaded = load_config(&path)?;
+
+    // Assert
+    assert_eq!(loaded.config, DaemonConfig::default());
+    assert!(!loaded.used_defaults);
+    Ok(())
+}
+
+#[test]
+fn test_config_load_rejects_malformed_toml() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "this is not toml = = =")?;
+
+    // Act
+    let result = load_config(&path);
+
+    // Assert
+    assert!(matches!(result, Err(ConfigError::Parse { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_load_read_error_for_directory() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+
+    // Act
+    let result = load_config(dir.path());
+
+    // Assert
+    assert!(matches!(result, Err(ConfigError::Read { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_config_path_uses_flag() {
+    // Arrange
+    let flag = Path::new("/tmp/daemon.toml");
+
+    // Act
+    let result = resolve_config_path(Some(flag), &no_env);
+
+    // Assert
+    assert_eq!(result, Some(PathBuf::from("/tmp/daemon.toml")));
+}
+
+#[test]
+fn test_config_config_path_uses_xdg_config_home() {
+    // Arrange
+    let env = |name: &str| match name {
+        "XDG_CONFIG_HOME" => Some("/xdg".to_owned()),
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_config_path(&env);
+
+    // Assert
+    assert_eq!(result, Some(PathBuf::from("/xdg/sagemcom/daemon.toml")));
+}
+
+#[test]
+fn test_config_config_path_falls_back_to_home() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_config_path(&env);
+
+    // Assert
+    assert_eq!(
+        result,
+        Some(PathBuf::from("/home/ada/.config/sagemcom/daemon.toml"))
+    );
+}
+
+#[test]
+fn test_config_config_path_ignores_empty_xdg() {
+    // Arrange
+    let env = |name: &str| match name {
+        "XDG_CONFIG_HOME" => Some(String::new()),
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_config_path(&env);
+
+    // Assert
+    assert_eq!(
+        result,
+        Some(PathBuf::from("/home/ada/.config/sagemcom/daemon.toml"))
+    );
+}
+
+#[test]
+fn test_config_config_path_is_none_without_home() {
+    // Act
+    let result = default_config_path(&no_env);
+
+    // Assert
+    assert_eq!(result, None);
+}
+
+#[test]
+fn test_config_default_socket_path_macos() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/Users/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_socket_path(Platform::MacOs, &env);
+
+    // Assert
+    assert_eq!(
+        result,
+        PathBuf::from("/Users/ada/Library/Application Support/sagemcom/daemon.sock")
+    );
+}
+
+#[test]
+fn test_config_default_socket_path_macos_without_home() {
+    // Act
+    let result = default_socket_path(Platform::MacOs, &no_env);
+
+    // Assert
+    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+}
+
+#[test]
+fn test_config_default_socket_path_linux_uses_xdg() {
+    // Arrange
+    let env = |name: &str| match name {
+        "XDG_RUNTIME_DIR" => Some("/run/user/501".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_socket_path(Platform::Linux, &env);
+
+    // Assert
+    assert_eq!(result, PathBuf::from("/run/user/501/sagemcom-daemon.sock"));
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_socket_path(Platform::Linux, &env);
+
+    // Assert
+    assert_eq!(
+        result,
+        PathBuf::from("/home/ada/.local/state/sagemcom/daemon.sock")
+    );
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg_or_home() {
+    // Act
+    let result = default_socket_path(Platform::Linux, &no_env);
+
+    // Assert
+    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg_validates() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let home = TempDir::new()?;
+    let home_text = home
+        .path()
+        .to_str()
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let env = move |name: &str| match name {
+        "HOME" => Some(home_text.clone()),
+        _ => None,
+    };
+    let mut config = DaemonConfig::default();
+    config.modem.host = "192.168.1.1".to_owned();
+    config.control.socket_path = default_socket_path(Platform::Linux, &env);
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_default_env_file_uses_home() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/home/ada".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = default_env_file(&env);
+
+    // Assert
+    assert_eq!(
+        result,
+        Some(PathBuf::from("/home/ada/.config/sagemcom/.env"))
+    );
+}
+
+#[test]
+fn test_config_missing_secret_exits_three() {
+    // Act
+    let result = load_secret(&no_env, None);
+
+    // Assert
+    assert_eq!(
+        result.expect_err("no source holds a password"),
+        SecretError::Missing
+    );
+    assert_eq!(crate::cli::ExitStatus::Authentication.code(), 3);
+}
+
+#[test]
+fn test_config_secret_prefers_password_env() {
+    // Arrange
+    let env = |name: &str| match name {
+        "SAGEMCOM_PASSWORD" => Some("first".to_owned()),
+        "SAGEMCOM_PW" => Some("second".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let secret = load_secret(&env, None).expect("a password is present");
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "first");
+}
+
+#[test]
+fn test_config_secret_uses_pw_env_when_password_absent() {
+    // Arrange
+    let env = |name: &str| match name {
+        "SAGEMCOM_PW" => Some("second".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let secret = load_secret(&env, None).expect("a password is present");
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "second");
+}
+
+#[test]
+fn test_config_secret_ignores_empty_password_env() {
+    // Arrange
+    let env = |name: &str| match name {
+        "SAGEMCOM_PASSWORD" => Some(String::new()),
+        "SAGEMCOM_PW" => Some("second".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let secret = load_secret(&env, None).expect("a password is present");
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "second");
+}
+
+#[test]
+fn test_config_secret_reads_env_file() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "from-file");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_reads_pw_from_env_file() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PW=second-file\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "second-file");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_skips_empty_file_value() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PASSWORD=\nSAGEMCOM_PW=second-file\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "second-file");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_parses_quotes_and_comments() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(
+        &path,
+        "# a comment\r\n\r\nSAGEMCOM_PASSWORD=\"s3cr3t value\"\r\n",
+    )?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "s3cr3t value");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_parses_single_quotes() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PASSWORD='single value'\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "single value");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_skips_line_without_equals() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PASSWORD\nSAGEMCOM_PW=good\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "good");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_skips_empty_key() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "=value\nSAGEMCOM_PASSWORD=good\n")?;
+
+    // Act
+    let secret = load_secret(&no_env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "good");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_env_wins_over_file() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    write_private_env(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    let env = |name: &str| match name {
+        "SAGEMCOM_PASSWORD" => Some("from-env".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let secret = load_secret(&env, Some(&path))?;
+
+    // Assert
+    assert_eq!(secret.expose_secret(), "from-env");
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_missing_explicit_env_file_is_an_error() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("absent.env");
+
+    // Act
+    let result = load_secret(&no_env, Some(&path));
+
+    // Assert
+    assert!(matches!(result, Err(SecretError::ReadEnvFile { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_explicit_env_file_directory_is_an_error() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+
+    // Act
+    let result = load_secret(&no_env, Some(dir.path()));
+
+    // Assert
+    assert!(matches!(result, Err(SecretError::ReadEnvFile { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_env_file_rejects_group_or_other_access() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join(".env");
+    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+
+    // Act
+    let result = load_secret(&no_env, Some(&path));
+
+    // Assert
+    assert_eq!(
+        result.expect_err("the loose env file is rejected"),
+        SecretError::LooseEnvFile { path }
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_default_env_file_rejects_group_or_other_access() -> Result<(), Box<dyn Error>>
+{
+    // Arrange
+    let home = TempDir::new()?;
+    let config_dir = home.path().join(".config/sagemcom");
+    fs::create_dir_all(&config_dir)?;
+    let path = config_dir.join(".env");
+    fs::write(&path, "SAGEMCOM_PASSWORD=from-file\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+    let home_text = home
+        .path()
+        .to_str()
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let env = move |name: &str| match name {
+        "HOME" => Some(home_text.clone()),
+        _ => None,
+    };
+
+    // Act
+    let result = load_secret(&env, None);
+
+    // Assert
+    assert_eq!(
+        result.expect_err("the loose env file is rejected"),
+        SecretError::LooseEnvFile { path }
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_secret_default_env_file_missing_is_not_an_error() {
+    // Arrange
+    let env = |name: &str| match name {
+        "HOME" => Some("/nonexistent-home-for-test".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let result = load_secret(&env, None);
+
+    // Assert
+    assert_eq!(
+        result.expect_err("no env file exists"),
+        SecretError::Missing
+    );
+}
+
+#[test]
+fn test_config_secret_debug_redacts_value() {
+    // Arrange
+    let env = |name: &str| match name {
+        "SAGEMCOM_PASSWORD" => Some("hunter2".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let secret = load_secret(&env, None).expect("a password is present");
+    let debug = format!("{secret:?}");
+
+    // Assert
+    assert!(!debug.contains("hunter2"));
+    assert!(debug.contains("REDACTED"));
+}
+
+#[test]
+fn test_config_init_writes_commented_template() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+
+    // Act
+    init_config(&path, false)?;
+    let text = fs::read_to_string(&path)?;
+
+    // Assert
+    assert!(text.starts_with('#'));
+    assert!(text.contains("host = \"\""));
+    assert!(!text.contains("password ="));
+    Ok(())
+}
+
+#[test]
+fn test_config_init_template_parses_to_defaults() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+
+    // Act
+    init_config(&path, false)?;
+    let loaded = load_config(&path)?;
+
+    // Assert
+    assert_eq!(loaded.config, DaemonConfig::default());
+    assert!(!loaded.used_defaults);
+    Ok(())
+}
+
+#[test]
+fn test_config_init_creates_parent_directories() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("nested/sagemcom/daemon.toml");
+
+    // Act
+    init_config(&path, false)?;
+
+    // Assert
+    assert!(path.is_file());
+    Ok(())
+}
+
+#[test]
+fn test_config_init_refuses_existing_without_force() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "original\n")?;
+
+    // Act
+    let result = init_config(&path, false);
+
+    // Assert
+    assert_eq!(result, Err(InitError::AlreadyExists { path }));
+    Ok(())
+}
+
+#[test]
+fn test_config_init_refusal_keeps_the_file() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "original\n")?;
+
+    // Act
+    let result = init_config(&path, false);
+
+    // Assert
+    assert_eq!(result, Err(InitError::AlreadyExists { path: path.clone() }));
+    assert_eq!(fs::read_to_string(&path)?, "original\n");
+    Ok(())
+}
+
+#[test]
+fn test_config_init_force_overwrites() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "original\n")?;
+
+    // Act
+    init_config(&path, true)?;
+    let text = fs::read_to_string(&path)?;
+
+    // Assert
+    assert!(text.starts_with('#'));
+    Ok(())
+}
+
+#[test]
+fn test_config_init_write_error_is_reported() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+
+    // Act
+    let result = init_config(dir.path(), true);
+
+    // Assert
+    assert!(matches!(result, Err(InitError::Write { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_init_parent_error_is_reported() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "x")?;
+    let path = blocker.join("daemon.toml");
+
+    // Act
+    let result = init_config(&path, false);
+
+    // Assert
+    assert!(matches!(result, Err(InitError::Write { .. })));
+    Ok(())
+}

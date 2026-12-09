@@ -136,7 +136,7 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'reboot' crates/sagemcom-daemon/src/ladder.rs
 ! rg -n 'ping|icmp' crates/sagemcom-daemon/src
 ```

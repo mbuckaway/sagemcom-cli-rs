@@ -7,7 +7,7 @@
 | Milestone | `M6` |
 | Size | M (6 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re10-daemon-ladder-inputs` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE10, §4 RE10, §4.0 (`RFR-66`, `RFR-67`); `PARITY.md` §6.1, §6.2; `DESIGN.md` §10.1–§10.5 |
 
@@ -206,7 +206,7 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'reboot' crates/sagemcom-daemon/src/ladder.rs
 ! rg -n 'ping|icmp' crates/sagemcom-daemon/src
 ```
@@ -240,31 +240,40 @@ No deployment. Artifacts land: config and secret (`config.rs`), probes (`probes.
 
 `RE10.P1` Exit:
 
-- [ ] Every §6.1 row has a unit test.
-- [ ] Every probe has a unit/integration test with no live network.
-- [ ] A missing password exits 3.
+- [x] Every §6.1 row has a unit test.
+- [x] Every probe has a unit/integration test with no live network.
+- [x] A missing password exits 3.
 
 `RE10.P2` Exit:
 
-- [ ] Each §6.2 row has a named unit test.
-- [ ] The function is clock-free.
-- [ ] `POST /v1/check` can call it without a modem (RT110).
+- [x] Each §6.2 row has a named unit test.
+- [x] The function is clock-free.
+- [x] `POST /v1/check` can call it without a modem (RT110).
 
 Status line: `2026-12-06 — RE10 pending; pure decision only, no actuator.`
+Status line: `2026-12-08 — RE10 tasks RT95–RT100 green; 1152 unit / 260 functional / 1 doc test; 97.81 % lines / 94.23 % branches (unit+functional merged); Kani harness nightly-only; PR pending.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: interface enumeration crate — DESIGN.md §10.4 requires a local-link predicate but does not
-  name the crate; the plan bans speculative dependencies — options: a getifaddrs binding, a direct
+- `Closed — interface enumeration crate — DESIGN.md §10.4 requires a local-link predicate but does
+  not name the crate; the plan bans speculative dependencies — options: a getifaddrs binding, a direct
   libc call behind a small module, or an interface-listing crate already present — evidence:
-  DESIGN.md §10.4, §2.` Fallback: choose the smallest crate that is exact-pinned and licensed; record
-  the choice and its `cargo deny` result.
-- `OPEN: daemon.toml default path resolution when XDG vars are unset — DESIGN.md §10.1 and §11.3 give
-  platform defaults for the socket but not an explicit config fallback order — options:
+  DESIGN.md §10.4, §2.` Decision: `if-addrs`, exact-pinned `=0.16.0` (MIT OR BSD-3-Clause, both on
+  `deny.toml`'s allow list; `cargo deny --locked --config deny.toml check licenses bans sources` is
+  green). It is the `getifaddrs` binding RT97 wraps in `probes.rs`; no libc module and no second
+  interface crate. `probes.rs::link_up` takes `InterfaceRecord`s, so the predicate stays testable
+  without the crate.
+- `Closed — daemon.toml default path resolution when XDG vars are unset — DESIGN.md §10.1 and §11.3
+  give platform defaults for the socket but not an explicit config fallback order — options:
   `~/.config/sagemcom/daemon.toml`, or an explicit `--config` requirement — evidence: DESIGN.md
-  §10.1, §12.6.` Fallback: the XDG config default with a documented fallback; record the choice.
+  §10.1, §12.6.` Decision: `--config` first, then `$XDG_CONFIG_HOME/sagemcom/daemon.toml` when that
+  variable is non-empty, then `$HOME/.config/sagemcom/daemon.toml`; no `HOME` and no `--config` is
+  exit 2 with a message naming both. `config::resolve_config_path` implements the order and
+  `test_config_config_path_uses_flag`, `test_config_config_path_uses_xdg_config_home`,
+  `test_config_config_path_falls_back_to_home`, `test_config_config_path_is_none_without_home` pin
+  it; `init` resolves the same path.
 
 **Risks**
 

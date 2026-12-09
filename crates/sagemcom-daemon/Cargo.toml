@@ -5,10 +5,30 @@ rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
+
+[lib]
+name = "sagemcom_daemon"
+path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "sagemcom-daemon"
 path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+dotenvy = { workspace = true }
+if-addrs = "=0.16.0"
+reqwest = { workspace = true }
+secrecy = "=0.10.3"
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
 
 [lints]
 workspace = true

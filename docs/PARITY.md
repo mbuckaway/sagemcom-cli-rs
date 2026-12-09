@@ -216,7 +216,7 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE10 they stand at 18 `match` / 22 `unverified` of 40 and change none of the oracle counts above.
 
 RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
@@ -236,6 +236,11 @@ are complete and the operator is onsite (§5.5, §7.3). Every flipped row names 
 write fixtures are synthesized `--dry-run` action shapes (`[D]`, `oracle: false`). The totals are now
 138 `match`, 5 `fixed` and 13 `unverified` (12 API rows and `system reboot`). Each row's named tests
 run in the `-P unit` or declared `-P functional` gate and are green in its epic PR.
+RE10 (RT95–RT100) flipped 18 daemon self-spec rows on 2026-12-08 — the 13 §6.1 config rows and the
+5 §6.2 ladder rows — so the separate daemon matrix is now 18 `match` / 0 `fixed` / 0 `mismatch` /
+22 `unverified` of 40 (40 = 13 + 5 + 5 policy + 8 control + 6 CLI + 3 service). That total is a §6
+gate, not an oracle row: the oracle matrix is unchanged at 156 rows (138 `match` + 5 `fixed` +
+0 `mismatch` + 13 `unverified`).
 
 ---
 
@@ -839,34 +844,35 @@ silently ignored (`DESIGN.md:545-547`). The password is not a field; it comes fr
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | `daemon.interval_secs` int default `60`, validation `> 0` | `DESIGN.md:548-560` | `config.rs::DaemonConfig` | `-P unit: config_interval_positive` | semantic | unverified | A non-positive value fails fast at startup. |
-| daemon | `daemon.probe_timeout_secs` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:659-668` | `config.rs::DaemonConfig` | `-P unit: config_probe_timeout_positive` | semantic | unverified | Governs step 2 and each site GET. |
-| daemon | `daemon.failure_threshold` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:629` | `config.rs::DaemonConfig` | `-P unit: config_threshold_positive` | semantic | unverified | Consecutive failed cycles before reboot. |
-| daemon | `daemon.reboot_cooldown_secs` int default `1800`, validation `>= 0` | `DESIGN.md:548-560`, `:631-634` | `config.rs::DaemonConfig` | `-P unit: config_cooldown_nonnegative` | semantic | unverified | Zero is allowed (no cooldown). |
-| daemon | `daemon.max_reboots_per_day` int default `12`, validation `> 0` | `DESIGN.md:548-560`, `:631-633` | `config.rs::DaemonConfig` | `-P unit: config_cap_positive` | semantic | unverified | In-memory rolling 24 h window; cleared on daemon restart (`DESIGN.md` §10.3), so the cap is per daemon lifetime. |
-| daemon | `daemon.interface` string default `"auto"`; `"auto"` or an existing interface | `DESIGN.md:555`, `:640-652` | `config.rs::DaemonConfig`; `probes.rs::local_link` | `-P unit: config_interface_auto_or_exists` | semantic | unverified | `"auto"` picks the first matching interface by name for determinism. |
-| daemon | `modem.host` string required, non-empty | `DESIGN.md:556`, `:572-575` | `config.rs::DaemonConfig` | `-P unit: config_host_required` | semantic | unverified | Missing host fails with a pointer to `sagemcom-daemon init`. |
-| daemon | `modem.port` int default `80`, validation `1..=65535` | `DESIGN.md:557` | `config.rs::DaemonConfig` | `-P unit: config_port_range` | semantic | unverified | Legacy `/cgi/json-req` port. |
-| daemon | `modem.user` string default `"admin"`, non-empty | `DESIGN.md:558` | `config.rs::DaemonConfig` | `-P unit: config_user_nonempty` | semantic | unverified | Same default as the CLI. |
-| daemon | `probes.sites` array default Google/Cloudflare/example, non-empty, each an absolute URL | `DESIGN.md:559`, `:564-570` | `config.rs::DaemonConfig` | `-P unit: config_sites_nonempty` | semantic | unverified | Site step fails only if **all** fail. |
-| daemon | `control.socket_path` string, platform default; parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) | `DESIGN.md:560`, `:706-716` | `config.rs::DaemonConfig`; `control.rs` | `-P unit: config_socket_parent` | semantic | unverified | macOS `~/Library/Application Support/sagemcom/daemon.sock`; Linux `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`. A parent with group/other access is rejected before bind. |
-| daemon | unknown keys are rejected | `DESIGN.md:545-547` | `config.rs::DaemonConfig` | `-P unit: config_unknown_key_rejected` | semantic | unverified | `deny_unknown_fields`. |
-| daemon | password from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`; missing → exit 3; never logged | `DESIGN.md:572-576`, `:670-679` | `config.rs::load_secret` | `-P functional: daemon_missing_password_exit3` | semantic | unverified | Wrapped in `secrecy::SecretString`; `expose_secret()` only at login. |
-| **Total** | **13 config rows** | — | — | — | — | **0 match / 13 unverified** | Config is validated before any probe. |
+| daemon | `daemon.interval_secs` int default `60`, validation `> 0` | `DESIGN.md:548-560` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_interval_positive_rejects_zero`; `-P unit: config::tests::test_config_interval_positive_rejects_negative` | semantic | match | A non-positive value fails fast at startup; zero and negative are separately pinned. |
+| daemon | `daemon.probe_timeout_secs` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:659-668` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_probe_timeout_positive_rejects_zero` | semantic | match | Governs step 2 and each site GET; zero is rejected before any probe runs. |
+| daemon | `daemon.failure_threshold` int default `5`, validation `> 0` | `DESIGN.md:548-560`, `:629` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_threshold_positive_rejects_zero` | semantic | match | Consecutive failed cycles before reboot; zero is rejected. |
+| daemon | `daemon.reboot_cooldown_secs` int default `1800`, validation `>= 0` | `DESIGN.md:548-560`, `:631-634` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_cooldown_nonnegative_rejects_negative`; `-P unit: config::tests::test_config_cooldown_nonnegative_accepts_zero` | semantic | match | Zero is allowed (no cooldown); a negative value is rejected. |
+| daemon | `daemon.max_reboots_per_day` int default `12`, validation `> 0` | `DESIGN.md:548-560`, `:631-633` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_cap_positive_rejects_zero` | semantic | match | In-memory rolling 24 h window; cleared on daemon restart (`DESIGN.md` §10.3), so the cap is per daemon lifetime. |
+| daemon | `daemon.interface` string default `"auto"`; `"auto"` or an existing interface | `DESIGN.md:555`, `:640-652` | `config.rs::DaemonConfig`; `probes.rs::local_link` | `-P unit: config::tests::test_config_interface_auto_or_exists_accepts_auto`; `-P unit: config::tests::test_config_interface_auto_or_exists_accepts_existing`; `-P unit: config::tests::test_config_interface_auto_or_exists_rejects_unknown` | semantic | match | `"auto"` picks the first matching interface by name for determinism; an unknown name is rejected before any probe runs. |
+| daemon | `modem.host` string required, non-empty | `DESIGN.md:556`, `:572-575` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_host_required_rejects_empty`; `-P unit: config::tests::test_config_host_required_rejects_whitespace`; `-P unit: config::tests::test_config_default_requires_host` | semantic | match | Missing host fails with a pointer to `sagemcom-daemon init`. |
+| daemon | `modem.port` int default `80`, validation `1..=65535` | `DESIGN.md:557` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_port_range_rejects_zero`; `-P unit: config::tests::test_config_port_range_rejects_above_max`; `-P unit: config::tests::test_config_port_range_accepts_one`; `-P unit: config::tests::test_config_port_range_accepts_max` | semantic | match | Legacy `/cgi/json-req` port; both bounds and both rejects are pinned. |
+| daemon | `modem.user` string default `"admin"`, non-empty | `DESIGN.md:558` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_user_nonempty_rejects_empty`; `-P unit: config::tests::test_config_user_nonempty_rejects_whitespace` | semantic | match | Same default as the CLI. |
+| daemon | `probes.sites` array default Google/Cloudflare/example, non-empty, each an absolute URL | `DESIGN.md:559`, `:564-570` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_sites_nonempty_rejects_empty`; `-P unit: config::tests::test_config_sites_nonempty_accepts_defaults`; `-P unit: config::tests::test_config_sites_absolute_url_required`; `-P unit: config::tests::test_config_sites_scheme_must_be_http`; `-P unit: config::tests::test_config_sites_authority_required`; `-P unit: config::tests::test_config_sites_rejects_whitespace_in_authority`; `-P unit: config::tests::test_config_sites_accepts_http_path` | semantic | match | Site step fails only if **all** fail. Each site must be an absolute `http`/`https` URL with an authority and no whitespace. |
+| daemon | `control.socket_path` string, platform default; parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) | `DESIGN.md:560`, `:706-716` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_socket_parent_rejects_world_accessible`; `-P unit: config::tests::test_config_socket_parent_accepts_private`; `-P unit: config::tests::test_config_socket_parent_accepts_missing`; `-P unit: config::tests::test_config_default_socket_path_macos`; `-P unit: config::tests::test_config_default_socket_path_linux_uses_xdg` | semantic | match | macOS `~/Library/Application Support/sagemcom/daemon.sock`; Linux `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`. A parent with group/other access is rejected before any bind; the bind lifecycle is §6.4. |
+| daemon | unknown keys are rejected | `DESIGN.md:545-547` | `config.rs::DaemonConfig` | `-P unit: config::tests::test_config_unknown_key_rejected`; `-P unit: config::tests::test_config_unknown_top_level_key_rejected` | semantic | match | `deny_unknown_fields` at both the section and the top level. |
+| daemon | password from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`; missing → exit 3; never logged | `DESIGN.md:572-576`, `:670-679` | `config.rs::load_secret` | `-P unit: config::tests::test_config_missing_secret_exits_three`; `-P unit: cli::tests::test_cli_startup_missing_secret_exits_three`; `-P unit: config::tests::test_config_secret_prefers_password_env`; `-P unit: config::tests::test_config_secret_uses_pw_env_when_password_absent`; `-P unit: config::tests::test_config_secret_debug_redacts_value` | semantic | match | Wrapped in `secrecy::SecretString`; `expose_secret()` only at login. The missing-secret exit 3 is pinned at both the loader and the binary prelude. |
+| **Total** | **13 config rows** | — | — | — | — | **13 match / 0 unverified** | Config is validated before any probe. RE10 (RT95, RT96, RT100) flipped all 13 rows on 2026-12-08: every named test is in the `-P unit` gate and green. |
 
 ### 6.2 Ladder
 
 One cycle runs every `interval_secs`, at most one at a time. A `try_lock` tick is coalesced, not
-queued (`DESIGN.md:192-202`). The rules that must not drift are `DESIGN.md:599-610`.
+queued (`DESIGN.md:192-202`). The rules that must not drift are `DESIGN.md:599-610`. RE10 delivers
+the pure `decide` and the three probes; the loop that runs a cycle is RE11, so no cycle runs yet.
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | Link gate: `!LOOPBACK && UP && (IPv4 not 169.254/16 or IPv6 not fe80::/10)`; link down **skips** the cycle and leaves the counter unchanged | `DESIGN.md:645-657`, rule 1 `:601` | `probes.rs::local_link`; `ladder.rs::decide` | `-P unit: ladder_link_down_skips`; `-P unit: link_predicate` | semantic | unverified | A local cable/Wi-Fi fault must never reboot. |
-| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:659-668`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs` | `-P unit: ladder_modem_down_short_circuit` | semantic | unverified | TCP only; no ICMP. |
-| daemon | WAN: `client.get_wan_status()` with the API 15 s timeout; `Down` or a transport error counts; `Unknown` does not count by itself and the site step still runs | `DESIGN.md:590-596`, rules 4–5 `:604-605` | `ladder.rs::decide` | `-P unit: ladder_wan_down`; `-P unit: ladder_wan_unknown` | semantic | unverified | Depends on the API `get_wan_status` row. |
-| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:659-668` | `probes.rs::site_ok`; `ladder.rs` | `-P unit: ladder_sites_all_fail`; `-P integration: site_probe` | semantic | unverified | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. |
-| daemon | At most **one** failure per cycle even if WAN and sites both fail; success resets the counter to 0; cycles never overlap | `DESIGN.md:599-610`, `:192-202` | `ladder.rs::decide`; `policy.rs` | `-P unit: ladder_one_failure_per_cycle`; `-P functional: daemon_no_overlap` | semantic | unverified | The counter is the only state that drives a reboot. |
-| **Total** | **5 ladder rows** | — | — | — | — | **0 match / 5 unverified** | The ladder is a pure decision function plus two probes. |
+| daemon | Link gate: `!LOOPBACK && UP && (IPv4 not 169.254/16 or IPv6 not fe80::/10)`; link down **skips** the cycle and leaves the counter unchanged | `DESIGN.md:645-657`, rule 1 `:601` | `probes.rs::link_up`; `probes.rs::local_link`; `ladder.rs::decide` | `-P unit: probes::tests::test_link_up_loopback_returns_false`; `-P unit: probes::tests::test_link_up_both_link_local_returns_false`; `-P unit: probes::tests::test_local_link_auto_picks_first_usable_returns_up`; `-P unit: ladder::tests::test_ladder_link_down_skips` | semantic | match | A local cable/Wi-Fi fault must never reboot. The predicate table covers loopback, both link-local families, a down interface and one usable record. |
+| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:659-668`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_modem_down_short_circuit`; `-P integration: probes::test_tcp_reachable_open_listener_returns_true`; `-P integration: probes::test_tcp_reachable_closed_port_returns_false` | semantic | match | TCP only; no ICMP. The probe is loopback-only: a live listener passes and a closed port fails. |
+| daemon | WAN: `client.get_wan_status()` with the API 15 s timeout; `Down` or a transport error counts; `Unknown` does not count by itself and the site step still runs | `DESIGN.md:590-596`, rules 4–5 `:604-605` | `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_wan_down`; `-P unit: ladder::tests::test_ladder_wan_transport_error`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_ok_is_success`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_failed_is_failure` | semantic | match | Depends on the API `get_wan_status` row; the ladder takes the outcome as input and never calls the client. |
+| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:659-668` | `probes.rs::sites_ok`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_sites_all_fail`; `-P unit: ladder::tests::test_ladder_sites_one_success`; `-P integration: probes::test_sites_ok_one_success_among_failures_returns_true`; `-P integration: probes::test_sites_ok_all_fail_returns_false`; `-P integration: probes::test_sites_ok_captive_portal_200_returns_true`; `-P integration: probes::test_sites_ok_server_error_returns_false` | semantic | match | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. The integration tests use a loopback HTTP server. |
+| daemon | At most **one** failure per cycle even if WAN and sites both fail; success resets the counter to 0; the counter is the only state that drives a decision | `DESIGN.md:599-610` | `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_one_failure_per_cycle`; `-P unit: ladder::tests::test_ladder_success`; `-P unit: ladder::tests::test_ladder_is_pure` | semantic | match | The ladder never acts; the policy (RE11) is what turns the counter into a reboot. Cycle non-overlap is the loop's `try_lock` (`DESIGN.md:192-202`) and is proven by RE11's `daemon_no_overlap`, outside this epic's boundary. |
+| **Total** | **5 ladder rows** | — | — | — | — | **5 match / 0 unverified** | The ladder is a pure decision function plus two probes. RE10 (RT97–RT100) flipped all five rows on 2026-12-08: `decide` is clock-free, and the probes run against a loopback listener or a loopback HTTP server. |
 
 ### 6.3 Cooldown and cap
 
@@ -1103,7 +1109,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 | CLI raw-action primitives | 12 | 11 | 1 | 0 | 0 |
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
-| Daemon self-spec (§6) | 40 | 0 | 0 | 0 | 40 |
+| Daemon self-spec (§6) | 40 | 18 | 0 | 0 | 22 |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
@@ -1113,7 +1119,10 @@ leaves, 29 of the 30 §4.3 write leaves, the two §4.4 write gates and the §4.5
 13 oracle rows `unverified`: `system reboot` (mocked test only; the live reboot is deferred until all
 epics are complete and the operator is onsite) + 12 API rows (the REST/PortMapping/WanStatus surface
 under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
-self-spec gate is separate and **closed**: 0 of 40 rows are `match`. The matrix is the contract the
+self-spec gate is separate and still **open**: RE10 promoted 18 of its 40 rows (`match`) on
+2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — leaving 22 (5 policy + 8 control + 6 CLI + 3 service)
+for RE11–RE13. The arithmetic: 156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1
+for the CLI subtotal, and 40 = 18 + 0 + 0 + 22 for the daemon. The matrix is the contract the
 `/plan-run` epics must satisfy; it is not a claim that the port is done.
 
 ---

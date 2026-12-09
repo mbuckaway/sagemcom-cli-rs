@@ -621,8 +621,8 @@ silently ignored.
 | `modem.host` | string | required | non-empty |
 | `modem.port` | int | `80` | 1..=65535 |
 | `modem.user` | string | `"admin"` | non-empty |
-| `probes.sites` | array | see below | non-empty; each an absolute URL |
-| `control.socket_path` | string | platform default | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
+| `probes.sites` | array | see below | non-empty; at most 16; each an absolute `http`/`https` URL with a host, at most 2048 characters |
+| `control.socket_path` | string | platform default (below) | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
 
 Default sites:
 
@@ -634,11 +634,18 @@ probes.sites = [
 ]
 ```
 
+The default socket path is `~/Library/Application Support/sagemcom/daemon.sock` on macOS and
+`$XDG_RUNTIME_DIR/sagemcom-daemon.sock` on Linux. When Linux has no `XDG_RUNTIME_DIR`, the default
+falls back to `$HOME/.local/state/sagemcom/daemon.sock`, whose parent the daemon creates 0700, so
+the default passes the socket validation. `/tmp/sagemcom-daemon.sock` is used only when neither
+variable is set, and the operator must then set `control.socket_path` explicitly.
+
 The password is not a field. It comes from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`, in the
-environment or `~/.config/sagemcom/.env` (or `--env-file`). A missing file loads the defaults
+environment or `~/.config/sagemcom/.env` (or `--env-file`). An env file that grants group or other
+access is rejected with a `chmod 600` message. A missing file loads the defaults
 with a warning; because `modem.host` has no default, validation then fails with a message that
 points at `sagemcom-daemon init`. Invalid values → exit 2 with a message naming the field.
-Missing password → exit 3.
+Missing password or a loose `.env` → exit 3.
 
 ### 10.2 Ladder cycle
 
@@ -709,8 +716,8 @@ startup; cycles never overlap regardless.
 
 ### 10.4 Local link
 
-`getifaddrs` gives interfaces and addresses. `InterfaceFlags::UP` is admin-up, not carrier
-(plan research). The predicate is:
+`if-addrs` — the `getifaddrs` binding, exact-pinned `=0.16.0` and `cargo deny`-clean — is the
+interface source. `InterfaceFlags::UP` is admin-up, not carrier (plan research). The predicate is:
 
 ```
 !LOOPBACK && UP && (has IPv4 not in 169.254.0.0/16 || has IPv6 not in fe80::/10)
@@ -740,8 +747,8 @@ catches the underlying fault. Recorded as a design decision.
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
 
-Mid-run auth error: log, re-login, take no failure count. Three consecutive re-login failures
-→ exit 3. This prevents a credential rotation from rebooting the modem forever.
+**RE10 boundary:** `init` and step 1 only; logging, login, the control socket and the loop are
+RE11/RE12. Mid-run auth error: re-login, no count; three in a row exit 3 — a rotation cannot reboot forever.
 
 ### 10.7 Shutdown
 

@@ -331,3 +331,96 @@ operator is onsite.** The one BLOCKING finding (the confirmation-envelope creden
 five HIGH findings are fixed; the 32 LOW findings are carried or recorded as deliberate, with the
 reason in their row. `system reboot` and `rpc … reboot` stay mocked-only; the live-reboot `BLOCKING:`
 in `PARITY.md` §7.3 stands until the operator records the transcript.
+
+---
+
+# Rust review — RE10 (topic/re10-daemon-ladder-inputs)
+
+Date: 2026-12-08 · Branch: `topic/re10-daemon-ladder-inputs` · Project: `cargo-workspace`, async
+Reviewers: standards+ownership (Phase 1–2), security (3), performance (4a), simplification (4c),
+test-quality (5). Read-only review of `git diff main...HEAD` (the daemon input half: `config.rs`,
+`probes.rs`, `ladder.rs`, `cli.rs` with the startup prelude, the parity row tables and the probe
+integration suite); fixes applied afterwards in the same branch (`488181b`) and re-reviewed in
+Stage 2. No loop, no control plane and no actuator exist in the diff, so none was reviewed.
+
+## Totals
+
+| Phase | critical | high | medium | low |
+|---|---:|---:|---:|---:|
+| 1–2 standards / ownership / type safety | 0 | 0 | 7 | 13 |
+| 3 error handling / security | 0 | 1 | 6 | 8 |
+| 4a performance | 0 | 0 | 3 | 6 |
+| 4c simplification | 0 | 0 | 5 | 9 |
+| 5 test quality / coverage | 0 | 0 | 4 | 9 |
+| **Total** | **0** | **1** | **25** | **45** |
+
+71 findings, 0 BLOCKING. The one HIGH and all 25 MEDIUM findings are fixed in this PR; the 45 LOW
+findings are carried with a reason below. Rows that consolidate same-shape findings state a count —
+one MEDIUM row records two missing tests, and the LOW rows group their nits — so the 71 total exceeds
+the 37 rows. The rows are grouped for reading, not by phase.
+
+## Findings and resolution
+
+| # | Severity | Category | Where | Resolution |
+|---|---|---|---|---|
+| 1 | HIGH | probe-client failure counted as all sites down | `crates/sagemcom-daemon/src/probes.rs:234` `sites_ok`, `:276` `probe_client` | **FIXED**: a failed `Client::build` returned `false` from `sites_ok`, and `LadderInput::sites` is a `bool`, so a client problem was indistinguishable from "every site down" and was the value the ladder would count. `sites_ok` now returns `Result<bool, ProbeError>`, a build failure is `ProbeError::Client`, and the caller cannot reach the failure counter because of a client problem |
+| 2 | MEDIUM | memoized failure | `probes.rs:276` `probe_client` | **FIXED**: `OnceLock<Option<Client>>` memoized a failed build for the process lifetime, so one transient failure made every later cycle all-sites-down. Only a successful build is stored (`OnceLock<Client>`); a failure is returned and retried on the next cycle |
+| 3 | MEDIUM | task death folded into a site result | `probes.rs:243` join loop | **FIXED**: `joined.is_ok_and(…)` treated `Err(JoinError)` as an ordinary failed site. The loop now has split `Ok(true)` / `Ok(false)` / `Err(_)` arms, and the `Err` arm states that a panicked or aborted probe task is not a site verdict |
+| 4 | MEDIUM | hand-rolled URL validation | `config.rs:472` `is_probe_url` | **FIXED**: `strip_prefix("https://")` plus a `split(['/', '?', '#'])` authority check accepted targets the client cannot send and re-implemented a parser. Validation now uses `reqwest::Url::parse` and requires the `http`/`https` scheme and a non-empty host |
+| 5 | MEDIUM | unbounded site list | `config.rs:397` `ProbesSection::validate` | **FIXED**: nothing bounded the list, so a configuration could spawn one probe task per entry. `MAX_SITES = 16` rejects a longer list and `DESIGN.md` §10.1 records the cap |
+| 6 | MEDIUM | unbounded site URL | `config.rs:403` | **FIXED**: `MAX_SITE_URL_LEN = 2_048` rejects an over-long URL before it reaches the client |
+| 7 | MEDIUM | cheap checks after the parse | `config.rs:393-416` | **FIXED**: the count and length checks now run before `is_probe_url`, so an over-full or over-long list is rejected without parsing every URL |
+| 8 | MEDIUM | default socket under a world-writable parent | `config.rs:295` `linux_fallback_socket_path` | **FIXED**: Linux without `XDG_RUNTIME_DIR` defaulted to `/tmp/sagemcom-daemon.sock`, whose parent `validate_socket_path` rejects (mode 0777), so the shipped default failed its own validation. The fallback is `$HOME/.local/state/sagemcom/daemon.sock` (parent created 0700); `/tmp` is reached only when `HOME` is unset too, and the runbook then tells the operator to set `control.socket_path` |
+| 9 | MEDIUM | env-file mode unchecked | `config.rs:605` `require_private_env_file` | **FIXED**: `load_secret` read the `.env` without checking its mode, so a 0644 password file was accepted. Group or other bits now raise `SecretError::LooseEnvFile` with a `chmod 600` message — exit 3 — before the file is read |
+| 10 | MEDIUM | duplicated env parser | `config.rs:568` `load_secret` | **FIXED**: the hand-rolled `parse_env`/`unquote` pair diverged from the shared `dotenvy` parser the CLI uses. It is deleted; `dotenvy::from_read_iter` parses the file and `dotenvy` is a workspace dependency |
+| 11 | MEDIUM | bool return hid a probe failure | `probes.rs:234` | **FIXED**: `sites_ok` returning `bool` made "the client did not build" and "no site answered" the same value at the type level. The `Result<bool, ProbeError>` return makes the distinction unrepresentable |
+| 12 | MEDIUM | tautological row count | `tests.rs:143`, `:155`, `:167` | **FIXED**: each check compared `CONFIG_ROWS.len()`/`LADDER_ROWS.len()` (or their sum) with the literal the array length already fixes, so it could not fail. The length asserts are removed; the declared-test check is the assertion |
+| 13 | MEDIUM | const assertion tests nothing | `tests.rs` (deleted `test_daemon_package_is_named_for_the_binary`) | **FIXED**: it compared `env!("CARGO_PKG_NAME")` with the same literal the manifest declares. Removed |
+| 14 | MEDIUM | missing `publish = false` | `crates/sagemcom-daemon/Cargo.toml:8` | **FIXED**: the new workspace member could be published under the crate name. `publish = false` now matches the other logic crates |
+| 15 | MEDIUM | no TCP timeout proof | `crates/sagemcom-daemon/tests/probes/main.rs:125` | **FIXED**: the suite proved only a closed port. `test_tcp_reachable_connect_timeout_returns_false_without_panic` fills a one-slot listen queue so the connect cannot complete, then asserts `false` inside the 100 ms bound and no panic |
+| 16 | MEDIUM | no site-request timeout proof | `tests/probes/main.rs:206` | **FIXED**: `test_sites_ok_silent_server_request_timeout_returns_false` uses a loopback server that accepts and never answers, so the per-request timeout arm is asserted with an elapsed bound |
+| 17 | MEDIUM | real adapter untested | `probes/tests.rs:346` | **FIXED**: every link test drove `select_link`/`link_up` with records; the one real `if_addrs` adapter had no test. `test_local_link_adapter_with_unknown_interface_returns_down` runs `local_link` on the host and asserts `Down` |
+| 18 | MEDIUM | loose env untested at the CLI | `cli/tests.rs:328` | **FIXED**: `test_cli_startup_loose_env_file_exits_three` writes a 0644 `.env` and asserts exit 3 plus the `chmod 600` message |
+| 19 | MEDIUM | env test masked the new rule | `cli/tests.rs:304` `test_cli_startup_reads_env_file` | **FIXED**: the accepted-path test wrote its `.env` with the default 0644 mode, which the new check rejects. It now sets 0600, so it keeps proving the accepted path rather than the rejection |
+| 20 | MEDIUM (2) | socket fallback untested | `config/tests.rs:1044` | **FIXED**: `test_config_default_socket_path_linux_without_xdg_validates` proves the `$HOME/.local/state` path and runs `validate_socket_path` over it; `test_config_default_socket_path_linux_without_xdg_or_home` proves the `/tmp` value only when `HOME` is absent. Neither branch of the new fallback had a test |
+| 21 | MEDIUM | site caps untested | `config/tests.rs:599` | **FIXED**: `test_config_sites_cap_accepts_sixteen`, `test_config_sites_cap_rejects_too_many` and `test_config_sites_length_rejects_too_long` pin both boundaries |
+| 22 | MEDIUM | stale DESIGN config table | `docs/DESIGN.md` §10.1 | **FIXED**: the `probes.sites` row now states non-empty, at most 16, absolute `http`/`https` with a host, at most 2048 characters |
+| 23 | MEDIUM | stale DESIGN password rule | `docs/DESIGN.md` §10.1 | **FIXED**: the paragraph now says a loose env file is rejected with a `chmod 600` message and that a loose `.env` exits 3 |
+| 24 | MEDIUM | stale runbook socket row | `docs/runbooks/daemon-install.md` | **FIXED**: the default-socket row and the `$XDG_RUNTIME_DIR`-unset troubleshooting row now name `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
+| 25 | MEDIUM | stale client doc | `probes.rs:268-284` | **FIXED**: the `probe_client` doc said a build failure "makes the step fail", which described the counting bug. It now states the successful-build-only memoization and the separate error contract |
+| 26 | LOW (6) | config typing | `config.rs:96-121` `DaemonSection`/`ModemSection` | **CARRY**: the six numeric fields (`interval_secs`, `probe_timeout_secs`, `failure_threshold`, `reboot_cooldown_secs`, `max_reboots_per_day`, `port`) are bare `i64` with `validate()`, so a default-constructed value can be invalid by type. Newtypes with fallible constructors touch the serde surface and every accessor, so the conversion is carried until the daemon config has its RE11/RE12 fields |
+| 27 | LOW (10) | public API surface | `config.rs`, `probes.rs`, `ladder.rs` public types | **CARRY**: `DaemonConfig`, the four sections, `LoadedConfig`, `ConfigError`, `SecretError`, `ProbeError` and `LadderOutcome` lack `#[non_exhaustive]`, so a variant or field addition is breaking. The crates are `publish = false` workspace members with no external consumer, so the attribute waits for a release decision |
+| 28 | LOW (2) | hand-rolled flag set | `probes.rs:38` `InterfaceFlags` | **CARRY**: the two-flag bit-set (`contains`/`union`) re-implements what `bitflags` or two `bool`s give. It is a dozen lines, backs one predicate and is pinned by the link tests; a dependency is not worth the swap |
+| 29 | LOW (1) | single-use wrapper | `ladder.rs:70` `sites_decision` | **CARRY**: the helper wraps a two-arm `if` used once. Inlining it would put the site rule inside a `match` arm and lose its name; the `§10.2` citation reads better on the helper |
+| 30 | LOW (2) | row-table substring weakness | `tests.rs:127` `declares` | **CARRY**: `source.contains("fn name(")` also matches a commented-out or differently scoped declaration, so a deleted test could still satisfy the table. A real fix needs a parser or `syn`; the tables are checked in review and the names are `PARITY.md` citations |
+| 31 | LOW (1) | proof not in this gate | `crates/sagemcom-daemon/src/kani.rs` | **CARRY**: Kani is not run here; the §15.2 rule keeps it in the nightly job, and the harness lands nightly-only until the RE15 toolchain decision |
+| 32 | LOW (17) | unverified parity rows | `docs/PARITY.md` §6.3-§6.5 | **CARRY**: the 5 policy rows and the 12 control-plane rows are `unverified`; the policy needs the reboot actuator, the control rows need the UDS server. Both are RE11/RE12 and are recorded as such in the plan |
+| 33 | LOW (2) | file size | `config.rs` 777 lines, `config/tests.rs` 1,506 lines | **CARRY**: the config module and its table-heavy test module are separable, but a module split inside an acceptance PR widens the diff without changing a contract |
+| 34 | LOW (1) | test infrastructure | `crates/sagemcom-daemon/tests/probes/main.rs` | **CARRY**: the loopback HTTP/TCP servers are hand-rolled rather than a small shared support crate; they match the repo's existing test seam and are confined to one file, so the shared crate waits for a second consumer |
+| 35 | LOW (1) | secret lifetime | `config.rs:551` `load_secret` | **CARRY**: the password is wrapped in `SecretString`, but the environment value and the file text pass through `String` before the wrap and cannot be zeroized. That needs `zeroize` on those paths — the same dependency decision carried since RE4 |
+| 36 | LOW (1) | writer trio | `cli.rs:47` `RunContext` | **CARRY**: three `&mut dyn Write` fields instead of one sink. It is the test seam that lets each stream be asserted separately, and the daemon has no logger yet |
+| 37 | LOW (1) | I/O inside validation | `config.rs:351` `DaemonConfig::validate`, `:466` `interface_exists`, `:490` `validate_socket_path` | **CARRY**: validation enumerates interfaces and stats the socket parent, so it is not pure. The rules are inherently host-dependent (an interface must exist; the parent must be private), and the functions are split so the pure field checks stay separately testable |
+
+## Stage-2 re-validation
+
+| Step | Status |
+|---|---|
+| `cargo fmt --all --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | PASS |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | PASS |
+| `cargo nextest run -P unit` | PASS — 1152 |
+| `cargo nextest run -P functional` | PASS — 260 |
+| `cargo test --doc --workspace --locked` | PASS — 1 |
+| llvm-cov line / branch (unit+functional merged, `--ignore-filename-regex 'src/main\.rs$'`) | PASS — 97.81 % / 94.23 % |
+| `gitleaks` / `cargo deny` / `cargo machete` / `cargo hack` | PASS |
+| `cargo audit` | NOT RUN — the local advisory-db clone is incomplete and cannot be refreshed from this host; `cargo deny check advisories` passed over the same advisory set |
+| `./scripts/fixtures-verify.sh` | PASS — 90 fixtures |
+
+## Final status
+
+**PRODUCTION READY for the mocked surface — no daemon loop, no actuator, no reboot call; live reboot
+deferred until all epics complete and the operator is onsite.** The one HIGH finding (a probe-client
+build failure counted as an all-sites-down result) and all 25 MEDIUM findings are fixed; the 45 LOW
+findings are carried with the reason in their row. The delivered boundary is `init` plus the startup
+prelude — config path, validation, secret — and the pure `decide` function; the startup prelude still
+prints that the monitor loop is not implemented, and no test or code path can reboot the modem.
