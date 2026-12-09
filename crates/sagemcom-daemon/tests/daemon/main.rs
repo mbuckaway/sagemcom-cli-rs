@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
@@ -154,9 +154,10 @@ async fn resolve<T>(script: Option<Script<T>>, fallback: T) -> T {
     }
 }
 
-/// Lock one shared counter set, recovering a poisoned lock.
+/// Lock one shared counter set, aborting on a poisoned lock.
+#[expect(clippy::expect_used, reason = "a poisoned test lock is a bug")]
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock().expect("the test counter lock is not poisoned")
 }
 
 /// Apply one counter update under the shared lock.
@@ -225,9 +226,10 @@ fn wan_status(status: &str) -> WanStatus {
     }
 }
 
-/// Return the shutdown trigger and the receiver that the daemon watches.
-fn shutdown_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
-    watch::channel(false)
+/// Return the driver trigger and the sender that the daemon holds.
+fn shutdown_pair() -> (watch::Sender<bool>, watch::Sender<bool>) {
+    let (sender, _receiver) = watch::channel(false);
+    (sender.clone(), sender)
 }
 
 /// Run one daemon until the driver fires the shutdown trigger.
@@ -236,7 +238,7 @@ fn shutdown_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
 ///
 /// Return an error when the daemon stops before the trigger fires.
 async fn run_for(
-    daemon: Daemon<FakeClient, FakeProbes>,
+    daemon: Daemon,
     shutdown: watch::Sender<bool>,
     millis: u64,
 ) -> io::Result<ExitStatus> {
@@ -292,11 +294,11 @@ async fn daemon_no_reboot_on_link_down() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(1, 60, 12), receiver),
+        Daemon::new(client, probes, config(1, 60, 12), daemon),
         shutdown,
         3_500,
     )
@@ -325,11 +327,11 @@ async fn daemon_reboot_after_threshold() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(3, 60, 12), receiver),
+        Daemon::new(client, probes, config(3, 60, 12), daemon),
         shutdown,
         2_500,
     )
@@ -353,11 +355,11 @@ async fn daemon_cooldown() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(1, 1_800, 12), receiver),
+        Daemon::new(client, probes, config(1, 1_800, 12), daemon),
         shutdown,
         5_500,
     )
@@ -381,11 +383,11 @@ async fn daemon_cap() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(1, 0, 12), receiver),
+        Daemon::new(client, probes, config(1, 0, 12), daemon),
         shutdown,
         14_500,
     )
@@ -409,18 +411,18 @@ async fn daemon_no_overlap() {
         modem_delay: Some(Duration::from_secs(3)),
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(5, 60, 12), receiver),
+        Daemon::new(client, probes, config(5, 60, 12), daemon),
         shutdown,
         2_500,
     )
     .await
     .expect("the daemon must stay up until the trigger");
 
-    // Assert — the slow cycle holds the lock, so the next ticks are skipped.
+    // Assert — the slow cycle is awaited inline, so the extra ticks are coalesced.
     assert_eq!(
         (
             status,
@@ -443,12 +445,12 @@ async fn daemon_shutdown_within_deadline() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
     let started = Instant::now();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(5, 60, 12), receiver),
+        Daemon::new(client, probes, config(5, 60, 12), daemon),
         shutdown,
         100,
     )
@@ -481,11 +483,11 @@ async fn daemon_relogin_does_not_reset_threshold() {
         modem_delay: None,
         sites: Ok(true),
     });
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, probes, config(3, 60, 12), receiver),
+        Daemon::new(client, probes, config(3, 60, 12), daemon),
         shutdown,
         3_500,
     )

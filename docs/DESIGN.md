@@ -198,14 +198,17 @@ try strict UTF-8, and on failure decode with `String::from_utf8_lossy` (`client.
 
 ### 3.4 Concurrency and cancellation
 
-- The daemon runs at most one ladder cycle. The loop awaits each cycle inline and polls the tick
-  only between cycles, with `MissedTickBehavior::Delay`: a cycle never overlaps another, and a
-  tick that arrives during a cycle is coalesced into the next one, never queued. `POST /v1/check`
-  (RE12) adds the shared lock when a control request can start a cycle, and returns 409 while one
-  is running.
-- Control handlers read status under a short `RwLock`; they never hold it across `.await`.
-- Shutdown uses `tokio::sync::watch<bool>`. The main loop selects on the interval tick, the
-  watch receiver, and `tokio::signal::unix::signal(SIGTERM/SIGINT)`.
+- The daemon runs at most one ladder cycle. The loop awaits each cycle inline and then sleeps for
+  the interval (`sleep_until`, recomputed from the shared config each iteration): a cycle never
+  overlaps another, and a cycle that overruns delays the next one instead of queueing a tick.
+  `POST /v1/check` and `POST /v1/reboot` take the same shared `cycle_lock` with `try_lock` and
+  return 409 while a cycle runs.
+- Control handlers read status under a short `RwLock`; they never hold it across `.await`. The lock
+  order is fixed: `cycle_lock` → config snapshot (released) → policy (sync, released) → client
+  (awaited) → status (last).
+- Shutdown uses `tokio::sync::watch<bool>`. The main loop selects on the sleep deadline, the watch
+  receiver, and `tokio::signal::unix::signal(SIGTERM/SIGINT)`; the control server's graceful
+  shutdown watches the same channel.
 - An in-flight probe is cancelled by dropping the future at the `select!` point. `reqwest`
   cancels the request when the future is dropped.
 - Hashing and JSON are microsecond-scale; no `spawn_blocking`. Config writes are a few KB and
@@ -814,15 +817,21 @@ command. This keeps the operator in control and makes the install auditable.
 ### 11.1 Transport and lifecycle
 
 - `tokio::net::UnixListener` at `control.socket_path`.
-- Parent directory validated: it must be 0700 and owned by the daemon's uid; created 0700 if
-  missing. A group/other-accessible or foreign-owned parent is rejected with exit 2 before bind.
-- Best-effort unlink of a stale socket; bind; `chmod 0600`.
-- `axum` router served over the listener. Pin the axum version in the first code PR; if its
-  `serve` does not accept a `UnixListener`, use a short hyper `http1` accept loop. This is a
-  spike item, not an architecture change.
-- Peer check: the socket mode is the boundary. Optional hardening compares `UCred::uid()` from
-  the accepted connection with the daemon's own uid (safe wrapper, no `unsafe`). Mismatch → 403.
+- Parent directory validated: it must be 0700 and owned by the daemon's uid (anchored to `$HOME`'s
+  owner, the std-only check); created 0700 if missing. A group/other-accessible or foreign-owned
+  parent is rejected with exit 2 before bind.
+- A stale socket is detected with a 1 s `UnixStream::connect` probe: connected → the socket is live
+  and the daemon refuses; `ConnectionRefused` → stale, unlink; `NotFound` → absent; any other error
+  → refuse without unlinking. A non-socket path is never unlinked. Bind then `chmod 0600`; a bind
+  race reports "occupied (possibly a second daemon)". Clean shutdown unlinks only when
+  `symlink_metadata` still matches the `(dev, ino)` captured at bind.
+- `axum` 0.8.9 serves the router directly over the `UnixListener` (its `Listener` impl is
+  `cfg(unix)`); graceful shutdown observes the shutdown `watch` and the drain is capped at 2 s.
+- Peer check: the socket mode is the boundary; the daemon also compares `UCred::uid()` from the
+  accepted connection with the socket owner's uid. Mismatch (or an unreadable credential) → 403.
 - No TCP listener, no token, no TLS. All traffic is local JSON.
+- No unbindable path: the `sun_path` ceiling is 103 bytes on macOS and 107 on Linux, and an
+  over-long configured path is rejected with a clear error.
 
 ### 11.2 Endpoints
 
@@ -830,16 +839,22 @@ command. This keeps the operator in control and makes the install auditable.
 |---|---|---|---|---|
 | GET | `/v1/status` | — | 200 status | 500 |
 | GET | `/v1/config` | — | 200 effective config, secrets redacted | 500 |
-| PUT | `/v1/config` | partial config JSON | 200 config + `restart_required` | 400, 500 |
-| POST | `/v1/check` | — | 200 check result | 409 (cycle busy), 502 (modem), 500 |
-| POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (cap), 502 |
+| PUT | `/v1/config` | partial config JSON | 200 `{"config":…,"restart_required":bool}` | 400, 500 |
+| POST | `/v1/check` | — | 200 check result (`ok` true or false) | 409 (cycle busy), 502 (modem abort), 500 |
+| POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (busy or cap), 502 |
 | POST | `/v1/stop` | — | 200, then exit | 500 |
 
-Error body, matching the CLI envelope (`output.py:141-142`):
+Every endpoint is additionally 403 when the peer uid does not match the socket owner.
+
+Error body, matching the CLI envelope shape (`output.py:141-142`):
 
 ```json
 {"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}
 ```
+
+The daemon's `type` vocabulary is `validation | busy | cap | modem | internal` (plus `forbidden`
+for the peer check); it is not the CLI's set, only the envelope shape is shared. Messages are
+ASCII-only: non-ASCII scalars are escaped as lowercase `\uXXXX` (surrogate pairs above the BMP).
 
 Status response:
 
@@ -856,16 +871,24 @@ Status response:
 }
 ```
 
-Timestamps are UTC RFC 3339. The daemon stores `SystemTime`/`Instant` and formats at the edge;
-no `chrono` (banned). Use `time` only if needed, or format with `std::time` plus a small helper.
-This is a design detail to settle in the control-plane PR.
+`last_check` and `last_reboot` are `null` before the first cycle / first reboot. Timestamps are UTC
+RFC 3339 from a pure `std::time` helper (Howard Hinnant's days-to-civil algorithm, clamped to
+1970-01-01T00:00:00Z .. 9999-12-31T23:59:59Z); no `chrono`, no `time`. `last_reboot.reason` is
+`threshold` or `manual`, derived at the call site.
+
+The step literals are fixed: `link` is `up|down`; `modem` is `ok|failed`; `wan` is
+`up|down|unknown|failed`; `sites` is `ok|failed|skipped`. `skipped` marks a step that did not run
+because an earlier step ended the cycle, and `wan: unknown` covers an unknown path or a REST-only
+firmware.
 
 `POST /v1/check` runs one cycle synchronously and returns the check result (same shape as
-`last_check`):
+`last_check`). A completed cycle always returns 200, with `ok:false` when the ladder decided
+failure; 502 is reserved for a cycle that could not complete (the modem TCP probe failed, the WAN
+call hit a transport error, or a session error needs a re-login).
 
-```json
-{"at":"2026-12-05T12:00:00Z","ok":true,"steps":{"link":"up","modem":"ok","wan":"up","sites":"ok"}}
-```
+A control-initiated check records a failure and can move the counter to the threshold, but it never
+actuates a reboot: the actuator is reserved for the scheduled loop, so a stray `curl POST /v1/check`
+cannot reboot the modem. The next scheduled cycle makes the decision with the recorded counter.
 
 `PUT /v1/config` takes a partial object of `daemon.toml` keys; a key that is absent is unchanged:
 
@@ -873,25 +896,35 @@ This is a design detail to settle in the control-plane PR.
 {"daemon":{"interval_secs":30},"modem":{"host":"192.168.1.1"}}
 ```
 
-- `null` is rejected (use a full value).
-- Merge, validate, persist atomically to `daemon.toml`, swap the in-memory config.
-- Interval, timeout, threshold, cooldown, cap, interface, sites and modem fields apply live.
-- A `control.socket_path` change returns `"restart_required": true`; the current socket stays
-  bound until restart.
+- `null` is rejected anywhere in the body (a raw-`Value` scan names the JSON path, including
+  `probes.sites[0]`); an unknown key in a nested section is a 400 too.
+- Merge the `Some` fields, validate the whole merged config, persist atomically to `daemon.toml`
+  (canonical commented template, temp file + rename, mode 0644, missing parent created 0700), then
+  swap the in-memory config. The response is `{"config":{…},"restart_required":bool}`.
+- Interval, timeout, threshold, cooldown, cap, interface, sites and modem fields apply live (the
+  cycle snapshots the config at its start, so a change applies to the next cycle).
+- A `control.socket_path` patch returns `"restart_required": true` (presence, not value change);
+  the current socket stays bound until restart.
+- The canonical template replaces any operator-added comments on the first PUT; only the values
+  survive.
 - A password change is not a config field; rotate the env/`.env` and restart.
 
 `POST /v1/reboot`:
 
-- The CLI sends the body only after `--yes`; the daemon also requires `confirm: true`, so a
-  stray `curl` cannot reboot the modem.
+- The CLI sends the body only after `--yes`; the daemon also requires `confirm: true` (and rejects
+  unknown keys), so a stray `curl` cannot reboot the modem.
+- A cycle already running returns 409 `busy` (the handler takes the shared `cycle_lock`), so a
+  manual reboot cannot race an automatic one.
 - Success is `202 Accepted` with `{"accepted":true}`.
-- Manual reboot ignores the failure threshold and cooldown, but is recorded in the rolling
-  window and refused with 409 when the cap is reached. The operator can raise the cap in config.
+- Manual reboot ignores the failure threshold and cooldown, but the attempt is recorded in the
+  rolling window **before** the call, so a failed post-send request still starts the cooldown and
+  is never retried; a 409 at the cap records nothing. The operator can raise the cap in config.
 - **Agent rule:** no agent runs this against a live modem. Tests call the handler with a mocked
   client and assert the call; the live exercise is operator-only (`PINS.md:42-47`).
 
-`POST /v1/stop` returns `200 OK` with `{"stopping":true}`, then unlinks the socket and exits 0
-through the same shutdown path as SIGTERM/SIGINT.
+`POST /v1/stop` sends on the shutdown channel and returns `200 OK` with `{"stopping":true}`; axum's
+graceful drain completes that in-flight response before the server exits, then the socket is
+unlinked and the process exits 0 through the same path as SIGTERM/SIGINT.
 
 ### 11.3 Socket path discovery in the CLI
 

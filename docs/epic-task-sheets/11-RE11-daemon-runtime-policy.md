@@ -7,8 +7,8 @@
 | Milestone | `M6` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `shell-code-writer` (RT107); operator |
-| Status | `in-progress` |
-| Topic branch | `topic/re11-daemon-runtime-policy` |
+| Status | `merged` |
+| Topic branch | `topic/re11-daemon-runtime-policy` (deleted; squash `e0c7bfd`, PR #27) |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE11, §4 RE11, §4.0 (`RFR-7`, `RFR-9`, `RFR-67`, `RFR-68`); `PARITY.md` §6.2, §6.3; `DESIGN.md` §3.4, §10.2–§10.7, §15.4 |
 
 ## 1 Objective & outcome
@@ -18,8 +18,9 @@ overlap, re-logs in on an auth/session error without counting a failure, shuts d
 SIGTERM/SIGINT, and reboots the modem only when the policy allows — threshold, cooldown and rolling
 24 h cap. Every reboot is a mock in agent-run tests; the operator runs the live acceptance.
 
-Exact ownership: `crates/sagemcom-daemon/src/{main,policy,state}.rs`, the re-login path, the reboot
-actuator, and the cycle test suite. RT107 writes the operator checklist only.
+Exact ownership: `crates/sagemcom-daemon/src/{daemon,client,policy}.rs` and their test modules, the
+re-login path, the reboot actuator, and the cycle test suite. `state.rs` was **not** delivered here;
+the shared status snapshot is RE12's. RT107 writes the operator checklist only.
 
 Non-goals: no control-plane endpoints (RE12), no service install (RE13), no live reboot in any test.
 
@@ -287,7 +288,8 @@ scheduler/shutdown, WAN step, policy, actuator, the cycle suite, the operator ch
 - [x] The operator procedure exists (`scripts/operator/daemon-acceptance.sh`) and refuses an agent
   context; it is unexecuted by any agent.
 
-Status line: `2026-12-09 — RE11 green after the five-way review; every reboot is mocked (call counts only); 1225 unit / 272 functional; coverage 97.19 % lines / 94.21 % branches (864 branches); the live acceptance is operator-only and deferred until every epic is complete and the operator is onsite.`
+Status line: `2026-12-09 — RE11 merged as squash e0c7bfd (PR #27, branch deleted); every reboot is mocked (call counts only); 1225 unit / 272 functional; coverage 97.19 % lines / 94.21 % branches (864 branches); the live acceptance is operator-only and deferred until every epic is complete and the operator is onsite.`
+Status line: `2026-12-09 — RE12 Phase 0 corrected the ownership line: state.rs is RE12's, not RE11's.`
 
 ## 12 Open questions & risks
 

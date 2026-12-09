@@ -6,8 +6,8 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE10 merged; RE11 in progress — the daemon has config, probes, the pure ladder, and the
-> runtime loop/policy/actuator are landing.**
+> **Status: RE11 merged; RE12 in progress — the daemon has config, probes, the pure ladder, the
+> runtime loop/policy/mocked actuator, and the Unix-socket control plane is landing.**
 > The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
 > reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
@@ -90,22 +90,25 @@ and the operator is onsite.
 
 ## The daemon
 
-`sagemcom-daemon` (RE10) owns the strict `daemon.toml` schema and validation, the secret loader and
-`init`, the local-link/TCP/site probes, and the pure ladder `decide`. It does **not** run a monitor
-loop and contains **no reboot call**: the loop, login/re-login, policy and the reboot actuator are
-RE11.
+`sagemcom-daemon` owns the strict `daemon.toml` schema and validation, the secret loader and
+`init`, the local-link/TCP/site probes, the pure ladder `decide`, the monitor loop with its policy
+and reboot actuator (RE11), and — landing in RE12 — the Unix-socket control plane. The loop logs in
+once, runs one cycle per interval without overlap, re-logs in on a session error, and can reboot the
+modem when its policy allows; no agent-run test reboots anything.
 
 ```sh
 sagemcom-daemon init [--config PATH] [--force]   # write a commented daemon.toml template
-sagemcom-daemon                                  # startup prelude only
+sagemcom-daemon [--config PATH] [--env-file PATH] # run the monitor loop
 ```
 
 `init` refuses to overwrite without `--force` and writes no secret. With no subcommand the binary
 resolves the config path (`--config`, then `$XDG_CONFIG_HOME/sagemcom/daemon.toml`, then
 `~/.config/sagemcom/daemon.toml`), loads and validates it, then loads `SAGEMCOM_PASSWORD` or
-`SAGEMCOM_PW` (or `--env-file`). It exits 0 with `configuration valid; the monitor loop is not
-implemented yet`, 2 for an invalid config or an unresolvable path, and 3 for a missing secret. The
-password is never printed or logged.
+`SAGEMCOM_PW` (or `--env-file`), logs in, and runs the loop until SIGTERM/SIGINT. Exit codes: 0 on a
+clean shutdown, 2 for an invalid config or an unresolvable path, 3 for a missing password or an auth
+failure, 5 for a network or protocol failure. It refuses to start with `AGENT=1` unless
+`SAGEMCOM_ALLOW_AGENT=1` is set, because the daemon can reboot the modem. The password is never
+printed or logged.
 
 ## Quality gate
 

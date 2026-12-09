@@ -17,6 +17,7 @@ name = "sagemcom-daemon"
 path = "src/main.rs"
 
 [dependencies]
+axum = { workspace = true, features = ["json"] }
 clap = { workspace = true }
 dotenvy = { workspace = true }
 if-addrs = "=0.16.0"
@@ -24,6 +25,7 @@ reqwest = { workspace = true }
 sagemcom-api = { path = "../sagemcom-api", version = "=0.1.0" }
 secrecy = "=0.10.3"
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }

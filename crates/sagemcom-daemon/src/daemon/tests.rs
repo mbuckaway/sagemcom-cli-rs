@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,15 +19,15 @@ use tokio::time::Instant;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
-    Cycle, CycleOutcome, Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, StepError,
-    client_config, log_startup, prepare, tick_interval, wan_outcome,
+    Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, client_config, interval_from,
+    log_startup, next_deadline, prepare, run_with_control_plane, shutdown_request,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
-use crate::ladder::WanOutcome;
 use crate::policy::{Decision, decide};
 use crate::probes::{LinkStatus, ProbeError, Probes};
+use crate::state::{CycleOrigin, Shared, StepState, policy_config};
 
 /// Hold the calls that one recording client saw.
 #[derive(Debug, Default)]
@@ -254,15 +255,16 @@ fn wan_up() -> WanStatus {
     }
 }
 
-/// Return a shutdown receiver whose sender is already gone.
-fn closed_shutdown() -> watch::Receiver<bool> {
-    let (_sender, receiver) = watch::channel(false);
-    receiver
+/// Return a shutdown sender that never fires.
+fn closed_shutdown() -> watch::Sender<bool> {
+    let (sender, _receiver) = watch::channel(false);
+    sender
 }
 
-/// Return the shutdown trigger and the receiver that the daemon watches.
-fn shutdown_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
-    watch::channel(false)
+/// Return the driver trigger and the sender that the daemon holds.
+fn shutdown_pair() -> (watch::Sender<bool>, watch::Sender<bool>) {
+    let (sender, _receiver) = watch::channel(false);
+    (sender.clone(), sender)
 }
 
 /// Run one daemon until the driver fires the shutdown trigger.
@@ -271,7 +273,7 @@ fn shutdown_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
 ///
 /// Return an error when the daemon stops before the trigger fires.
 async fn run_for(
-    daemon: Daemon<RecordingClient, FakeProbes>,
+    daemon: Daemon,
     shutdown: watch::Sender<bool>,
     millis: u64,
 ) -> io::Result<ExitStatus> {
@@ -422,11 +424,11 @@ async fn test_daemon_shutdown_during_startup_login_skips_logout() {
     // Arrange — the startup login never returns.
     let (mut client, record) = recording();
     client.login_scripts.push_back(Script::Pending);
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act — the trigger fires while the startup login is pending.
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         100,
     )
@@ -452,11 +454,11 @@ async fn test_daemon_relogin_does_not_count_a_failure() {
             "expired".to_owned(),
         ))));
     client.wan_scripts.push_back(Script::Return(Ok(wan_up())));
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         1_500,
     )
@@ -478,11 +480,11 @@ async fn test_daemon_relogin_success_resets_the_failure_count() {
     client.login_scripts.push_back(Script::Return(Ok(())));
     script_auth_failure(&mut client);
     script_auth_failure(&mut client);
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         3_500,
     )
@@ -502,10 +504,10 @@ async fn test_daemon_three_relogin_failures_exit_three() {
     script_auth_failure(&mut client);
     script_auth_failure(&mut client);
     script_auth_failure(&mut client);
-    let (_shutdown, receiver) = shutdown_pair();
+    let (_shutdown, daemon) = shutdown_pair();
 
     // Act
-    let status = Daemon::new(client, FakeProbes::up(), config(), receiver)
+    let status = Daemon::new(client, FakeProbes::up(), config(), daemon)
         .run()
         .await;
 
@@ -525,12 +527,12 @@ async fn test_daemon_shutdown_during_relogin_exits_cleanly() {
             "expired".to_owned(),
         ))));
     client.login_scripts.push_back(Script::Pending);
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
     let started = Instant::now();
 
     // Act — the trigger fires while the re-login is still pending.
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         1_500,
     )
@@ -559,11 +561,11 @@ async fn test_daemon_wan_transport_error_continues() {
             "refused".to_owned(),
         ))));
     client.wan_scripts.push_back(Script::Return(Ok(wan_up())));
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         1_500,
     )
@@ -582,11 +584,11 @@ async fn daemon_no_overlap() {
     client
         .wan_scripts
         .push_back(Script::Delay(Duration::from_secs(3), Ok(wan_up())));
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         2_500,
     )
@@ -603,12 +605,12 @@ async fn daemon_shutdown_within_deadline() {
     // Arrange
     let (mut client, record) = recording();
     client.logout_scripts.push_back(Script::Pending);
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
     let started = Instant::now();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         100,
     )
@@ -638,11 +640,11 @@ async fn test_daemon_logout_failure_still_exits_zero() {
         .push_back(Script::Return(Err(ApiError::Connection(
             "refused".to_owned(),
         ))));
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         100,
     )
@@ -659,11 +661,11 @@ async fn test_daemon_second_signal_exits_without_waiting() {
     // Arrange
     let (mut client, record) = recording();
     client.logout_scripts.push_back(Script::Pending);
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
     let started = Instant::now();
 
     // Act
-    let run = Daemon::new(client, FakeProbes::up(), config(), receiver).run();
+    let run = Daemon::new(client, FakeProbes::up(), config(), daemon).run();
     let driver = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         shutdown
@@ -691,11 +693,11 @@ async fn test_daemon_interval_below_floor_logs_warning() {
     // Arrange
     let (capture, _guard) = capture_logs();
     let (client, _record) = recording();
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
         shutdown,
         100,
     )
@@ -718,11 +720,11 @@ async fn test_daemon_interval_at_floor_logs_no_warning() {
     let (client, _record) = recording();
     let mut config = config();
     config.daemon.interval_secs = 60;
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
     let status = run_for(
-        Daemon::new(client, FakeProbes::up(), config, receiver),
+        Daemon::new(client, FakeProbes::up(), config, daemon),
         shutdown,
         100,
     )
@@ -745,7 +747,7 @@ fn test_daemon_tick_interval_zero_uses_one_second() {
     config.daemon.interval_secs = 0;
 
     // Act
-    let interval = tick_interval(&config);
+    let interval = interval_from(&config);
 
     // Assert
     assert_eq!(interval, Duration::from_secs(1));
@@ -758,7 +760,7 @@ fn test_daemon_tick_interval_negative_uses_one_second() {
     config.daemon.interval_secs = -5;
 
     // Act
-    let interval = tick_interval(&config);
+    let interval = interval_from(&config);
 
     // Assert
     assert_eq!(interval, Duration::from_secs(1));
@@ -1119,74 +1121,35 @@ fn fake_probes() -> (FakeProbes, Arc<Mutex<ProbeRecord>>) {
     (probes, record)
 }
 
-#[test]
-fn test_wan_step_transport_error_is_transport_error() {
-    // Arrange — a connection failure is not an auth failure.
-    let result = Err(ApiError::Connection("refused".to_owned()));
-
-    // Act
-    let outcome = wan_outcome(result);
-
-    // Assert
-    assert_eq!(outcome, Err(StepError::Transport));
-}
-
-#[test]
-fn test_wan_step_auth_error_propagates_for_relogin() {
-    // Arrange — an expired session must trigger one re-login, not a failure.
-    let result = Err(ApiError::Authentication("expired".to_owned()));
-
-    // Act
-    let outcome = wan_outcome(result);
-
-    // Assert
-    assert_eq!(outcome, Err(StepError::Relogin));
-}
-
-#[test]
-fn test_wan_step_not_supported_in_rest_is_unknown() {
-    // Arrange — a REST-only firmware exposes no legacy WAN status.
-    let result = Err(ApiError::NotSupportedInRest("wan status".to_owned()));
-
-    // Act
-    let outcome = wan_outcome(result);
-
-    // Assert — an unsupported firmware must not count as a WAN fault.
-    assert_eq!(outcome, Ok(WanOutcome::Unknown));
-}
-
-#[test]
-fn test_wan_step_unknown_path_is_unknown() {
-    // Arrange — a firmware without the legacy WAN status path.
-    let result = Err(ApiError::UnknownPath("Wan/Status".to_owned()));
-
-    // Act
-    let outcome = wan_outcome(result);
-
-    // Assert — rule 4: an unknown path is an unknown WAN, not a fault.
-    assert_eq!(outcome, Ok(WanOutcome::Unknown));
+/// Build one shared runtime from a recording client and a fake probe set.
+fn shared_with(client: RecordingClient, probes: FakeProbes, config: DaemonConfig) -> Shared {
+    let (shutdown, _receiver) = watch::channel(false);
+    Shared::new(
+        Box::new(client),
+        Box::new(probes),
+        config,
+        PathBuf::new(),
+        shutdown,
+    )
 }
 
 #[tokio::test]
 async fn daemon_site_client_build_error_counts_nothing() {
     // Arrange — a probe client build failure is not a remote fault.
-    let (mut client, _client_record) = recording();
+    let (client, _client_record) = recording();
     let (mut probes, _probe_record) = fake_probes();
     probes.sites = Err(ProbeError::Client {
         message: "cannot build the probe client".to_owned(),
     });
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
-    // Assert
-    assert_eq!(
-        (outcome, cycle.policy.consecutive_failures()),
-        (CycleOutcome::Finished, 0)
-    );
+    // Assert — the cycle publishes a failed report and counts nothing.
+    assert!(!run.relogin);
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
+    assert!(run.report.is_some_and(|report| !report.ok));
 }
 
 #[tokio::test]
@@ -1199,22 +1162,17 @@ async fn daemon_unknown_wan_runs_the_site_step() {
             "wan status".to_owned(),
         ))));
     let (probes, probe_record) = fake_probes();
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — one modem and one site call, and a passing site keeps the cycle clean.
-    assert_eq!(
-        (
-            outcome,
-            probe_counts(&probe_record),
-            cycle.policy.consecutive_failures()
-        ),
-        (CycleOutcome::Finished, (1, 1, 1), 0)
-    );
+    let report = run.report.expect("a completed cycle publishes a report");
+    assert_eq!(probe_counts(&probe_record), (1, 1, 1));
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
+    assert!(report.ok);
+    assert_eq!(report.steps.wan, StepState::Unknown);
 }
 
 #[tokio::test]
@@ -1227,39 +1185,35 @@ async fn daemon_unknown_path_runs_the_site_step() {
             "Wan/Status".to_owned(),
         ))));
     let (probes, probe_record) = fake_probes();
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the unknown WAN counts nothing and the site result decides.
-    assert_eq!(
-        (
-            outcome,
-            probe_counts(&probe_record),
-            cycle.policy.consecutive_failures()
-        ),
-        (CycleOutcome::Finished, (1, 1, 1), 0)
-    );
+    let report = run.report.expect("a completed cycle publishes a report");
+    assert_eq!(probe_counts(&probe_record), (1, 1, 1));
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
+    assert!(report.ok);
+    assert_eq!(report.steps.wan, StepState::Unknown);
 }
 
 #[tokio::test]
 async fn daemon_site_failure_counts_one_failure() {
     // Arrange — link, modem and WAN are up, and every site fails.
-    let (mut client, _client_record) = recording();
+    let (client, _client_record) = recording();
     let (mut probes, _probe_record) = fake_probes();
     probes.sites = Ok(false);
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the ladder failure counts exactly one failure.
-    assert_eq!(cycle.policy.consecutive_failures(), 1);
+    let report = run.report.expect("a completed cycle publishes a report");
+    assert_eq!(shared.status_snapshot().consecutive_failures, 1);
+    assert!(!report.ok);
+    assert_eq!(report.steps.sites, StepState::Failed);
 }
 
 #[tokio::test]
@@ -1274,117 +1228,116 @@ async fn test_daemon_relogin_at_threshold_one_counts_nothing() {
     let (probes, _probe_record) = fake_probes();
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+    let shared = shared_with(client, probes, cfg);
 
     // Act
-    let outcome = cycle.run(Instant::now()).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — a re-login is not a failure, so nothing counts and no reboot fires.
+    assert!(run.relogin);
+    assert!(run.report.is_none());
     assert_eq!(
         (
-            outcome,
-            cycle.policy.consecutive_failures(),
+            shared.status_snapshot().consecutive_failures,
             counts(&record).3
         ),
-        (CycleOutcome::Relogin, 0, 0)
+        (0, 0)
     );
 }
 
 #[tokio::test]
 async fn daemon_link_down_changes_nothing() {
-    // Arrange — a down link with a threshold of one.
-    let (mut client, client_record) = recording();
+    // Arrange — a down link.
+    let (client, client_record) = recording();
     let (mut probes, probe_record) = fake_probes();
     probes.link = Ok(LinkStatus::Down);
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — no modem, WAN or site call, and no counter moves.
+    let report = run.report.expect("a skipped cycle publishes a report");
     assert_eq!(
-        (
-            outcome,
-            counts(&client_record),
-            probe_counts(&probe_record),
-            cycle.policy.consecutive_failures()
-        ),
-        (CycleOutcome::Finished, (0, 0, 0, 0), (1, 0, 0), 0)
+        (counts(&client_record), probe_counts(&probe_record)),
+        ((0, 0, 0, 0), (1, 0, 0))
     );
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
+    assert!(!report.ok);
+    assert_eq!(report.steps.link, StepState::Down);
 }
 
 #[tokio::test]
 async fn daemon_link_probe_error_counts_nothing() {
     // Arrange — interface enumeration fails, which is not a remote fault.
-    let (mut client, _client_record) = recording();
+    let (client, _client_record) = recording();
     let (mut probes, _probe_record) = fake_probes();
     probes.link = Err(ProbeError::Enumeration {
         message: "cannot list the interfaces".to_owned(),
     });
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
-    // Assert
-    assert_eq!(
-        (outcome, cycle.policy.consecutive_failures()),
-        (CycleOutcome::Finished, 0)
-    );
+    // Assert — the cycle publishes a skipped report and holds the counter.
+    assert!(!run.relogin);
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
 }
 
 #[tokio::test]
 async fn daemon_modem_down_short_circuits() {
     // Arrange — the modem probe fails below the default threshold.
-    let (mut client, client_record) = recording();
+    let (client, client_record) = recording();
     let (mut probes, probe_record) = fake_probes();
     probes.modem = false;
-    let cfg = config();
-    let now = Instant::now();
+    let shared = shared_with(client, probes, config());
 
     // Act
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    let outcome = cycle.run(now).await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — no WAN and no site call; the cycle counts exactly one failure.
+    let report = run.report.expect("a failed cycle publishes a report");
     assert_eq!(
-        (
-            outcome,
-            counts(&client_record),
-            probe_counts(&probe_record),
-            cycle.policy.consecutive_failures()
-        ),
-        (CycleOutcome::Finished, (0, 0, 0, 0), (1, 1, 0), 1)
+        (counts(&client_record), probe_counts(&probe_record)),
+        ((0, 0, 0, 0), (1, 1, 0))
     );
+    assert_eq!(shared.status_snapshot().consecutive_failures, 1);
+    assert!(!report.ok);
+    assert_eq!(report.steps.modem, StepState::Failed);
 }
 
 #[tokio::test]
 async fn daemon_reboot_after_threshold() {
     // Arrange — two failures reach a threshold of two.
     let now = Instant::now();
-    let (mut client, record) = recording();
+    let (client, record) = recording();
     let (probes, _probe_record) = fake_probes();
     let mut cfg = config();
     cfg.daemon.failure_threshold = 2;
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    cycle.policy.record_failure(now);
-    cycle.policy.record_failure(now);
-    let decision = decide(now, &cycle.policy, &cycle.policy_config);
+    let shared = shared_with(client, probes, cfg.clone());
+    let policy_config = policy_config(&cfg);
+    {
+        let mut policy = shared.policy();
+        policy.record_failure(now);
+        policy.record_failure(now);
+    }
+    let decision = {
+        let policy = shared.policy();
+        decide(now, &policy, &policy_config)
+    };
 
     // Act
-    cycle.maybe_reboot(decision, now).await;
-    let reboots = counts(&record).3;
+    shared.maybe_reboot(decision, now, &policy_config).await;
 
     // Assert — one call, the counter resets and the cooldown starts.
+    let policy = shared.policy();
     assert_eq!(
         (
-            reboots,
-            cycle.policy.consecutive_failures(),
-            cycle.policy.is_cooling(now)
+            counts(&record).3,
+            policy.consecutive_failures(),
+            policy.is_cooling(now)
         ),
         (1, 0, true)
     );
@@ -1398,10 +1351,10 @@ async fn daemon_no_reboot_on_link_down() {
     probes.link = Ok(LinkStatus::Down);
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
-    let status = run_for(Daemon::new(client, probes, cfg, receiver), shutdown, 3_500)
+    let status = run_for(Daemon::new(client, probes, cfg, daemon), shutdown, 3_500)
         .await
         .expect("the daemon must stay up until the trigger");
     let reboots = counts(&record).3;
@@ -1422,10 +1375,10 @@ async fn daemon_cooldown() {
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
     cfg.daemon.reboot_cooldown_secs = 1_800;
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
-    let status = run_for(Daemon::new(client, probes, cfg, receiver), shutdown, 5_500)
+    let status = run_for(Daemon::new(client, probes, cfg, daemon), shutdown, 5_500)
         .await
         .expect("the daemon must stay up until the trigger");
     let reboots = counts(&record).3;
@@ -1438,17 +1391,19 @@ async fn daemon_cooldown() {
 async fn daemon_cooldown_skips_without_a_call() {
     // Arrange
     let now = Instant::now();
-    let (mut client, record) = recording();
+    let (client, record) = recording();
     let (probes, _probe_record) = fake_probes();
     let cfg = config();
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+    let shared = shared_with(client, probes, cfg.clone());
+    let policy_config = policy_config(&cfg);
 
     // Act
-    cycle.maybe_reboot(Decision::SkipCooldown, now).await;
-    let reboots = counts(&record).3;
+    shared
+        .maybe_reboot(Decision::SkipCooldown, now, &policy_config)
+        .await;
 
     // Assert
-    assert_eq!(reboots, 0);
+    assert_eq!(counts(&record).3, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1461,10 +1416,10 @@ async fn daemon_cap() {
     cfg.daemon.failure_threshold = 1;
     cfg.daemon.reboot_cooldown_secs = 0;
     cfg.daemon.max_reboots_per_day = 12;
-    let (shutdown, receiver) = shutdown_pair();
+    let (shutdown, daemon) = shutdown_pair();
 
     // Act
-    let status = run_for(Daemon::new(client, probes, cfg, receiver), shutdown, 14_500)
+    let status = run_for(Daemon::new(client, probes, cfg, daemon), shutdown, 14_500)
         .await
         .expect("the daemon must stay up until the trigger");
     let reboots = counts(&record).3;
@@ -1489,20 +1444,26 @@ async fn test_actuator_reboot_failure_is_not_retried() {
     let (probes, _probe_record) = fake_probes();
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    cycle.policy.record_failure(now);
+    let shared = shared_with(client, probes, cfg.clone());
+    let policy_config = policy_config(&cfg);
+    {
+        let mut policy = shared.policy();
+        policy.record_failure(now);
+    }
 
     // Act
-    cycle.maybe_reboot(Decision::Reboot, now).await;
-    let reboots = counts(&record).3;
+    shared
+        .maybe_reboot(Decision::Reboot, now, &policy_config)
+        .await;
 
     // Assert — one attempt and no retry; the attempt is recorded before the
     // call, so the counter resets and the cooldown starts even on failure.
+    let policy = shared.policy();
     assert_eq!(
         (
-            reboots,
-            cycle.policy.consecutive_failures(),
-            cycle.policy.is_cooling(now)
+            counts(&record).3,
+            policy.consecutive_failures(),
+            policy.is_cooling(now)
         ),
         (1, 0, true)
     );
@@ -1521,22 +1482,128 @@ async fn test_actuator_reboot_failure_starts_cooldown() {
     let (probes, _probe_record) = fake_probes();
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
-    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+    let shared = shared_with(client, probes, cfg.clone());
+    let policy_config = policy_config(&cfg);
 
     // Act — two failing cycles one second apart.
-    cycle.count_failure(now).await;
+    shared
+        .count_failure(now, &policy_config, CycleOrigin::Scheduled)
+        .await;
     let later = now + Duration::from_secs(1);
-    cycle.count_failure(later).await;
-    let reboots = counts(&record).3;
+    shared
+        .count_failure(later, &policy_config, CycleOrigin::Scheduled)
+        .await;
 
     // Assert — the recorded attempt suppresses the second cycle, so exactly
     // one call was made over the two failures.
+    let policy = shared.policy();
     assert_eq!(
         (
-            reboots,
-            cycle.policy.consecutive_failures(),
-            cycle.policy.is_cooling(later)
+            counts(&record).3,
+            policy.consecutive_failures(),
+            policy.is_cooling(later)
         ),
         (1, 0, true)
     );
+}
+
+#[tokio::test]
+async fn test_daemon_shutdown_request_sees_an_earlier_true() {
+    // Arrange — a shutdown that fired before the receiver subscribed.
+    let (sender, mut receiver) = watch::channel(false);
+    sender.send(true).expect("the test receiver is still alive");
+
+    // Act — the wait must observe the stored value, not only a later change.
+    tokio::time::timeout(Duration::from_millis(10), shutdown_request(&mut receiver))
+        .await
+        .expect("an earlier true returns at once");
+}
+
+#[test]
+fn test_daemon_next_deadline_clamps_a_large_interval() {
+    // Arrange — a directly built daemon may hold an interval that no instant
+    // can represent; validation bounds a loaded file, but this path does not.
+    let (client, _record) = recording();
+    let (probes, _probe_record) = fake_probes();
+    let mut cfg = config();
+    cfg.daemon.interval_secs = i64::MAX;
+    let shared = shared_with(client, probes, cfg);
+
+    // Act
+    let deadline = next_deadline(&shared);
+
+    // Assert — the checked add falls back to the schema's maximum wait.
+    assert!(
+        deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(86_401),
+        "the fallback deadline must stay bounded"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_cycle_lock_skips_a_tick() {
+    // Arrange — the control plane holds the cycle lock.
+    let (client, _record) = recording();
+    let (probes, probe_record) = fake_probes();
+    let (shutdown, daemon_sender) = shutdown_pair();
+    let daemon = Daemon::new(client, probes, config(), daemon_sender);
+    let shared = daemon.shared();
+    let guard = shared.cycle_lock().lock().await;
+    let run = tokio::spawn(daemon.run());
+
+    // Act — let more than one interval elapse while the lock is held.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Assert — no tick ran a probe.
+    assert_eq!(
+        probe_counts(&probe_record),
+        (0, 0, 0),
+        "a held cycle lock must skip the tick"
+    );
+
+    // Act — release the lock and let the next tick run.
+    drop(guard);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Assert — exactly the released cycle ran.
+    assert!(
+        probe_counts(&probe_record).0 >= 1,
+        "the next tick must run one cycle"
+    );
+
+    // Act — stop the loop.
+    shutdown
+        .send(true)
+        .expect("the daemon receives the trigger");
+    assert_eq!(
+        run.await.expect("the daemon task joins"),
+        ExitStatus::Success
+    );
+}
+
+#[tokio::test]
+async fn test_daemon_control_bind_conflict_exits_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange — a live socket at the path that the daemon will bind.
+    let dir = TempDir::new()?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let path = dir.path().join("control.sock");
+    let live = UnixListener::bind(&path)?;
+    let (client, record) = recording();
+    let (shutdown, _receiver) = watch::channel(false);
+    let daemon =
+        Daemon::with_config_path(client, FakeProbes::up(), config(), PathBuf::new(), shutdown);
+    let mut stderr = Vec::new();
+
+    // Act — the production glue refuses the occupied socket before login.
+    let status = run_with_control_plane(daemon, &path, &mut stderr).await?;
+
+    // Assert — exit 2 names the socket, and no login reached the fake.
+    assert_eq!(status, ExitStatus::Usage);
+    let stderr = String::from_utf8(stderr)?;
+    assert!(
+        stderr.contains("cannot open the control socket"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(counts(&record), (0, 0, 0, 0));
+    drop(live);
+    Ok(())
 }

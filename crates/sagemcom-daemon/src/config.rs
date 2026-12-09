@@ -6,15 +6,22 @@
 //! ignored silently (`DESIGN.md` §10.1). The password is not a field. It comes
 //! from `SAGEMCOM_PASSWORD`, `SAGEMCOM_PW`, or a `.env` file, and the secret
 //! type always redacts it in `Debug` output.
+//!
+//! `PUT /v1/config` persists with the same commented `template` that
+//! `sagemcom-daemon init` writes. The canonical template replaces any operator
+//! comments in the file on the first successful write; the values are kept, the
+//! prose is normalized.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// Set the name of the primary password variable (`DESIGN.md` §10.1).
 pub const PASSWORD_ENV: &str = "SAGEMCOM_PASSWORD";
@@ -47,6 +54,16 @@ pub const DEFAULT_SITES: [&str; 3] = [
 const MAX_SITES: usize = 16;
 /// Set the maximum length of one probe site URL.
 const MAX_SITE_URL_LEN: usize = 2_048;
+/// Set the longest check interval in seconds; a longer wait cannot overflow.
+const MAX_INTERVAL_SECS: i64 = 86_400;
+
+/// Set the longest socket path that a Unix-domain address can hold on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) const MAX_SOCKET_PATH: usize = 107;
+
+/// Set the longest socket path that a Unix-domain address can hold on macOS.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const MAX_SOCKET_PATH: usize = 103;
 
 /// Set the socket path used when the platform gives no private directory.
 ///
@@ -77,7 +94,7 @@ pub enum Platform {
 }
 
 /// Hold the whole `daemon.toml` document.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DaemonConfig {
     /// Hold the `[daemon]` table.
@@ -91,7 +108,7 @@ pub struct DaemonConfig {
 }
 
 /// Hold the `[daemon]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DaemonSection {
     /// Set the seconds between two checks.
@@ -109,7 +126,7 @@ pub struct DaemonSection {
 }
 
 /// Hold the `[modem]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModemSection {
     /// Set the modem host; it has no default.
@@ -121,7 +138,7 @@ pub struct ModemSection {
 }
 
 /// Hold the `[probes]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProbesSection {
     /// Set the probe site URLs; the site step fails only when every one fails.
@@ -129,11 +146,132 @@ pub struct ProbesSection {
 }
 
 /// Hold the `[control]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlSection {
     /// Set the control socket path.
     pub socket_path: PathBuf,
+}
+
+/// Hold a partial `daemon.toml` update from `PUT /v1/config`.
+///
+/// Every field is optional: an absent key keeps the current value. The patch
+/// is strict at every level, so an unknown key is rejected rather than
+/// ignored (`DESIGN.md` §11.2).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ConfigPatch {
+    /// Hold a `[daemon]` update.
+    daemon: Option<DaemonPatch>,
+    /// Hold a `[modem]` update.
+    modem: Option<ModemPatch>,
+    /// Hold a `[probes]` update.
+    probes: Option<ProbesPatch>,
+    /// Hold a `[control]` update.
+    control: Option<ControlPatch>,
+}
+
+/// Hold the optional `[daemon]` fields of one patch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DaemonPatch {
+    interval_secs: Option<i64>,
+    probe_timeout_secs: Option<i64>,
+    failure_threshold: Option<i64>,
+    reboot_cooldown_secs: Option<i64>,
+    max_reboots_per_day: Option<i64>,
+    interface: Option<String>,
+}
+
+/// Hold the optional `[modem]` fields of one patch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModemPatch {
+    host: Option<String>,
+    port: Option<i64>,
+    user: Option<String>,
+}
+
+/// Hold the optional `[probes]` fields of one patch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProbesPatch {
+    sites: Option<Vec<String>>,
+}
+
+/// Hold the optional `[control]` fields of one patch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ControlPatch {
+    socket_path: Option<PathBuf>,
+}
+
+/// Report a rejected configuration patch.
+///
+/// `field` names the JSON path when the source can name one, such as
+/// `daemon.interval_secs` or `probes.sites[0]`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct PatchError {
+    /// Set the dotted JSON path that the error names.
+    pub(crate) field: Option<String>,
+    /// Set the requirement that the patch failed.
+    pub(crate) message: String,
+}
+
+impl PatchError {
+    /// Build an error that names one JSON path.
+    fn named(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: Some(field.into()),
+            message: message.into(),
+        }
+    }
+
+    /// Build an error that cannot name a path.
+    fn unnamed(message: impl Into<String>) -> Self {
+        Self {
+            field: None,
+            message: message.into(),
+        }
+    }
+
+    /// Map one validated field failure to its JSON path.
+    fn from_validation(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Invalid { field, message } => Self::named(field, message),
+            other => Self::unnamed(other.to_string()),
+        }
+    }
+}
+
+/// Hold the configuration that a patch produced and its restart requirement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfigUpdate {
+    /// Hold the merged and validated configuration.
+    pub(crate) config: DaemonConfig,
+    /// Report whether the patch named `control.socket_path`.
+    pub(crate) restart_required: bool,
+}
+
+/// Report a configuration file that cannot be written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("cannot write {path}: {message}")]
+pub(crate) struct PersistError {
+    /// Set the configuration path.
+    path: PathBuf,
+    /// Set the operating-system message.
+    message: String,
+}
+
+impl PersistError {
+    /// Build an error for one failed write.
+    fn new(path: &Path, error: &std::io::Error) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// Hold one loaded configuration and the source that supplied it.
@@ -358,7 +496,7 @@ impl DaemonConfig {
 
 impl DaemonSection {
     fn validate(&self) -> Result<(), ConfigError> {
-        require_positive(FIELD_INTERVAL, self.interval_secs)?;
+        require_interval(FIELD_INTERVAL, self.interval_secs)?;
         require_positive(FIELD_PROBE_TIMEOUT, self.probe_timeout_secs)?;
         require_positive(FIELD_THRESHOLD, self.failure_threshold)?;
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
@@ -437,6 +575,21 @@ fn require_positive(field: &'static str, value: i64) -> Result<(), ConfigError> 
     Err(invalid(field, "must be greater than 0"))
 }
 
+/// Require the check interval to stay inside the bounded range.
+///
+/// The upper bound keeps the loop's `Instant::now() + interval` arithmetic in
+/// range, so a large `PUT /v1/config` value cannot make the next deadline
+/// panic.
+fn require_interval(field: &'static str, value: i64) -> Result<(), ConfigError> {
+    if (1..=MAX_INTERVAL_SECS).contains(&value) {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        format!("must be in 1..={MAX_INTERVAL_SECS}"),
+    ))
+}
+
 fn require_non_negative(field: &'static str, value: i64) -> Result<(), ConfigError> {
     if value >= 0 {
         return Ok(());
@@ -479,8 +632,18 @@ fn is_probe_url(value: &str) -> bool {
 /// Return an error unless the socket parent is absent or private.
 ///
 /// The parent is created 0700 at bind time, so a missing parent is accepted.
-/// The owner check runs at bind time too (`DESIGN.md` §11.1).
+/// The owner check runs at bind time too (`DESIGN.md` §11.1). The path length is
+/// checked here, so `PUT /v1/config` cannot persist a path that the next start
+/// would refuse with exit 2; [`crate::control::bind`] keeps its own check as
+/// defence.
 fn validate_socket_path(path: &Path) -> Result<(), ConfigError> {
+    let length = path.as_os_str().len();
+    if length > MAX_SOCKET_PATH {
+        return Err(invalid(
+            FIELD_SOCKET,
+            format!("must be at most {MAX_SOCKET_PATH} bytes; this path is {length}"),
+        ));
+    }
     let Some(parent) = path.parent() else {
         return Ok(());
     };
@@ -539,6 +702,294 @@ pub fn load_config(path: &Path) -> Result<LoadedConfig, ConfigError> {
         used_defaults: false,
     })
 }
+
+/// Parse one `PUT /v1/config` body into a strict patch.
+///
+/// The raw [`Value`] is scanned before the typed parse: a JSON `null` anywhere
+/// is rejected first, naming its path, then an unknown key at any level is
+/// rejected. Only then does the typed [`ConfigPatch`] parse run, so the
+/// `deny_unknown_fields` attributes are a second line of defence.
+///
+/// # Errors
+///
+/// Return [`PatchError`] for a `null`, an unknown key, a value that is not an
+/// object where one is required, or a body the patch type cannot parse.
+pub(crate) fn parse_patch(value: &Value) -> Result<ConfigPatch, PatchError> {
+    let mut path = String::new();
+    scan_nulls(value, &mut path)?;
+    scan_keys(value)?;
+    serde_json::from_value(value.clone()).map_err(|error| PatchError::unnamed(error.to_string()))
+}
+
+/// Reject any JSON `null`, naming the path of the first one.
+fn scan_nulls(value: &Value, path: &mut String) -> Result<(), PatchError> {
+    match value {
+        Value::Null => {
+            let field = if path.is_empty() {
+                "body"
+            } else {
+                path.as_str()
+            };
+            return Err(PatchError::named(
+                field,
+                "must not be null; send a full value",
+            ));
+        }
+        Value::Object(entries) => {
+            for (key, child) in entries {
+                let saved = path.len();
+                append_key(path, key);
+                scan_nulls(child, path)?;
+                path.truncate(saved);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                let saved = path.len();
+                path.push('[');
+                path.push_str(&index.to_string());
+                path.push(']');
+                scan_nulls(child, path)?;
+                path.truncate(saved);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Append one object key to a dotted JSON path.
+fn append_key(path: &mut String, key: &str) {
+    if !path.is_empty() {
+        path.push('.');
+    }
+    path.push_str(key);
+}
+
+/// Reject any key that the patch schema does not support, naming its path.
+fn scan_keys(value: &Value) -> Result<(), PatchError> {
+    let Some(object) = value.as_object() else {
+        return Err(PatchError::named("body", "must be a JSON object"));
+    };
+    check_keys(object, "", &TOP_LEVEL_FIELDS)?;
+    check_section(object.get("daemon"), "daemon", &DAEMON_FIELDS)?;
+    check_section(object.get("modem"), "modem", &MODEM_FIELDS)?;
+    check_section(object.get("probes"), "probes", &PROBES_FIELDS)?;
+    check_section(object.get("control"), "control", &CONTROL_FIELDS)
+}
+
+/// Reject an unknown key inside one present section.
+fn check_section(value: Option<&Value>, name: &str, allowed: &[&str]) -> Result<(), PatchError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let Some(object) = value.as_object() else {
+        return Err(PatchError::named(name, "must be a JSON object"));
+    };
+    check_keys(object, name, allowed)
+}
+
+/// Reject any key of one object that the allowed list does not hold.
+fn check_keys(
+    object: &Map<String, Value>,
+    prefix: &str,
+    allowed: &[&str],
+) -> Result<(), PatchError> {
+    for key in object.keys() {
+        if allowed.contains(&key.as_str()) {
+            continue;
+        }
+        let mut field = String::new();
+        append_key(&mut field, prefix);
+        append_key(&mut field, key);
+        return Err(PatchError::named(
+            field,
+            "is not a supported key; remove it or send a known field",
+        ));
+    }
+    Ok(())
+}
+
+/// Set the keys that the top-level patch accepts.
+const TOP_LEVEL_FIELDS: [&str; 4] = ["daemon", "modem", "probes", "control"];
+/// Set the keys that the `[daemon]` patch accepts.
+const DAEMON_FIELDS: [&str; 6] = [
+    "interval_secs",
+    "probe_timeout_secs",
+    "failure_threshold",
+    "reboot_cooldown_secs",
+    "max_reboots_per_day",
+    "interface",
+];
+/// Set the keys that the `[modem]` patch accepts.
+const MODEM_FIELDS: [&str; 3] = ["host", "port", "user"];
+/// Set the keys that the `[probes]` patch accepts.
+const PROBES_FIELDS: [&str; 1] = ["sites"];
+/// Set the keys that the `[control]` patch accepts.
+const CONTROL_FIELDS: [&str; 1] = ["socket_path"];
+
+/// Merge one patch onto a configuration and validate the whole result.
+///
+/// Only the `Some` fields move; every absent key keeps its current value. The
+/// whole merged configuration is validated, so a value that is legal alone but
+/// illegal in context is rejected too. A `control.socket_path` that is not
+/// UTF-8 is rejected because the TOML template cannot hold it.
+///
+/// # Errors
+///
+/// Return [`PatchError`] naming the first field that fails, or the socket path
+/// that is not UTF-8.
+pub(crate) fn update_from_patch(
+    current: &DaemonConfig,
+    patch: &ConfigPatch,
+) -> Result<ConfigUpdate, PatchError> {
+    let mut config = current.clone();
+    if let Some(daemon) = &patch.daemon {
+        merge_daemon(&mut config.daemon, daemon);
+    }
+    if let Some(modem) = &patch.modem {
+        merge_modem(&mut config.modem, modem);
+    }
+    if let Some(probes) = &patch.probes
+        && let Some(sites) = &probes.sites
+    {
+        config.probes.sites.clone_from(sites);
+    }
+    let socket = patch
+        .control
+        .as_ref()
+        .and_then(|control| control.socket_path.as_ref());
+    if let Some(socket) = socket {
+        let Some(text) = socket.to_str() else {
+            return Err(PatchError::named(
+                "control.socket_path",
+                "must be valid UTF-8",
+            ));
+        };
+        config.control.socket_path = PathBuf::from(text);
+    }
+    config.validate().map_err(PatchError::from_validation)?;
+    Ok(ConfigUpdate {
+        config,
+        restart_required: socket.is_some(),
+    })
+}
+
+/// Apply the `Some` fields of one `[daemon]` patch.
+fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
+    if let Some(value) = patch.interval_secs {
+        target.interval_secs = value;
+    }
+    if let Some(value) = patch.probe_timeout_secs {
+        target.probe_timeout_secs = value;
+    }
+    if let Some(value) = patch.failure_threshold {
+        target.failure_threshold = value;
+    }
+    if let Some(value) = patch.reboot_cooldown_secs {
+        target.reboot_cooldown_secs = value;
+    }
+    if let Some(value) = patch.max_reboots_per_day {
+        target.max_reboots_per_day = value;
+    }
+    if let Some(value) = &patch.interface {
+        target.interface.clone_from(value);
+    }
+}
+
+/// Apply the `Some` fields of one `[modem]` patch.
+fn merge_modem(target: &mut ModemSection, patch: &ModemPatch) {
+    if let Some(value) = &patch.host {
+        target.host.clone_from(value);
+    }
+    if let Some(value) = patch.port {
+        target.port = value;
+    }
+    if let Some(value) = &patch.user {
+        target.user.clone_from(value);
+    }
+}
+
+/// Write one configuration atomically through the canonical template.
+///
+/// The template is written to a fresh file in the same directory, flushed,
+/// given mode 0644 and then renamed over the target, so a reader sees either
+/// the old file or the complete new one. A missing parent is created 0700, so
+/// a PUT works after a start on the built-in defaults. The canonical comments
+/// replace any operator comments (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return [`PersistError`] when the parent, the temporary file or the rename
+/// fails.
+pub(crate) fn persist(path: &Path, config: &DaemonConfig) -> Result<(), PersistError> {
+    let body = template(config);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|error| PersistError::new(parent, &error))?;
+    }
+    let name = path.file_name().map_or_else(
+        || "daemon.toml".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let temp = write_temp(parent, &name, &body)?;
+    if let Err(error) = fs::rename(&temp, path) {
+        remove_best_effort(&temp);
+        return Err(PersistError::new(path, &error));
+    }
+    Ok(())
+}
+
+/// Write one temporary file in `parent`, retrying a name collision.
+fn write_temp(parent: &Path, name: &str, body: &str) -> Result<PathBuf, PersistError> {
+    for _attempt in 0..8 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{}.{sequence}.tmp", std::process::id()));
+        match write_one(&candidate, body) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                remove_best_effort(&candidate);
+                return Err(PersistError::new(&candidate, &error));
+            }
+        }
+    }
+    Err(PersistError::new(
+        parent,
+        &std::io::Error::new(ErrorKind::AlreadyExists, "too many temporary files"),
+    ))
+}
+
+/// Write one file with mode 0644 and flush it to disk.
+fn write_one(path: &Path, body: &str) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+}
+
+/// Remove one temporary path and ignore a failure, because the caller reports
+/// another error.
+fn remove_best_effort(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        tracing::debug!(%error, "cannot remove a temporary configuration file");
+    }
+}
+
+/// Count the temporary files this process created, so two writes do not collide.
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Load the password from the environment, then from an env file.
 ///
@@ -696,7 +1147,7 @@ const TEMPLATE_HEADER: &str = "# sagemcom-daemon configuration. Edit modem.host 
 # ~/.config/sagemcom/.env (mode 0600), or pass --env-file.\n";
 
 /// Render the commented template for one configuration.
-fn template(config: &DaemonConfig) -> String {
+pub(crate) fn template(config: &DaemonConfig) -> String {
     let daemon = &config.daemon;
     let modem = &config.modem;
     let control = &config.control;

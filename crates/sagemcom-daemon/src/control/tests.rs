@@ -1,0 +1,741 @@
+// SPDX-License-Identifier: MIT
+
+//! Unit tests for the control socket lifecycle, the peer check and the error
+//! envelope.
+//!
+//! Every test binds a `tempfile` path; no test touches the operator's default
+//! socket.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use super::{
+    ApiFailure, ControlError, ErrorType, RebootRequest, bind_with_home, error_body, peer_allowed,
+    post_check, post_reboot, post_stop, put_config,
+};
+use crate::client::ModemClient;
+use crate::config::DaemonConfig;
+use crate::probes::{LinkStatus, ProbeError, Probes};
+use crate::state::{CycleOrigin, RebootReason, Shared, check_body, policy_config};
+
+/// Select the WAN result that one fake client reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum WanMode {
+    /// Report a WAN status of up.
+    #[default]
+    Up,
+    /// Report a transport failure.
+    TransportError,
+}
+
+/// Record the modem calls that one fake client saw.
+#[derive(Debug, Default)]
+struct FakeClient {
+    /// Count the reboot calls.
+    reboots: Arc<Mutex<u32>>,
+    /// Select the WAN result.
+    wan: WanMode,
+    /// Report whether the reboot call fails.
+    reboot_fails: bool,
+}
+
+impl ModemClient for FakeClient {
+    fn login(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn logout(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn wan_status(&mut self) -> BoxFuture<'_, Result<WanStatus, ApiError>> {
+        let result = match self.wan {
+            WanMode::Up => Ok(wan_up()),
+            WanMode::TransportError => Err(ApiError::Connection("refused".to_owned())),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn reboot(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        let reboots = Arc::clone(&self.reboots);
+        let fails = self.reboot_fails;
+        Box::pin(async move {
+            *reboots.lock().expect("the reboot record is not poisoned") += 1;
+            if fails {
+                Err(ApiError::Connection("refused".to_owned()))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+/// Report the probe results that one fake probe set returns.
+#[derive(Debug, Clone)]
+struct FakeProbes {
+    /// Report the link result.
+    link: LinkStatus,
+    /// Report the modem result.
+    modem: bool,
+    /// Report the site result.
+    sites: bool,
+}
+
+impl FakeProbes {
+    /// Build a probe set whose steps all pass.
+    fn up() -> Self {
+        Self {
+            link: LinkStatus::Up,
+            modem: true,
+            sites: true,
+        }
+    }
+}
+
+impl Probes for FakeProbes {
+    fn link(&self, _interface: &str) -> Result<LinkStatus, ProbeError> {
+        Ok(self.link)
+    }
+
+    fn modem<'a>(&'a self, _host: &'a str, _port: u16, _timeout: Duration) -> BoxFuture<'a, bool> {
+        let modem = self.modem;
+        Box::pin(async move { modem })
+    }
+
+    fn sites(
+        &self,
+        _sites: &[String],
+        _timeout: Duration,
+    ) -> BoxFuture<'_, Result<bool, ProbeError>> {
+        let sites = self.sites;
+        Box::pin(async move { Ok(sites) })
+    }
+}
+
+/// Return a WAN status with the live fixture's `UP` value.
+fn wan_up() -> WanStatus {
+    WanStatus {
+        status: "UP".to_owned(),
+        ifname: None,
+        last_change_secs: None,
+        ipv4: Vec::new(),
+        ipv6: Vec::new(),
+        ipv6_prefixes: Vec::new(),
+        stats: WanStats::default(),
+    }
+}
+
+/// Build a validated configuration with a one-second interval.
+fn config() -> DaemonConfig {
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 1;
+    config.modem.host = "192.168.1.1".to_owned();
+    config
+}
+
+/// Build one shared runtime from a fake client and a fake probe set.
+fn shared(client: FakeClient, probes: FakeProbes) -> Arc<Shared> {
+    shared_with(client, probes, config())
+}
+
+/// Build one shared runtime with an explicit configuration.
+fn shared_with(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> Arc<Shared> {
+    let (shutdown, _receiver) = watch::channel(false);
+    Arc::new(Shared::new(
+        Box::new(client),
+        Box::new(probes),
+        config,
+        PathBuf::new(),
+        shutdown,
+    ))
+}
+
+/// Return the reboot calls that one fake client recorded.
+fn reboot_count(reboots: &Arc<Mutex<u32>>) -> u32 {
+    *reboots.lock().expect("the reboot record is not poisoned")
+}
+
+/// Return a temporary directory that the daemon may use as a socket parent.
+///
+/// `TempDir::new` creates the directory with the process umask, so the test
+/// narrows it to mode 0700 the way the daemon's bind would.
+fn private_dir() -> TempDir {
+    let dir = TempDir::new().expect("a temporary directory");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
+        .expect("the parent mode is private");
+    dir
+}
+
+/// Return the short socket path inside one temporary directory.
+fn socket_path(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join("control.sock")
+}
+
+/// Return the permission bits of one path.
+fn mode_of(path: &std::path::Path) -> u32 {
+    fs::metadata(path)
+        .expect("the path has metadata")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[tokio::test]
+async fn test_control_parent_mode_rejects_group_access() {
+    // Arrange — a parent that the group can enter is not private.
+    let dir = private_dir();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o750))
+        .expect("the parent mode is set");
+
+    // Act
+    let error = bind_with_home(&socket_path(&dir), None)
+        .await
+        .expect_err("a group-accessible parent is refused");
+
+    // Assert
+    assert!(
+        matches!(error, ControlError::ParentNotPrivate { .. }),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn test_control_stale_socket_is_unlinked() {
+    // Arrange — a socket that no process listens on any more.
+    let dir = private_dir();
+    let path = socket_path(&dir);
+    {
+        let stale = UnixListener::bind(&path).expect("the stale socket is bound");
+        drop(stale);
+    }
+    assert!(path.exists(), "the stale socket file stays behind");
+
+    // Act
+    let bound = bind_with_home(&path, None)
+        .await
+        .expect("a stale socket is replaced");
+
+    // Assert — the stale file is gone, the new socket is private and ours.
+    assert_eq!(mode_of(&path), 0o600);
+    assert_eq!(bound.path(), path);
+    bound.unlink_if_ours().expect("the bound socket is removed");
+    assert!(!path.exists(), "the shutdown unlink removes the socket");
+}
+
+#[tokio::test]
+async fn test_control_live_socket_is_refused() {
+    // Arrange — a listener that is still accepting connections.
+    let dir = private_dir();
+    let path = socket_path(&dir);
+    let live = UnixListener::bind(&path).expect("the live socket is bound");
+
+    // Act
+    let error = bind_with_home(&path, None)
+        .await
+        .expect_err("a live socket is refused");
+
+    // Assert — the live socket is never unlinked.
+    assert!(
+        matches!(error, ControlError::LiveSocket { .. }),
+        "unexpected error: {error}"
+    );
+    assert!(path.exists(), "a live socket must survive the refusal");
+    drop(live);
+}
+
+#[tokio::test]
+async fn test_control_non_socket_path_is_refused() {
+    // Arrange — a regular file at the configured path.
+    let dir = private_dir();
+    let path = socket_path(&dir);
+    fs::write(&path, b"not a socket").expect("the file is written");
+
+    // Act
+    let error = bind_with_home(&path, None)
+        .await
+        .expect_err("a non-socket path is refused");
+
+    // Assert — the file is neither unlinked nor overwritten.
+    assert!(
+        matches!(error, ControlError::NotASocket { .. }),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read(&path).expect("the file still exists"),
+        b"not a socket"
+    );
+}
+
+#[test]
+fn test_peer_allowed_accepts_same_uid() {
+    // Arrange and act
+    let allowed = peer_allowed(Some(501), 501);
+
+    // Assert — the daemon's own uid may use the socket.
+    assert!(allowed);
+}
+
+#[test]
+fn test_peer_allowed_rejects_mismatch() {
+    // Arrange — a foreign uid and an unreadable credential.
+    // Act and assert — neither may use the socket.
+    assert!(!peer_allowed(Some(502), 501));
+    assert!(!peer_allowed(None, 501));
+}
+
+#[test]
+fn control_error_body() {
+    // Arrange — a validation error that names its field.
+    // Act
+    let body = error_body(
+        ErrorType::Validation,
+        "daemon.interval_secs must be > 0",
+        Some("daemon.interval_secs"),
+    );
+
+    // Assert — the exact bytes of the documented envelope.
+    assert_eq!(
+        body.as_bytes(),
+        br#"{"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}"#
+    );
+}
+
+#[test]
+fn test_error_body_escapes_non_ascii() {
+    // Arrange — a message with a Latin-1 scalar and an astral scalar.
+    // Act
+    let body = error_body(ErrorType::Internal, "café 😀", None);
+
+    // Assert — ASCII escaping with lower-case hex and a surrogate pair.
+    assert_eq!(
+        body.as_bytes(),
+        br#"{"error":{"type":"internal","message":"caf\u00e9 \ud83d\ude00"}}"#
+    );
+}
+
+#[tokio::test]
+async fn test_control_creates_a_private_parent() {
+    // Arrange — a parent directory that does not exist yet.
+    let dir = private_dir();
+    let parent = dir.path().join("private");
+
+    // Act
+    let bound = bind_with_home(&parent.join("control.sock"), None)
+        .await
+        .expect("a missing parent is created");
+
+    // Assert — the created parent is private and the socket is private.
+    assert_eq!(mode_of(&parent), 0o700);
+    assert_eq!(mode_of(bound.path()), 0o600);
+}
+
+#[tokio::test]
+async fn test_control_overlong_path_is_refused() {
+    // Arrange — a file name that pushes the path past the platform ceiling.
+    let dir = private_dir();
+    let path = dir.path().join("a".repeat(200));
+
+    // Act
+    let error = bind_with_home(&path, None)
+        .await
+        .expect_err("an over-long path is refused");
+
+    // Assert
+    assert!(
+        matches!(error, ControlError::PathTooLong { .. }),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn test_control_unlink_keeps_a_foreign_socket() {
+    // Arrange — two binds of the same path, and the first file removed.
+    let dir = private_dir();
+    let path = socket_path(&dir);
+    let first = bind_with_home(&path, None)
+        .await
+        .expect("the first bind succeeds");
+    fs::remove_file(&path).expect("the first socket file is removed");
+    first
+        .unlink_if_ours()
+        .expect("an absent path is not an error");
+    let second = bind_with_home(&path, None)
+        .await
+        .expect("the second bind succeeds");
+
+    // Act — the first handle tries to unlink a socket it does not own.
+    first
+        .unlink_if_ours()
+        .expect("a foreign inode is left alone");
+
+    // Assert — only the second handle removes the path.
+    assert!(path.exists(), "a foreign socket must survive the unlink");
+    second
+        .unlink_if_ours()
+        .expect("the second socket is removed");
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn test_control_unreadable_home_is_refused() {
+    // Arrange — a home directory that cannot be read for the owner anchor.
+    let dir = private_dir();
+    let home = dir.path().join("missing-home");
+    let path = socket_path(&dir);
+
+    // Act
+    let error = bind_with_home(&path, Some(&home))
+        .await
+        .expect_err("an unreadable home refuses the bind");
+
+    // Assert
+    assert!(
+        matches!(error, ControlError::Home { .. }),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn control_check_busy() {
+    // Arrange — a cycle already holds the shared lock.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    let _guard = shared.cycle_lock().lock().await;
+
+    // Act
+    let failure = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect_err("a running cycle makes a check busy");
+
+    // Assert — the request is a 409 busy, never queued behind the cycle.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Busy);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"busy","message":"a cycle is already running"}}"#
+    );
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_check_modem_failure_502() {
+    // Arrange — a modem that does not answer the probe.
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, probes);
+
+    // Act
+    let failure = post_check(State(shared))
+        .await
+        .expect_err("a stopped modem makes the check a 502");
+
+    // Assert — the transport abort is a 502 modem, and a manual check does not
+    // actuate the reboot even below the threshold.
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+    assert_eq!(failure.field(), None);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_check_wan_failure_502() {
+    // Arrange — a modem that answers but whose WAN call fails.
+    let client = FakeClient {
+        wan: WanMode::TransportError,
+        ..FakeClient::default()
+    };
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_check(State(shared))
+        .await
+        .expect_err("a WAN transport failure makes the check a 502");
+
+    // Assert
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_check_failure_200() {
+    // Arrange — every step runs, but the site step fails.
+    let probes = FakeProbes {
+        sites: false,
+        ..FakeProbes::up()
+    };
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, probes);
+
+    // Act
+    let Json(body) = post_check(State(shared))
+        .await
+        .expect("a completed failing cycle is a 200");
+
+    // Assert — the report says failed and the step literal is pinned.
+    assert_eq!(body.get("ok"), Some(&Value::from(false)));
+    assert_eq!(body["steps"]["sites"], Value::from("failed"));
+    assert_eq!(body["steps"]["link"], Value::from("up"));
+    assert_eq!(body["steps"]["modem"], Value::from("ok"));
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_check_success_snapshot() {
+    // Arrange — every step passes.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let Json(body) = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect("a passing cycle is a 200");
+
+    // Assert — the response is exactly the report that the status published.
+    let report = shared
+        .status_snapshot()
+        .last_check
+        .expect("a completed cycle publishes a report");
+    assert!(report.ok);
+    assert_eq!(body, check_body(&report));
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_check_manual_does_not_reboot() {
+    // Arrange — a dead modem and a threshold of one.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    let shared = shared_with(client, probes, config);
+
+    // Act — the manual check reaches the threshold.
+    let failure = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect_err("a stopped modem makes the check a 502");
+
+    // Assert — the failure is counted but no reboot call is made.
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(reboot_count(&reboots), 0);
+    assert_eq!(shared.status_snapshot().consecutive_failures, 1);
+}
+
+#[tokio::test]
+async fn control_check_next_cycle_reboots_after_manual_threshold() {
+    // Arrange — a dead modem and a threshold of one.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    let shared = shared_with(client, probes, config);
+
+    // Act — the manual check reaches the threshold without actuating.
+    let _failure = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect_err("a stopped modem makes the check a 502");
+    assert_eq!(reboot_count(&reboots), 0);
+
+    // Act — the next scheduled cycle decides.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the scheduled cycle records the second failure and reboots once.
+    assert!(run.aborted);
+    assert_eq!(reboot_count(&reboots), 1);
+    assert_eq!(shared.status_snapshot().consecutive_failures, 0);
+}
+
+#[tokio::test]
+async fn control_reboot_requires_confirm() {
+    // Arrange — a patch that does not confirm.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: false })))
+        .await
+        .expect_err("a reboot without confirm is refused");
+
+    // Assert — a 400 that names confirm, and no call reached the modem.
+    assert_eq!(failure.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(failure.kind(), ErrorType::Validation);
+    assert_eq!(failure.field(), Some("confirm"));
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_reboot_cap() {
+    // Arrange — twelve reboots already fill the default rolling cap.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+    {
+        let mut policy = shared.policy();
+        for _ in 0..12 {
+            assert!(policy.request_manual(now, &values), "the cap has room");
+        }
+    }
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: true })))
+        .await
+        .expect_err("a full cap refuses the reboot");
+
+    // Assert — a 409 cap and no new modem call.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Cap);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_reboot_one_call() {
+    // Arrange — an empty policy well below the cap.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let (status, Json(body)) = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect("an allowed reboot is accepted");
+
+    // Assert — a 202, exactly one modem call, and a manual record.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({"accepted": true}));
+    assert_eq!(reboot_count(&reboots), 1);
+    let last = shared
+        .status_snapshot()
+        .last_reboot
+        .expect("the manual reboot is recorded");
+    assert_eq!(last.reason, RebootReason::Manual);
+}
+
+#[tokio::test]
+async fn control_reboot_modem_failure_502() {
+    // Arrange — a modem whose reboot call fails.
+    let client = FakeClient {
+        reboot_fails: true,
+        ..FakeClient::default()
+    };
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: true })))
+        .await
+        .expect_err("a failed reboot is a 502");
+
+    // Assert — the attempt is recorded once and never retried.
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+    assert_eq!(reboot_count(&reboots), 1);
+}
+
+#[tokio::test]
+async fn control_reboot_busy_409() {
+    // Arrange — a cycle holds the shared lock.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    let _guard = shared.cycle_lock().lock().await;
+
+    // Act
+    let failure = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect_err("a running cycle makes a reboot busy");
+
+    // Assert
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Busy);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_stop() {
+    // Arrange — the shared sender is the one the loop and the server observe.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+    let mut receiver = shared.shutdown().subscribe();
+
+    // Act
+    let Json(body) = post_stop(State(Arc::clone(&shared))).await;
+
+    // Assert — the response is the documented body and the channel carries true.
+    assert_eq!(body, json!({"stopping": true}));
+    assert!(receiver.changed().await.is_ok(), "the shutdown was sent");
+    assert!(*receiver.borrow(), "the shutdown signal is true");
+}
+
+#[test]
+fn test_api_failure_internal_is_500() {
+    // Arrange — an unexpected daemon failure.
+    let failure = ApiFailure::internal("boom");
+
+    // Act and assert — the documented internal envelope at status 500.
+    assert_eq!(failure.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failure.kind(), ErrorType::Internal);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"internal","message":"boom"}}"#
+    );
+}
+
+#[tokio::test]
+async fn test_put_config_without_a_path_is_500() {
+    // Arrange — a runtime built without a configuration path.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let failure = put_config(
+        State(shared),
+        Ok(Json(json!({"daemon": {"interval_secs": 30}}))),
+    )
+    .await
+    .expect_err("an empty config path is an internal failure");
+
+    // Assert — the documented internal envelope, not a validation error.
+    assert_eq!(failure.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failure.kind(), ErrorType::Internal);
+    assert!(
+        failure.message().contains("no configuration path"),
+        "message: {}",
+        failure.message()
+    );
+}

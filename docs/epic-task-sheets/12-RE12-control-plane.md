@@ -7,7 +7,7 @@
 | Milestone | `M7` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re12-control-plane` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE12, §4 RE12, §4.0 (`RFR-32`, `RFR-68`, `RFR-69`, `RFR-7`); `PARITY.md` §6.4; `DESIGN.md` §11 |
 
@@ -19,16 +19,22 @@ An operator can query and reconfigure a running daemon over the local socket: th
 matters: this is the only control surface, and it must never listen on TCP or let a stray `curl`
 reboot the modem without `confirm: true`.
 
-Exact ownership: `crates/sagemcom-daemon/src/{control,state}.rs` and their integration tests.
+Exact ownership: `crates/sagemcom-daemon/src/{control,state}.rs` and their tests, plus the refactor
+in `daemon.rs`, `policy.rs`, `config.rs`, `lib.rs`, `Cargo.toml` and the existing unit/functional
+suites (the shared state, cycle lock and socket need them).
 
 Non-goals: no CLI daemon client (RE9), no service install (RE13), no live reboot, no TCP, no token,
 no TLS.
 
 ## 2 Prerequisites & entry criteria
 
-- `RE11.P1` Exit (the loop and state exist). The control plane reads the shared status snapshot.
+- `RE11.P1` Exit (the loop exists). The shared status snapshot and the shared cycle lock are built in
+  RE12 Phase 1; the control plane reads that snapshot.
 - Scope guards: real-UDS integration tests only; the reboot endpoint uses a mock client in every
   test; no TCP listener; the socket is 0600; a live socket is never unlinked.
+- **Binding only in `daemon::run`:** every existing daemon test builds `DaemonConfig::default()`,
+  whose socket path is the operator's platform default. A test constructor must never bind; UDS
+  tests take an explicit `tempfile` path.
 
 ## 3 Task breakdown
 
@@ -198,27 +204,36 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo nextest run -P integration --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
 ```
 
+`-P integration` and `-P functional` are both `kind(test)`, so the functional run selects the
+control suite; a separate `-P integration` run is optional. `cargo audit` takes no `--locked` on the
+installed 0.23.0.
+
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/control.rs
+if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then exit 1; fi
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'TcpListener|TcpStream' crates/sagemcom-daemon/src/control.rs
 ! rg -n 'client\.reboot\(\)' crates/sagemcom-daemon/tests
 ```
@@ -251,17 +266,20 @@ config, check, reboot (mock), stop/error body, the integration suite.
 
 `RE12.P1` Exit:
 
-- [ ] An integration test asserts the mode bits and the stale/live distinction.
-- [ ] A second daemon on the same socket exits with a clear error.
-- [ ] No TCP listener exists.
+- [x] An integration test asserts the mode bits and the stale/live distinction
+  (`control_socket_lifecycle`).
+- [x] A second daemon on the same socket exits with a clear error. The library-level
+  `control::bind` live-socket refusal is tested; the process-level variant now also fails at bind
+  before login (bind precedes the login), and the operator can observe it in the runbook.
+- [x] No TCP listener exists (the epic `rg` and the suite assert a Unix socket).
 
 `RE12.P2` Exit:
 
-- [ ] Every §6.4 row has an in-gate test.
-- [ ] The reboot endpoint is mock-only.
-- [ ] The status body is UTC RFC 3339 without `chrono`.
+- [x] Every §6.4 row has an in-gate test (8/8 `match`, real UDS in a temp dir).
+- [x] The reboot endpoint is mock-only (the fake records zero calls on 400/409, one on 202).
+- [x] The status body is UTC RFC 3339 without `chrono` (pure formatter, five boundary tests).
 
-Status line: `2026-12-06 — RE12 pending; every reboot endpoint test is a mock.`
+Status line: `2026-12-09 — RE12 green after the five-way review; 1289 unit / 287 functional; coverage 95.81 % lines / 91.70 % branches (1000 branches); eight §6.4 rows and the §6.3 manual-reboot row match; every reboot path is a mock and a manual /v1/check never actuates; the live exercise is operator-only.`
 
 ## 12 Open questions & risks
 
