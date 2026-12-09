@@ -61,7 +61,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
 | `RE10` | `merged` | [#26](https://github.com/mbuckaway/sagemcom-cli-rs/pull/26) (squash `3613238`, branch deleted) | `yes` (`RE0`) |
 | `RE11` | `merged` | [#27](https://github.com/mbuckaway/sagemcom-cli-rs/pull/27) (squash `e0c7bfd`, branch deleted) | `yes` (`RE3`, `RE4`, `RE10`) |
-| `RE12` | `in-progress` | `topic/re12-control-plane` | `yes` (`RE11`) |
+| `RE12` | `in-progress` | [#28](https://github.com/mbuckaway/sagemcom-cli-rs/pull/28) | `yes` (`RE11`) |
 | `RE13` | `pending` | — | `no` (`RE11`, `RE12`) |
 | `RE14` | `pending` | — | `no` (`RE1`–`RE13`) |
 | `RE15` | `pending` | — | `no` (`RE0`–`RE14`) |
