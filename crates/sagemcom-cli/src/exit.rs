@@ -43,6 +43,7 @@
 use sagemcom_api::ApiError;
 
 use crate::cli::CliError;
+use crate::daemon_client::DaemonError;
 
 /// Report an unexpected failure (`cli.py:37`). No error maps to this code.
 pub const EXIT_UNEXPECTED: u8 = 1;
@@ -67,6 +68,7 @@ pub fn exit_code(error: &CliError) -> u8 {
         CliError::Api(error) => api_class(error).0,
         CliError::Confirmation { .. } => EXIT_CONFIRM,
         CliError::NotFound { .. } => EXIT_NOT_FOUND,
+        CliError::Daemon(error) => daemon_class(error).0,
     }
 }
 
@@ -78,6 +80,25 @@ pub fn error_type(error: &CliError) -> &'static str {
         CliError::Api(error) => api_class(error).1,
         CliError::Confirmation { .. } => "confirmation_required",
         CliError::NotFound { .. } => "not_found",
+        CliError::Daemon(error) => daemon_class(error).1,
+    }
+}
+
+/// Return the exit code and type string for one daemon error.
+///
+/// A 400 is a usage failure with the daemon's own type (`validation`); every
+/// other status is a router failure with the daemon's type. An unreachable
+/// socket is a network failure. A discovery failure is usage, and a malformed
+/// body is an internal router failure (`DESIGN.md` §12.3).
+fn daemon_class(error: &DaemonError) -> (u8, &'static str) {
+    match error {
+        DaemonError::Transport(_) => (EXIT_NETWORK, "network"),
+        DaemonError::Response {
+            status: 400, kind, ..
+        } => (EXIT_USAGE, kind.as_str()),
+        DaemonError::Response { kind, .. } => (EXIT_ROUTER, kind.as_str()),
+        DaemonError::Malformed => (EXIT_ROUTER, "internal"),
+        DaemonError::Discovery { .. } => (EXIT_USAGE, "usage"),
     }
 }
 

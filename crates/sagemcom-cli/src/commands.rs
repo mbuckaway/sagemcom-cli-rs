@@ -32,6 +32,7 @@ use crate::cli::{
     BuiltClient, Cli, CliError, RunContext, RunOutput, ValueKind, build_client, clear_cache,
     clears_cache, finish, save_session,
 };
+use crate::daemon_client::{DaemonClient, DaemonError};
 use crate::output;
 
 /// Set the aggregate device-information xpath (`cli.py:531,572`).
@@ -4552,6 +4553,171 @@ impl Session {
             Err(error) => Err(self.fail(error)),
         }
     }
+}
+
+/// Set the daemon status path (`DESIGN.md` §11.2).
+const DAEMON_STATUS_PATH: &str = "/v1/status";
+/// Set the daemon configuration path (`DESIGN.md` §11.2).
+const DAEMON_CONFIG_PATH: &str = "/v1/config";
+
+/// Select how one `daemon.toml` value coerces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DaemonValueKind {
+    /// Parse an integer.
+    Integer,
+    /// Keep the text verbatim.
+    Text,
+    /// Split a comma-separated list.
+    List,
+}
+
+/// Map each writable `daemon.toml` key to its section, field and value kind.
+///
+/// The daemon owns the schema and validates the values. This table covers the
+/// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
+const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 11] = [
+    ("daemon", "interval_secs", DaemonValueKind::Integer),
+    ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
+    ("daemon", "failure_threshold", DaemonValueKind::Integer),
+    ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
+    ("daemon", "max_reboots_per_day", DaemonValueKind::Integer),
+    ("daemon", "interface", DaemonValueKind::Text),
+    ("probes", "sites", DaemonValueKind::List),
+    ("modem", "host", DaemonValueKind::Text),
+    ("modem", "user", DaemonValueKind::Text),
+    ("modem", "port", DaemonValueKind::Integer),
+    ("control", "socket_path", DaemonValueKind::Text),
+];
+
+/// Run `daemon status`.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_status(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.get(DAEMON_STATUS_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Run `daemon config show`.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_config_show(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.get(DAEMON_CONFIG_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Hold one `daemon config set` key and value.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DaemonSetArgs<'a> {
+    /// Set the dotted key.
+    pub(crate) key: &'a str,
+    /// Set the new value.
+    pub(crate) value: &'a str,
+}
+
+/// Run `daemon config set`.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] for a key outside the schema or a value that
+/// fails its coercion, then the discovery, transport, response, malformed or
+/// pipeline error.
+pub(crate) async fn run_daemon_config_set(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+    set: DaemonSetArgs<'_>,
+) -> Result<RunOutput, CliError> {
+    let patch = daemon_config_patch(set.key, set.value)?;
+    let client = daemon_client(context, socket)?;
+    let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
+    render_daemon_object(response, context)
+}
+
+/// Build the one-key `/v1/config` body from one dotted key and value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the key is outside the `daemon.toml` schema
+/// or the value fails the key's coercion.
+fn daemon_config_patch(key: &str, value: &str) -> Result<Value, CliError> {
+    let (section, field) = key
+        .split_once('.')
+        .ok_or_else(|| CliError::Usage(format!("daemon config key must be section.key: {key}")))?;
+    let Some((_, _, kind)) = DAEMON_CONFIG_KEYS
+        .iter()
+        .find(|(known_section, known_field, _)| *known_section == section && *known_field == field)
+    else {
+        return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
+    };
+    let coerced = daemon_config_value(key, *kind, value)?;
+    let mut section_value = Map::new();
+    section_value.insert(field.to_owned(), coerced);
+    let mut patch = Map::new();
+    patch.insert(section.to_owned(), Value::Object(section_value));
+    Ok(Value::Object(patch))
+}
+
+/// Coerce one `daemon.toml` value by its key's kind.
+fn daemon_config_value(key: &str, kind: DaemonValueKind, value: &str) -> Result<Value, CliError> {
+    match kind {
+        DaemonValueKind::Integer => value
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| CliError::Usage(format!("value for {key} must be an integer"))),
+        DaemonValueKind::Text => Ok(Value::String(value.to_owned())),
+        DaemonValueKind::List => daemon_sites_value(key, value),
+    }
+}
+
+/// Split one comma-separated site list and reject an empty entry.
+fn daemon_sites_value(key: &str, value: &str) -> Result<Value, CliError> {
+    let sites: Vec<&str> = value.split(',').collect();
+    if sites.iter().any(|site| site.is_empty()) {
+        return Err(CliError::Usage(format!(
+            "value for {key} has an empty list entry"
+        )));
+    }
+    Ok(Value::Array(
+        sites
+            .into_iter()
+            .map(|site| Value::String(site.to_owned()))
+            .collect(),
+    ))
+}
+
+/// Keep one JSON object or reject any other shape.
+fn require_daemon_object(value: Value) -> Result<Value, CliError> {
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(CliError::Daemon(DaemonError::Malformed))
+    }
+}
+
+/// Build one daemon client from the flag, the config file and the platform.
+fn daemon_client(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<DaemonClient, CliError> {
+    let socket = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
+    Ok(DaemonClient::new(socket, context.global.duration())?)
+}
+
+/// Render one daemon JSON object.
+fn render_daemon_object(value: Value, context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let value = require_daemon_object(value)?;
+    finish(&value, Vec::new(), context.options)
 }
 
 #[cfg(test)]

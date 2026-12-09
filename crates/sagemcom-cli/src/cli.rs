@@ -413,6 +413,60 @@ pub enum Command {
         #[command(subcommand)]
         command: SystemCommand,
     },
+    /// Inspect and control the local daemon.
+    #[command(about = "Inspect and control the local daemon over its Unix socket.")]
+    Daemon {
+        /// Set the daemon Unix socket path.
+        #[arg(
+            long,
+            value_name = "PATH",
+            global = true,
+            help = "Set the daemon Unix socket path."
+        )]
+        socket: Option<PathBuf>,
+        /// Select one daemon command.
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
+}
+
+/// Select one daemon command.
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Return the daemon status snapshot.
+    #[command(about = "Return the daemon status snapshot.")]
+    Status,
+    /// Read or change the daemon configuration.
+    #[command(about = "Read or change the daemon configuration.")]
+    Config {
+        /// Select one daemon configuration command.
+        #[command(subcommand)]
+        command: DaemonConfigCommand,
+    },
+}
+
+/// Select one daemon configuration command.
+#[derive(Debug, Subcommand)]
+pub enum DaemonConfigCommand {
+    /// Return the effective daemon configuration.
+    #[command(about = "Return the effective daemon configuration.")]
+    Show,
+    /// Change one daemon configuration value.
+    #[command(about = "Change one daemon configuration value.")]
+    Set {
+        /// Set the dotted key to change.
+        #[arg(
+            value_name = "KEY",
+            help = "Set the dotted key to change (for example daemon.interval_secs)."
+        )]
+        key: String,
+        /// Set the new value.
+        #[arg(
+            value_name = "VALUE",
+            help = "Set the new value; the key fixes its type."
+        )]
+        value: String,
+    },
 }
 
 /// Select one host command.
@@ -1313,6 +1367,9 @@ pub enum CliError {
         /// Set the identifier that the lookup searched for.
         ident: String,
     },
+    /// Report a daemon control-plane failure.
+    #[error(transparent)]
+    Daemon(#[from] crate::daemon_client::DaemonError),
 }
 
 impl CliError {
@@ -1428,6 +1485,23 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Ddns { command } => run_ddns_command(context, command).await,
         Command::Diag { command } => run_diag_command(context, command).await,
         Command::System { command } => run_system_command(context, command).await,
+        Command::Daemon { socket, command } => match command {
+            DaemonCommand::Status => {
+                crate::commands::run_daemon_status(context, socket.as_deref()).await
+            }
+            DaemonCommand::Config { command } => match command {
+                DaemonConfigCommand::Show => {
+                    crate::commands::run_daemon_config_show(context, socket.as_deref()).await
+                }
+                DaemonConfigCommand::Set { key, value } => {
+                    let set = crate::commands::DaemonSetArgs {
+                        key: &key,
+                        value: &value,
+                    };
+                    crate::commands::run_daemon_config_set(context, socket.as_deref(), set).await
+                }
+            },
+        },
     }
 }
 

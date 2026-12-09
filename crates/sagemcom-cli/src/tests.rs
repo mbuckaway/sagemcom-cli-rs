@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use serde_json::json;
 
 use crate::cli::{CliError, RunOutput};
+use crate::daemon_client::{DaemonError, DaemonKind};
 
 /// Report one fixed I/O failure from every write.
 struct FailingWriter {
@@ -281,6 +282,69 @@ fn test_main_write_error_not_found_envelope_has_no_extras() {
     assert_eq!(
         writer,
         b"{\"error\":{\"type\":\"not_found\",\"message\":\"no host matching 'x'\"}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_daemon_validation_envelope_keeps_field() {
+    // Arrange — a 400 keeps the offending field in the envelope.
+    let error = CliError::Daemon(DaemonError::Response {
+        status: 400,
+        kind: DaemonKind::Validation,
+        message: "daemon.interval_secs must be > 0".to_owned(),
+        field: Some("daemon.interval_secs".to_owned()),
+    });
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(2));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"validation\",\"message\":\"daemon.interval_secs must be > 0\",\"field\":\"daemon.interval_secs\"}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_daemon_response_without_field_has_no_extras() {
+    // Arrange
+    let error = CliError::Daemon(DaemonError::Response {
+        status: 500,
+        kind: DaemonKind::Internal,
+        message: "unexpected daemon failure".to_owned(),
+        field: None,
+    });
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(4));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"internal\",\"message\":\"unexpected daemon failure\"}}\n"
+    );
+}
+
+#[test]
+fn test_main_write_error_daemon_transport_has_no_extras() {
+    // Arrange
+    let error = CliError::Daemon(DaemonError::Transport(
+        "daemon socket not found: /tmp/d.sock".to_owned(),
+    ));
+    let mut writer = Vec::new();
+
+    // Act
+    let code = super::write_error_to(&mut writer, &error);
+
+    // Assert
+    assert_eq!(code, ExitCode::from(5));
+    assert_eq!(
+        writer,
+        b"{\"error\":{\"type\":\"network\",\"message\":\"daemon socket not found: /tmp/d.sock\"}}\n"
     );
 }
 

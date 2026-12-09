@@ -27,6 +27,7 @@ pub mod output;
 pub use sagemcom_cli::daemon_client;
 
 use cli::{Cli, CliError, RunOutput, run};
+use daemon_client::DaemonError;
 
 #[cfg(test)]
 mod tests;
@@ -100,8 +101,9 @@ fn write_error_to(writer: &mut impl io::Write, error: &CliError) -> ExitCode {
 ///
 /// A confirmation carries the pending actions when it has them, because the
 /// oracle's batch confirmation has none (`cli.py:459-460`). A router error
-/// carries `code` and `xpath` when the reply held them (`cli.py:218-220`).
-/// Every other error adds nothing.
+/// carries `code` and `xpath` when the reply held them (`cli.py:218-220`). A
+/// daemon response carries `field` when the daemon named one. Every other
+/// error adds nothing.
 fn error_extras(error: &CliError) -> Map<String, Value> {
     match error {
         CliError::Confirmation { actions, .. } => {
@@ -121,6 +123,22 @@ fn error_extras(error: &CliError) -> Map<String, Value> {
             }
             extras
         }
+        CliError::Daemon(error) => daemon_extras(error),
         CliError::Usage(_) | CliError::Api(_) | CliError::NotFound { .. } => Map::new(),
     }
+}
+
+/// Build the envelope extras for one daemon error.
+///
+/// A response that names an offending field keeps it, so a validation error
+/// says which `daemon.toml` key it rejected.
+fn daemon_extras(error: &DaemonError) -> Map<String, Value> {
+    let mut extras = Map::new();
+    if let DaemonError::Response {
+        field: Some(field), ..
+    } = error
+    {
+        extras.insert("field".to_owned(), Value::String(field.clone()));
+    }
+    extras
 }

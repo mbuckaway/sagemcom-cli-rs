@@ -160,7 +160,10 @@ pub enum DaemonError {
     #[error("{0}")]
     Transport(String),
     /// Report a typed error body from the daemon.
-    #[error("daemon returned status {status}: {message}")]
+    ///
+    /// The message stays the daemon's own text, so the CLI envelope matches
+    /// the documented `{"error":{…}}` shape (`DESIGN.md` §11.2).
+    #[error("{message}")]
     Response {
         /// Set the HTTP status code.
         status: u16,
