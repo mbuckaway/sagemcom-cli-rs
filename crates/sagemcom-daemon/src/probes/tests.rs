@@ -319,6 +319,30 @@ fn test_local_link_explicit_present_up_returns_up() {
 }
 
 #[test]
+fn test_local_link_explicit_loopback_returns_down() {
+    // Arrange — an explicit loopback interface must not satisfy the link gate.
+    let records = [record("lo0", LOOPBACK_UP, &["127.0.0.1"])];
+
+    // Act
+    let status = select_link(&records, "lo0");
+
+    // Assert
+    assert_eq!(status, LinkStatus::Down);
+}
+
+#[test]
+fn test_local_link_explicit_link_local_only_returns_down() {
+    // Arrange — an up interface with only a link-local address cannot route.
+    let records = [record("en0", UP, &["169.254.10.20", "fe80::1"])];
+
+    // Act
+    let status = select_link(&records, "en0");
+
+    // Assert
+    assert_eq!(status, LinkStatus::Down);
+}
+
+#[test]
 fn test_local_link_explicit_present_down_returns_down() {
     // Arrange
     let records = [record("en0", InterfaceFlags::default(), &["192.168.1.10"])];

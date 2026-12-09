@@ -6,7 +6,8 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE8 merged; RE10 in progress — the daemon has config, probes and the pure ladder.**
+> **Status: RE10 merged; RE11 in progress — the daemon has config, probes, the pure ladder, and the
+> runtime loop/policy/actuator are landing.**
 > The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
 > reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),

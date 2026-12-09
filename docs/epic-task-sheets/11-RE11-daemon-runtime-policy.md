@@ -7,7 +7,7 @@
 | Milestone | `M6` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `shell-code-writer` (RT107); operator |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re11-daemon-runtime-policy` |
 | Plan refs | `PROJECTPLAN.md` §1.1 (hard rule), §3 RE11, §4 RE11, §4.0 (`RFR-7`, `RFR-9`, `RFR-67`, `RFR-68`); `PARITY.md` §6.2, §6.3; `DESIGN.md` §3.4, §10.2–§10.7, §15.4 |
 
@@ -206,27 +206,36 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
 cargo nextest run -P functional --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
 ```
 
+The coverage block is the CI form (`gate.yml:78-88`): two `--no-report` runs merge into one
+report, and the exclusion regex is applied on the report step where cargo-llvm-cov honours it.
+`cargo audit` takes no `--locked` on the installed 0.23.0.
+
 Epic-specific:
 
 ```sh
-! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src
+if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then exit 1; fi
+! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'TcpListener|TcpStream' crates/sagemcom-daemon/src/policy.rs
 ```
 

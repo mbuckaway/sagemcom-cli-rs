@@ -132,8 +132,9 @@ const fn is_link_local_v6(address: Ipv6Addr) -> bool {
 /// Return the link status of the configured interface.
 ///
 /// `"auto"` selects the first usable interface by name, because enumeration is
-/// sorted by name. An explicit name must exist and be up; any other result is
-/// [`LinkStatus::Down`], and the cycle is then skipped (`DESIGN.md` §10.4).
+/// sorted by name. An explicit name must exist and satisfy the same predicate;
+/// any other result is [`LinkStatus::Down`], and the cycle is then skipped
+/// (`DESIGN.md` §10.4).
 ///
 /// # Errors
 ///
@@ -162,10 +163,13 @@ fn auto_link(records: &[InterfaceRecord]) -> LinkStatus {
         .map_or(LinkStatus::Down, |_| LinkStatus::Up)
 }
 
-/// Return `Up` when the named interface exists and is up.
+/// Return `Up` when the named interface exists and satisfies the link predicate.
+///
+/// An explicit loopback or link-local-only interface reads as down, so the
+/// cycle is skipped instead of counting a modem failure (`DESIGN.md` §10.4).
 fn explicit_link(records: &[InterfaceRecord], interface: &str) -> LinkStatus {
     match records.iter().find(|record| record.name == interface) {
-        Some(record) if record.flags.contains(InterfaceFlags::UP) => LinkStatus::Up,
+        Some(record) if record_is_usable(record) => LinkStatus::Up,
         _ => LinkStatus::Down,
     }
 }

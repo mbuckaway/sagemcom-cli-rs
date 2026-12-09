@@ -724,9 +724,9 @@ interface source. `InterfaceFlags::UP` is admin-up, not carrier (plan research).
 ```
 
 `"auto"` picks the first matching interface by name for determinism. An explicit name must
-exist and be UP; otherwise the cycle is a link-down skip. Strict carrier detection would need
-`/sys/class/net/<if>/carrier` or macOS `SCNetworkReachability`; it is not required, because a
-missing non-link-local address is the condition that matters for routing.
+exist and satisfy the same predicate; otherwise the cycle is a link-down skip. Strict carrier
+detection would need `/sys/class/net/<if>/carrier` or macOS `SCNetworkReachability`; it is not
+required, because a missing non-link-local address is the condition that matters for routing.
 
 ### 10.5 Probes
 
