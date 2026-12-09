@@ -920,13 +920,13 @@ self-spec surface (`DESIGN.md:818-827`).
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md:818-827` | `daemon_client.rs::status`; `commands.rs::daemon_status` | `-P integration: cli_daemon_status` | semantic | unverified | Socket path from `--socket`, `daemon.toml`, or the platform default. |
-| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md:818-827` | `daemon_client.rs::config_show` | `-P integration: cli_daemon_config_show` | semantic | unverified | Redacted config. |
-| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md:818-827` | `daemon_client.rs::config_set` | `-P integration: cli_daemon_config_set` | semantic | unverified | Validation errors are surfaced; `restart_required` is printed. |
-| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md:818-827` | `daemon_client.rs::check_now` | `-P integration: cli_daemon_check_now` | semantic | unverified | The 409 body is surfaced. The CLI exit code for a 409 is **OPEN**: `DESIGN.md` §11.2 fixes the 409 status but §12.3 does not map it to an exit code; settle it in the control-plane PR. |
-| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md:818-827`, `:775-786` | `daemon_client.rs::reboot` | `-P integration: cli_daemon_reboot_confirm` | semantic | unverified | `[O]` live reboot is operator-only; the test uses a mock daemon. |
-| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md:818-827` | `daemon_client.rs::stop` | `-P integration: cli_daemon_stop` | semantic | unverified | The daemon unlinks the socket. |
-| **Total** | **6 CLI rows** | — | — | — | — | **0 match / 6 unverified** | The CLI group is new surface, not an oracle row. |
+| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md:818-827` | `commands.rs::run_daemon_status`; `daemon_client.rs::get` | `-P functional: cli_daemon_status` | semantic | match | Socket path from `--socket`, `daemon.toml`, or the platform default. |
+| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md:818-827` | `commands.rs::run_daemon_config_show`; `daemon_client.rs::get` | `-P functional: cli_daemon_config_show` | semantic | match | Redacted config; the output holds no password key. |
+| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md:818-827` | `commands.rs::run_daemon_config_set`; `daemon_client.rs::put_json` | `-P functional: cli_daemon_config_set` | semantic | match | Validation errors are surfaced (exit 2, `field` kept); `restart_required` is printed. |
+| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md:818-827` | `commands.rs::run_daemon_check_now`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_check_now` | semantic | match | The 409 body is surfaced with exit 4 and type `busy`; exactly one request (`DESIGN.md` §12.3). |
+| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md:818-827`, `:775-786` | `commands.rs::run_daemon_reboot`; `daemon_client.rs::post_json` | `-P functional: cli_daemon_reboot_confirm` | semantic | match | `[O]` live reboot is operator-only; the test uses a mock daemon. Without `--yes` the CLI exits 6 and sends nothing. |
+| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md:818-827` | `commands.rs::run_daemon_stop`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_stop` | semantic | match | The daemon unlinks the socket; the CLI waits for it (5 s cap). |
+| **Total** | **6 CLI rows** | — | — | — | — | **6 match / 0 unverified** | The CLI group is new surface, not an oracle row. |
 
 ### 6.6 Service subcommands
 
@@ -949,7 +949,7 @@ No shadow or scaling tier is used. The daemon is verified by:
 | Daemon loop | `-P unit` + `-P functional` | Paused time + recording fakes; no overlap; shutdown within the deadline; re-login without a count; no live modem. The functional names are `daemon_no_reboot_on_link_down`, `daemon_reboot_after_threshold`, `daemon_cooldown`, `daemon_cap`, `daemon_no_overlap`, `daemon_shutdown_within_deadline`, `daemon_relogin_does_not_reset_threshold`. |
 | Operator guard | `-P functional` | `daemon-acceptance.sh` refuses `AGENT=1`, refuses a missing operator flag, and `--dry-run` invokes nothing. |
 | Control plane | `-P integration` | Real UDS, status/config/check/reboot/stop, permissions, stale-socket lifecycle. |
-| CLI daemon group | `-P integration` | CLI ↔ daemon over the UDS; mock daemon for reboot; no TCP. |
+| CLI daemon group | `-P functional` | CLI ↔ daemon over the UDS; mock daemon for reboot; no TCP. |
 | Service install | `-P functional` + operator smoke | Template rendering; operator install on macOS ARM and Linux. |
 | Live reboot | `-P smoke` | Operator-only; never CI; never an agent (`PINS.md:42-47`). The daemon checklist is `scripts/operator/daemon-acceptance.sh` and stays unexecuted until every epic is complete and the operator is onsite. |
 
@@ -1117,7 +1117,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 | CLI raw-action primitives | 12 | 11 | 1 | 0 | 0 |
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
-| Daemon self-spec (§6) | 40 | 31 | 0 | 0 | 9 |
+| Daemon self-spec (§6) | 40 | 37 | 0 | 0 | 3 |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
@@ -1129,11 +1129,11 @@ epics are complete and the operator is onsite) + 12 API rows (the REST/PortMappi
 under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
 self-spec gate is separate and still **open**: RE10 promoted 18 of its 40 rows (`match`) on
 2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — RE11's Phase 0 promoted the delivered §6.6 `init` row,
-RE11 promoted the three policy rows it could prove (threshold, cooldown, cap), and RE12 promoted the
-manual-reboot policy row plus all eight §6.4 control rows, leaving 9 (1 policy Kani + 6 CLI + 2
-service) for RE9/RE13/RE15. The arithmetic:
+RE11 promoted the three policy rows it could prove (threshold, cooldown, cap), RE12 promoted the
+manual-reboot policy row plus all eight §6.4 control rows, and RE9 promoted the six §6.5 CLI rows,
+leaving 3 (1 policy Kani + 2 service) for RE13/RE15. The arithmetic:
 156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1 for the CLI subtotal, and
-40 = 31 + 0 + 0 + 9 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
+40 = 37 + 0 + 0 + 3 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
 it is not a claim that the port is done.
 
 ---

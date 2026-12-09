@@ -239,26 +239,27 @@ suite. The daemon itself deploys via RE13.
 
 `RE9.P1` Exit:
 
-- [ ] All six §6.5 rows have in-gate tests.
-- [ ] No TCP listener exists.
-- [ ] The 409 exit-code decision is recorded.
-- [ ] `daemon reboot` is mock-only; no live execution.
+- [x] All six §6.5 rows have in-gate tests (`cli_daemon_status`, `cli_daemon_config_show`,
+  `cli_daemon_config_set`, `cli_daemon_check_now`, `cli_daemon_reboot_confirm`, `cli_daemon_stop`;
+  `-P functional`).
+- [x] No TCP listener exists (the epic `rg` and the fake daemon's `UnixListener`).
+- [x] The 409 exit-code decision is recorded (exit 4, type `busy`/`cap`, `DESIGN.md` §12.3).
+- [x] `daemon reboot` is mock-only; no live execution.
 
 Status line: `2026-12-06 — RE9 pending; starts only after RE12.P2.`
 Status line: `2026-12-09 — RE9 started on topic/re9-daemon-cli; RE12 is merged (c3de00b), so the entry condition holds. The 409 exit-code OPEN item is decided in this epic's PR (4, type busy/cap).`
+Status line: `2026-12-09 — RE9 green after the full gate: 1340 unit / 322 functional; coverage 95.91 % lines / 91.94 % branches (1030 branches); the six §6.5 rows match; no TCP; every reboot test uses the fake UDS daemon; the live reboot stays operator-only and unexecuted.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: CLI exit code for a 409 from check-now — DESIGN.md §11.2 fixes the 409 status but §12.3 does
-  not map it to an exit code (PARITY.md §6.5 records this as OPEN) — options: 4 (router/busy) or 5
-  (network/transport) — evidence: PARITY.md §6.5, DESIGN.md §11.2, §12.3.` Fallback: pick 4, record
-  the choice in the PR and in `PARITY.md` §6.5; update the row's rationale.
-- `OPEN: socket path precedence when both a --socket flag and daemon.toml exist — DESIGN.md §11.3
-  fixes the order; the plan does not name the default file lookup failure mode — options: exit 5, or
-  fall back to the platform default — evidence: DESIGN.md §11.3.` Fallback: follow §11.3 exactly; a
-  missing `daemon.toml` falls through to the platform default; record the choice.
+- `CLOSED 2026-12-09: CLI exit code for a 409 from check-now.` Decided: 4 (router), type
+  `busy`/`cap`; `DESIGN.md` §12.3 and `PARITY.md` §6.5 record it. Rationale: the daemon answered
+  with a typed envelope; 5 is reserved for an unreachable socket.
+- `CLOSED 2026-12-09: socket path precedence.` `--socket` wins over `daemon.toml`, which wins over
+  the platform default. A missing `daemon.toml` or a file without `[control].socket_path` falls
+  through; a malformed file is exit 2 naming it (`DESIGN.md` §11.3, `daemon_client.rs`).
 
 **Risks**
 
