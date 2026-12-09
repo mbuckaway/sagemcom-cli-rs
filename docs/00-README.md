@@ -60,7 +60,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE8` | `merged` | [#24](https://github.com/mbuckaway/sagemcom-cli-rs/pull/24) (squash `07a8cdf`, branch deleted) | `yes` (`RE7`) |
 | `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
 | `RE10` | `merged` | [#26](https://github.com/mbuckaway/sagemcom-cli-rs/pull/26) (squash `3613238`, branch deleted) | `yes` (`RE0`) |
-| `RE11` | `in-progress` | `topic/re11-daemon-runtime-policy` | `yes` (`RE3`, `RE4`, `RE10`) |
+| `RE11` | `in-progress` | [#27](https://github.com/mbuckaway/sagemcom-cli-rs/pull/27) | `yes` (`RE3`, `RE4`, `RE10`) |
 | `RE12` | `pending` | — | `no` (`RE11`) |
 | `RE13` | `pending` | — | `no` (`RE11`, `RE12`) |
 | `RE14` | `pending` | — | `no` (`RE1`–`RE13`) |
