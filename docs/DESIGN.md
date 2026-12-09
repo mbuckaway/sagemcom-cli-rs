@@ -63,6 +63,11 @@ crates/
       service.rs      launchd plist and systemd unit templates, install
 ```
 
+As built in RE11, the crate also holds `client.rs` (the `ModemClient` seam over the API client and
+the auth-error classification) and `daemon.rs` (startup, the cycle loop, the WAN step and the
+actuator call). `state.rs` and `control.rs` land with RE12; the loop's own state lives in `Policy`
+and `Daemon`.
+
 Rules:
 
 - One module per named idea. No file exists without a present caller.
@@ -193,9 +198,11 @@ try strict UTF-8, and on failure decode with `String::from_utf8_lossy` (`client.
 
 ### 3.4 Concurrency and cancellation
 
-- The daemon runs at most one ladder cycle. A `tokio::sync::Mutex<()>` guards it. The timer uses
-  `try_lock` and skips a tick that arrives during a cycle (coalesced, not queued).
-  `POST /v1/check` also uses `try_lock` and returns 409 when a cycle is running.
+- The daemon runs at most one ladder cycle. The loop awaits each cycle inline and polls the tick
+  only between cycles, with `MissedTickBehavior::Delay`: a cycle never overlaps another, and a
+  tick that arrives during a cycle is coalesced into the next one, never queued. `POST /v1/check`
+  (RE12) adds the shared lock when a control request can start a cycle, and returns 409 while one
+  is running.
 - Control handlers read status under a short `RwLock`; they never hold it across `.await`.
 - Shutdown uses `tokio::sync::watch<bool>`. The main loop selects on the interval tick, the
   watch receiver, and `tokio::signal::unix::signal(SIGTERM/SIGINT)`.
@@ -652,8 +659,7 @@ Missing password or a loose `.env` → exit 3.
 ![Daemon ladder](architecture/fig-05-daemon-ladder.png)
 
 ```
-on tick:
-  if a cycle is already running: skip this tick
+on tick (polled only between cycles; a missed tick is coalesced, not queued):
   link = local_link(interface)
   if link is down:
       state.record_skip(); return
@@ -680,6 +686,18 @@ Rules that must not drift:
 7. Reboot resets the counter to 0 and starts the cooldown.
 8. During cooldown, failures are logged but not counted; cooldown does not extend.
 9. The rolling 24 h cap is checked before every reboot, including a manual one.
+10. A probe that cannot run — a local-link enumeration error, a site HTTP-client build failure, or
+    every site probe task dying (`ProbeError`) — is logged and counts nothing. It is neither a
+    success nor a failure, so a host-side problem can never reach the reboot threshold.
+
+**As built (RE11).** Step 3 maps `WanStatus.status` with `ladder::outcome_from_status`: `trim()` and
+an ASCII-case-insensitive comparison against `"up"` and `"down"`; anything else is `Unknown`. A
+REST-only firmware answers `NotSupportedInRest`, and a firmware without the WAN path answers
+`UnknownPath`; both map to `Unknown` (rule 4), not to a transport failure. An auth or session error
+from the WAN call ends the cycle with a re-login and no count (`DESIGN.md` §10.6). The loop awaits
+each cycle inline and polls the tick only between cycles with `MissedTickBehavior::Delay`, so a
+cycle never overlaps and a missed tick is coalesced; `POST /v1/check` adds the shared lock in RE12
+(§3.4).
 
 ### 10.3 Policy
 
@@ -705,6 +723,11 @@ same arithmetic over `u64` seconds, so the proof does not need a clock.
 - On reboot: push `now`, set counter 0, set cooldown.
 - On success: set counter 0. Do not clear the cooldown; it protects the modem even if a probe
   succeeds early.
+- A manual reboot (`Policy::request_manual`) bypasses the threshold and the cooldown, but it is
+  recorded in the same window and refused at the cap. `decide` checks the cap before the cooldown,
+  so a policy state that is both cooling and at the cap reports `SkipCap`.
+- A failure recorded during the cooldown is logged and leaves the counter unchanged; the cooldown
+  deadline is never extended.
 
 The cap is **in-memory**: `reboot_times` is a `VecDeque` that is empty when the daemon process
 starts, so `max_reboots_per_day` bounds reboots **per daemon lifetime**, not across a restart.
@@ -724,9 +747,9 @@ interface source. `InterfaceFlags::UP` is admin-up, not carrier (plan research).
 ```
 
 `"auto"` picks the first matching interface by name for determinism. An explicit name must
-exist and be UP; otherwise the cycle is a link-down skip. Strict carrier detection would need
-`/sys/class/net/<if>/carrier` or macOS `SCNetworkReachability`; it is not required, because a
-missing non-link-local address is the condition that matters for routing.
+exist and satisfy the same predicate; otherwise the cycle is a link-down skip. Strict carrier
+detection would need `/sys/class/net/<if>/carrier` or macOS `SCNetworkReachability`; it is not
+required, because a missing non-link-local address is the condition that matters for routing.
 
 ### 10.5 Probes
 
@@ -747,16 +770,29 @@ catches the underlying fault. Recorded as a design decision.
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
 
-**RE10 boundary:** `init` and step 1 only; logging, login, the control socket and the loop are
-RE11/RE12. Mid-run auth error: re-login, no count; three in a row exit 3 — a rotation cannot reboot forever.
+**As built (RE11):** `init` is the only synchronous subcommand. The default command builds the
+multi-thread runtime, then runs the prelude (config, validation, secret), builds the client and
+logs in. Exit codes: 2 for an invalid configuration or unresolved path, 3 for a missing password or
+an auth failure, 5 for a network, protocol or otherwise unusable modem, 0 on a clean shutdown.
+
+Mid-run auth error: the client already performs its own one-shot re-login for a session trigger, so
+a trigger that surfaces to the loop means that attempt failed. The loop performs **one** `login()`
+and counts it; the client-internal attempt is invisible. Three consecutive daemon login failures
+exit 3 — a rotation cannot reboot forever. A successful re-login resets the count; a cycle that
+ends in a re-login records no failure, so the policy counter is unchanged.
 
 ### 10.7 Shutdown
 
 - SIGTERM/SIGINT: stop the timer, cancel the in-flight probe, `logout()` with a 2 s cap, unlink
   the socket, flush, exit 0. Internal deadline 8 s; systemd `TimeoutStopSec=10`.
-- `POST /v1/stop`: respond 200, then the same path.
+- A second SIGTERM/SIGINT while the logout is in flight skips the remaining wait and exits 0.
+- `POST /v1/stop`: respond 200, then the same path (RE12).
 - A stale socket is unlinked before bind. If bind fails because another daemon holds it, exit
   with a clear message; do not unlink a live socket.
+- **As built (RE11):** there is no socket yet, so shutdown is cancel → `logout` (2 s cap) → 8 s
+  internal deadline → exit 0. The release profile keeps `panic = "abort"`: the loop never depends
+  on a `JoinError`, and a panic is fatal so the supervisor restarts a whole process rather than
+  leaving a half-dead task holding the cycle lock.
 
 ### 10.8 Service subcommands
 

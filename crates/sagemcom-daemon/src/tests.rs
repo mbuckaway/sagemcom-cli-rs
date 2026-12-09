@@ -10,8 +10,12 @@
 
 /// Set the config unit-test source, checked for every named §6.1 test.
 const CONFIG_TESTS: &str = include_str!("config/tests.rs");
-/// Set the CLI unit-test source, checked for the named §6.1 startup test.
-const CLI_TESTS: &str = include_str!("cli/tests.rs");
+/// Set the daemon unit-test source, checked for the named §6.1 startup test.
+const DAEMON_TESTS: &str = include_str!("daemon/tests.rs");
+/// Set the daemon functional-test source, checked for the named §6.3 tests.
+const DAEMON_INTEGRATION_TESTS: &str = include_str!("../tests/daemon/main.rs");
+/// Set the policy unit-test source, checked for every named §6.3 test.
+const POLICY_TESTS: &str = include_str!("policy/tests.rs");
 /// Set the probe unit-test source, checked for every named §6.2 test.
 const PROBES_TESTS: &str = include_str!("probes/tests.rs");
 /// Set the ladder unit-test source, checked for every named §6.2 test.
@@ -81,7 +85,7 @@ const CONFIG_ROWS: [ParityRow; 13] = [
         area: "password",
         tests: &[
             "test_config_missing_secret_exits_three",
-            "test_cli_startup_missing_secret_exits_three",
+            "test_daemon_startup_missing_secret_exits_three",
         ],
     },
 ];
@@ -123,6 +127,31 @@ const LADDER_ROWS: [ParityRow; 5] = [
     },
 ];
 
+/// Set the three promoted `PARITY.md` §6.3 rows.
+const POLICY_ROWS: [ParityRow; 3] = [
+    ParityRow {
+        area: "threshold",
+        tests: &["policy_threshold_reboot", "daemon_reboot_after_threshold"],
+    },
+    ParityRow {
+        area: "cooldown",
+        tests: &[
+            "policy_cooldown_freeze",
+            "test_policy_cooldown_not_extended",
+            "test_policy_decide_returns_skipcooldown_at_threshold_while_cooling",
+            "daemon_cooldown",
+        ],
+    },
+    ParityRow {
+        area: "rolling cap",
+        tests: &[
+            "policy_cap_refuses",
+            "test_policy_cap_prunes_older_than_24h",
+            "daemon_cap",
+        ],
+    },
+];
+
 /// Return whether `source` declares a function named `name`.
 fn declares(source: &str, name: &str) -> bool {
     source.contains(&format!("fn {name}("))
@@ -143,7 +172,7 @@ fn rows_missing_tests(rows: &[ParityRow], sources: &[&str]) -> Vec<&'static str>
 #[test]
 fn test_parity_config_rows_have_named_tests() {
     // Arrange
-    let sources = [CONFIG_TESTS, CLI_TESTS];
+    let sources = [CONFIG_TESTS, DAEMON_TESTS];
 
     // Act
     let missing = rows_missing_tests(&CONFIG_ROWS, &sources);
@@ -165,11 +194,24 @@ fn test_parity_ladder_rows_have_named_tests() {
 }
 
 #[test]
+fn test_parity_policy_rows_have_named_tests() {
+    // Arrange
+    let sources = [POLICY_TESTS, DAEMON_TESTS, DAEMON_INTEGRATION_TESTS];
+
+    // Act
+    let missing = rows_missing_tests(&POLICY_ROWS, &sources);
+
+    // Assert
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
 fn test_parity_rows_each_name_a_test() {
     // Arrange
     let unnamed: Vec<&str> = CONFIG_ROWS
         .iter()
         .chain(LADDER_ROWS.iter())
+        .chain(POLICY_ROWS.iter())
         .filter(|row| row.tests.is_empty())
         .map(|row| row.area)
         .collect();

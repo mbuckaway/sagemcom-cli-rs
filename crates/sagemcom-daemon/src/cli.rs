@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-//! Parse the daemon command line and run one command.
+//! Parse the daemon command line and run the sync command.
 //!
-//! The startup prelude parses the arguments, loads and validates `daemon.toml`,
-//! then loads the password. The monitor loop and the control plane arrive in
-//! later epics, so the prelude stops after it has the inputs.
+//! The module keeps only the operator `init` command. The monitor loop runs
+//! from [`crate::daemon::run`] on the multi-thread runtime that `main` builds.
 
 use std::fmt;
 use std::io;
@@ -25,13 +24,16 @@ pub enum ExitStatus {
     Usage,
     /// Report a missing or rejected credential.
     Authentication,
+    /// Report a modem that the daemon cannot reach.
+    Network,
 }
 
 impl ExitStatus {
     /// Return the process exit code.
     ///
-    /// The codes follow `DESIGN.md` §10.1: 2 for invalid input, 3 for a
-    /// missing or rejected credential, and 0 for success.
+    /// The codes follow `DESIGN.md` §10.6: 2 for invalid input, 3 for a
+    /// missing or rejected credential, 5 for an unreachable modem, and 0 for
+    /// success.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -39,6 +41,7 @@ impl ExitStatus {
             Self::Failure => 1,
             Self::Usage => 2,
             Self::Authentication => 3,
+            Self::Network => 5,
         }
     }
 }
@@ -89,7 +92,10 @@ pub enum Command {
     },
 }
 
-/// Run one daemon command and return its exit status.
+/// Run one sync command and return its exit status.
+///
+/// `main` routes the default command to [`crate::daemon::run`], because the
+/// monitor loop needs the multi-thread runtime.
 ///
 /// # Errors
 ///
@@ -97,7 +103,13 @@ pub enum Command {
 pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     match &cli.command {
         Some(Command::Init { force }) => run_init(cli, *force, context),
-        None => run_startup(cli, context),
+        None => {
+            writeln!(
+                context.stderr,
+                "error: the monitor loop runs through the async daemon entry"
+            )?;
+            Ok(ExitStatus::Failure)
+        }
     }
 }
 
@@ -120,44 +132,6 @@ fn run_init(cli: &Cli, force: bool, context: &mut RunContext<'_>) -> io::Result<
             Ok(ExitStatus::Failure)
         }
     }
-}
-
-/// Run the startup prelude: config, validation, then the secret.
-fn run_startup(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(ExitStatus::Usage);
-    };
-    let loaded = match config::load_config(&path) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            writeln!(context.stderr, "error: {error}")?;
-            return Ok(ExitStatus::Usage);
-        }
-    };
-    if loaded.used_defaults {
-        writeln!(
-            context.stderr,
-            "warning: {} not found; using the built-in defaults",
-            path.display()
-        )?;
-    }
-    if let Err(error) = loaded.config.validate() {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(ExitStatus::Usage);
-    }
-    if let Err(error) = config::load_secret(context.env, cli.env_file.as_deref()) {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(ExitStatus::Authentication);
-    }
-    writeln!(
-        context.stderr,
-        "configuration valid; the monitor loop is not implemented yet"
-    )?;
-    Ok(ExitStatus::Success)
 }
 
 #[cfg(test)]

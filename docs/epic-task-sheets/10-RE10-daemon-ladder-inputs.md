@@ -7,8 +7,8 @@
 | Milestone | `M6` |
 | Size | M (6 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
-| Topic branch | `topic/re10-daemon-ladder-inputs` |
+| Status | `merged` |
+| Topic branch | `topic/re10-daemon-ladder-inputs` (deleted; squash `3613238`, PR #26) |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE10, §4 RE10, §4.0 (`RFR-66`, `RFR-67`); `PARITY.md` §6.1, §6.2; `DESIGN.md` §10.1–§10.5 |
 
 ## 1 Objective & outcome
@@ -248,10 +248,11 @@ No deployment. Artifacts land: config and secret (`config.rs`), probes (`probes.
 
 - [x] Each §6.2 row has a named unit test.
 - [x] The function is clock-free.
-- [x] `POST /v1/check` can call it without a modem (RT110).
+- [x] `decide` is callable without a modem (pure unit tests). The `POST /v1/check` endpoint that
+  will call it is RE12/RT111.
 
-Status line: `2026-12-06 — RE10 pending; pure decision only, no actuator.`
-Status line: `2026-12-08 — RE10 tasks RT95–RT100 green; 1152 unit / 260 functional / 1 doc test; 97.81 % lines / 94.23 % branches (unit+functional merged); Kani harness nightly-only; PR pending.`
+Status line: `2026-12-08 — RE10 merged as squash 3613238 (PR #26); 1152 unit / 260 functional / 1 doc test; 97.81 % lines / 94.23 % branches (unfiltered label; the CI-filtered number is in the PR); Kani harness written, nightly lane is RE15/RT123.`
+Status line: `2026-12-08 — RE11 Phase 0 audit correction: the link predicate now applies to an explicit interface name; the §6.2 counter clauses moved to §6.3; the TCP timeout claim narrowed to the unroutable no-panic proof.`
 
 ## 12 Open questions & risks
 

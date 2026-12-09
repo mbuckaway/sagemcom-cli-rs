@@ -21,6 +21,25 @@ pub enum WanOutcome {
     TransportError,
 }
 
+/// Map one WAN status string to its ladder outcome.
+///
+/// The status is trimmed and compared ASCII-case-insensitively: `"up"` is
+/// [`WanOutcome::Up`], `"down"` is [`WanOutcome::Down`], and every other
+/// value, including an empty one, is [`WanOutcome::Unknown`]. The unknown
+/// outcome does not count by itself; the site step still decides
+/// (`DESIGN.md` §10.2).
+#[must_use]
+pub fn outcome_from_status(status: &str) -> WanOutcome {
+    let status = status.trim();
+    if status.eq_ignore_ascii_case("up") {
+        WanOutcome::Up
+    } else if status.eq_ignore_ascii_case("down") {
+        WanOutcome::Down
+    } else {
+        WanOutcome::Unknown
+    }
+}
+
 /// Hold the four outcomes that one cycle observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LadderInput {

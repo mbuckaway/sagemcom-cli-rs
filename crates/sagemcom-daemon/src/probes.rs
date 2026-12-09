@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use if_addrs::IfAddr;
 use reqwest::Client;
+use sagemcom_api::BoxFuture;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
@@ -96,6 +97,12 @@ pub enum ProbeError {
         /// Set the builder message.
         message: String,
     },
+    /// Report that every site probe task died before returning a result.
+    #[error("no site probe returned a result: {message}")]
+    Task {
+        /// Set the join-error summary.
+        message: String,
+    },
 }
 
 /// Return whether any record satisfies the link predicate.
@@ -132,8 +139,9 @@ const fn is_link_local_v6(address: Ipv6Addr) -> bool {
 /// Return the link status of the configured interface.
 ///
 /// `"auto"` selects the first usable interface by name, because enumeration is
-/// sorted by name. An explicit name must exist and be up; any other result is
-/// [`LinkStatus::Down`], and the cycle is then skipped (`DESIGN.md` §10.4).
+/// sorted by name. An explicit name must exist and satisfy the same predicate;
+/// any other result is [`LinkStatus::Down`], and the cycle is then skipped
+/// (`DESIGN.md` §10.4).
 ///
 /// # Errors
 ///
@@ -162,10 +170,13 @@ fn auto_link(records: &[InterfaceRecord]) -> LinkStatus {
         .map_or(LinkStatus::Down, |_| LinkStatus::Up)
 }
 
-/// Return `Up` when the named interface exists and is up.
+/// Return `Up` when the named interface exists and satisfies the link predicate.
+///
+/// An explicit loopback or link-local-only interface reads as down, so the
+/// cycle is skipped instead of counting a modem failure (`DESIGN.md` §10.4).
 fn explicit_link(records: &[InterfaceRecord], interface: &str) -> LinkStatus {
     match records.iter().find(|record| record.name == interface) {
-        Some(record) if record.flags.contains(InterfaceFlags::UP) => LinkStatus::Up,
+        Some(record) if record_is_usable(record) => LinkStatus::Up,
         _ => LinkStatus::Down,
     }
 }
@@ -202,6 +213,67 @@ fn flags_of(interface: &if_addrs::Interface) -> InterfaceFlags {
     flags
 }
 
+/// Run the three probes that one cycle needs.
+///
+/// The daemon takes this trait so a test substitutes a recording probe set and
+/// never enumerates the host's interfaces or opens a socket. The real
+/// implementation is [`RealProbes`] (`DESIGN.md` §10.4-§10.5).
+pub trait Probes: Send {
+    /// Read the link status of the configured interface.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ProbeError::Enumeration`] when the operating system cannot
+    /// list the interfaces.
+    fn link(&self, interface: &str) -> Result<LinkStatus, ProbeError>;
+
+    /// Return whether the modem accepts a TCP connection before the timeout.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the probe mirrors the configured modem address and timeout"
+    )]
+    fn modem<'a>(&'a self, host: &'a str, port: u16, timeout: Duration) -> BoxFuture<'a, bool>;
+
+    /// Return whether at least one site answers with a status below 400.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ProbeError::Client`] when the shared HTTP client cannot be
+    /// built, or [`ProbeError::Task`] when no site probe task returned a
+    /// result. The caller counts neither as a site failure.
+    fn sites<'a>(
+        &'a self,
+        sites: &'a [String],
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<bool, ProbeError>>;
+}
+
+/// Run the probes against the host.
+///
+/// This is the production [`Probes`] implementation; every agent-run test
+/// replaces it with a recording fake, so no test dials a real host
+/// (`DESIGN.md` §15.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RealProbes;
+
+impl Probes for RealProbes {
+    fn link(&self, interface: &str) -> Result<LinkStatus, ProbeError> {
+        local_link(interface)
+    }
+
+    fn modem<'a>(&'a self, host: &'a str, port: u16, timeout: Duration) -> BoxFuture<'a, bool> {
+        Box::pin(tcp_reachable(host, port, timeout))
+    }
+
+    fn sites<'a>(
+        &'a self,
+        sites: &'a [String],
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<bool, ProbeError>> {
+        Box::pin(sites_ok(sites, timeout))
+    }
+}
+
 /// Return whether the host accepts a TCP connection before the timeout.
 ///
 /// A timeout, a refused connection or a name that does not resolve is `false`;
@@ -228,9 +300,10 @@ const fn response_ok(status: u16) -> bool {
 ///
 /// # Errors
 ///
-/// Return [`ProbeError::Client`] when the shared HTTP client cannot be built.
-/// That is a probe failure, not a site result, so the caller must not count it
-/// as an unreachable site.
+/// Return [`ProbeError::Client`] when the shared HTTP client cannot be built,
+/// or [`ProbeError::Task`] when every site probe task died without returning a
+/// result. Both are probe failures, not site results, so the caller must not
+/// count them as unreachable sites.
 pub async fn sites_ok(sites: &[String], timeout: Duration) -> Result<bool, ProbeError> {
     if sites.is_empty() {
         return Ok(false);
@@ -240,17 +313,36 @@ pub async fn sites_ok(sites: &[String], timeout: Duration) -> Result<bool, Probe
     for site in sites {
         probes.spawn(probe_site(client.clone(), site.clone(), timeout));
     }
+    drain_sites(probes).await
+}
+
+/// Return the site-step result from the drained probe tasks.
+///
+/// A task that returns `true` ends the step. A task that returns `false` is a
+/// site result; a task that dies without a result is logged and is not folded
+/// into a failed-site count. When no task returned a result every task died,
+/// which is a probe failure ([`ProbeError::Task`]), not "all sites failed".
+async fn drain_sites(mut probes: JoinSet<bool>) -> Result<bool, ProbeError> {
+    let mut results = 0_usize;
+    let mut failures = 0_usize;
     while let Some(joined) = probes.join_next().await {
         match joined {
             Ok(true) => return Ok(true),
             // The site answered with a failing status or a transport error;
             // another site may still succeed, so keep draining the set.
-            Ok(false) => {}
+            Ok(false) => results = results.saturating_add(1),
             // A JoinError means the probe task panicked or was aborted. That is
-            // a task death, not a site result, so it must not be folded into a
-            // failed-site count (there is no logging framework yet).
-            Err(_error) => {}
+            // a task death, not a site result.
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(%error, "a site probe task failed");
+            }
         }
+    }
+    if results == 0 {
+        return Err(ProbeError::Task {
+            message: format!("{failures} site probe tasks failed"),
+        });
     }
     Ok(false)
 }

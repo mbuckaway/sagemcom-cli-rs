@@ -21,14 +21,18 @@ clap = { workspace = true }
 dotenvy = { workspace = true }
 if-addrs = "=0.16.0"
 reqwest = { workspace = true }
+sagemcom-api = { path = "../sagemcom-api", version = "=0.1.0" }
 secrecy = "=0.10.3"
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -9,8 +9,8 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE8 are merged (RE8 at `07a8cdf`); RE10 is next on
-`topic/re10-daemon-ladder-inputs`. The three crates exist (`sagemcom-api`, `sagemcom-cli`,
+**Status:** Phase 4 (execution) — RE0–RE10 are merged (RE10 at `3613238`); RE11 is in progress on
+`topic/re11-daemon-runtime-policy` (the daemon runtime loop, policy and mocked reboot actuator). The three crates exist (`sagemcom-api`, `sagemcom-cli`,
 `sagemcom-daemon`); the cutover gate stays CLOSED until every in-scope row is `match` or a named
 `fixed`/exclusion (`PARITY.md` §8).
 
@@ -1347,11 +1347,13 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   error without counting a failure; three consecutive re-login failures exit 3. *Acceptance:* a mock
   client proves the exit codes and the no-count rule; no password is logged; the in-memory session is
   never the CLI cache (`DESIGN.md` §10.6). *RFR-67.* `tdd-rust-writer`.
-- **RT102 [PORT]** Scheduler, coalescing, signals and shutdown. Run a cycle on the interval under a
-  `try_lock` (skip a tick during a cycle), select on tick/watch/SIGTERM/SIGINT, cancel the in-flight
-  probe, `logout` with a 2 s cap, unlink the socket and exit 0 within the 8 s deadline. *Acceptance:*
-  a paused-time functional test proves no overlap; shutdown is asserted within the deadline; a
-  second signal still exits cleanly (`DESIGN.md` §3.4, §10.7). *RFR-67.* `tdd-rust-writer`.
+- **RT102 [PORT]** Scheduler, coalescing, signals and shutdown. Run a cycle on the interval with the
+  tick polled only between cycles (`MissedTickBehavior::Delay`, so a cycle never overlaps and a
+  missed tick is coalesced), select on tick/watch/SIGTERM/SIGINT, cancel the in-flight probe,
+  `logout` with a 2 s cap, and exit 0 within the 8 s deadline. The socket unlink is RE12's; the
+  shared cycle lock arrives with `POST /v1/check`. *Acceptance:* a paused-time functional test proves
+  no overlap; shutdown is asserted within the deadline; a second signal still exits cleanly
+  (`DESIGN.md` §3.4, §10.7). *RFR-67.* `tdd-rust-writer`.
 - **RT103 [PORT]** WAN step integration. Call `get_wan_status` with the API's 15 s timeout from the
   cycle; map `Up`/`Down`/`Unknown`/transport error to the ladder input; an unknown path is
   `Unknown`, not a failure. *Acceptance:* a mock client covers all four outcomes; a transport error
