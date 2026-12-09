@@ -1187,6 +1187,7 @@ dependencies = [
  "dotenvy",
  "hmac",
  "rand 0.9.5",
+ "reqwest",
  "sagemcom-api",
  "serde",
  "serde_json",

@@ -24,6 +24,8 @@ pub mod config;
 pub mod exit;
 pub mod output;
 
+pub use sagemcom_cli::daemon_client;
+
 use cli::{Cli, CliError, RunOutput, run};
 
 #[cfg(test)]
