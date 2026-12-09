@@ -127,7 +127,7 @@ pub struct CheckReport {
 
 /// Hold the state that a control request reports.
 ///
-/// This type is not the wire format: [`status_body`] renders the documented
+/// This type is not the wire format: `status_body` renders the documented
 /// `GET /v1/status` body, because it formats each timestamp at the edge.
 #[derive(Debug, Clone)]
 pub struct Status {
