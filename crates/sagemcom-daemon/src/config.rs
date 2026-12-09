@@ -879,18 +879,27 @@ fn merge_modem(target: &mut ModemSection, patch: &ModemPatch) {
 ///
 /// The template is written to a fresh file in the same directory, flushed,
 /// given mode 0644 and then renamed over the target, so a reader sees either
-/// the old file or the complete new one. The canonical comments replace any
-/// operator comments (`DESIGN.md` §11.2).
+/// the old file or the complete new one. A missing parent is created 0700, so
+/// a PUT works after a start on the built-in defaults. The canonical comments
+/// replace any operator comments (`DESIGN.md` §11.2).
 ///
 /// # Errors
 ///
-/// Return [`PersistError`] when the temporary file or the rename fails.
+/// Return [`PersistError`] when the parent, the temporary file or the rename
+/// fails.
 pub(crate) fn persist(path: &Path, config: &DaemonConfig) -> Result<(), PersistError> {
     let body = template(config);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|error| PersistError::new(parent, &error))?;
+    }
     let name = path.file_name().map_or_else(
         || "daemon.toml".to_owned(),
         |name| name.to_string_lossy().into_owned(),

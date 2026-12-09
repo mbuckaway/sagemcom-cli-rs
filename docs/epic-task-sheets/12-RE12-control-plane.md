@@ -266,17 +266,20 @@ config, check, reboot (mock), stop/error body, the integration suite.
 
 `RE12.P1` Exit:
 
-- [ ] An integration test asserts the mode bits and the stale/live distinction.
-- [ ] A second daemon on the same socket exits with a clear error.
-- [ ] No TCP listener exists.
+- [x] An integration test asserts the mode bits and the stale/live distinction
+  (`control_socket_lifecycle`).
+- [x] A second daemon on the same socket exits with a clear error. The library-level
+  `control::bind` live-socket refusal is tested; the process-level variant now also fails at bind
+  before login (bind precedes the login), and the operator can observe it in the runbook.
+- [x] No TCP listener exists (the epic `rg` and the suite assert a Unix socket).
 
 `RE12.P2` Exit:
 
-- [ ] Every §6.4 row has an in-gate test.
-- [ ] The reboot endpoint is mock-only.
-- [ ] The status body is UTC RFC 3339 without `chrono`.
+- [x] Every §6.4 row has an in-gate test (8/8 `match`, real UDS in a temp dir).
+- [x] The reboot endpoint is mock-only (the fake records zero calls on 400/409, one on 202).
+- [x] The status body is UTC RFC 3339 without `chrono` (pure formatter, five boundary tests).
 
-Status line: `2026-12-09 — RE12 in progress on topic/re12-control-plane; every reboot endpoint test is a mock.`
+Status line: `2026-12-09 — RE12 green; 1273 unit / 283 functional; eight §6.4 rows and the §6.3 manual-reboot row match; every /v1/reboot test is a mock; the live exercise is operator-only.`
 
 ## 12 Open questions & risks
 

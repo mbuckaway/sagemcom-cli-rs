@@ -1650,6 +1650,23 @@ fn test_config_put_socket_path_returns_restart_required_without_rebinding()
 }
 
 #[test]
+fn test_config_put_creates_a_missing_parent_directory() -> Result<(), Box<dyn Error>> {
+    // Arrange — a path whose parent does not exist yet.
+    let dir = TempDir::new()?;
+    let parent = dir.path().join("sagemcom");
+    let path = parent.join("daemon.toml");
+    let config = DaemonConfig::default();
+
+    // Act
+    persist(&path, &config)?;
+
+    // Assert — the parent is private and the file re-parses.
+    assert_eq!(fs::metadata(&parent)?.permissions().mode() & 0o077, 0);
+    assert_eq!(load_config(&path)?.config, config);
+    Ok(())
+}
+
+#[test]
 fn test_config_put_writes_atomically_and_keeps_the_canonical_template() -> Result<(), Box<dyn Error>>
 {
     // Arrange — a configuration whose values differ from the defaults.
