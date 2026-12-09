@@ -17,9 +17,9 @@ mod support;
 
 use support::{FakeModem, Fixture};
 
-/// Set the ten group subcommands that the root registers.
-const GROUP_NAMES: [&str; 10] = [
-    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+/// Set the ten oracle groups plus the daemon control group that the root registers.
+const GROUP_NAMES: [&str; 11] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
 ];
 
 /// Set the output flags that the root registers.
@@ -267,7 +267,7 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
 }
 
 #[test]
-fn test_cli_root_help_lists_ten_groups() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_root_help_lists_eleven_groups() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let mut command = Command::cargo_bin("sagemcom")?;
 

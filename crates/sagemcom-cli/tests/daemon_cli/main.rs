@@ -459,6 +459,126 @@ fn cli_daemon_status_non_object_body_exits_four() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn cli_daemon_status_forbidden_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a peer that the socket owner rejects is a typed 403.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"forbidden","message":"the peer is not the daemon owner"}}"#;
+    let state = serve_recording(&socket, 403, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "status", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("forbidden")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("the peer is not the daemon owner")
+    );
+    assert_eq!(state.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_status_internal_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a 500 is the daemon's typed internal error and is never retried.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"internal","message":"the daemon state is unavailable"}}"#;
+    let state = serve_recording(&socket, 500, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "status", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("internal")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("the daemon state is unavailable")
+    );
+    assert_eq!(state.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_status_malformed_body_exits_four() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a non-2xx body that is not the documented JSON is malformed.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 500, "not json")?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "status", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout.as_slice(), b"");
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("internal")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("daemon returned a malformed response")
+    );
+    assert_eq!(state.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_status_records_one_get() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — one invocation sends one request and never retries.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 200, r#"{"uptime_secs":12}"#)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "status", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let requests = state.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "GET" && request.path == "/v1/status")
+            .count(),
+        1
+    );
+    assert_eq!(requests.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
