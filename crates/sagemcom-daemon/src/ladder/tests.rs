@@ -6,7 +6,7 @@
 //! clock, performs no I/O and allocates nothing, so every case is a plain
 //! value.
 
-use super::{LadderInput, LadderOutcome, LinkStatus, WanOutcome, decide};
+use super::{LadderInput, LadderOutcome, LinkStatus, WanOutcome, decide, outcome_from_status};
 
 /// Build one input whose four steps are all up.
 fn all_up() -> LadderInput {
@@ -45,6 +45,57 @@ fn all_inputs() -> Vec<LadderInput> {
         .into_iter()
         .flat_map(inputs_for_link)
         .collect()
+}
+
+#[test]
+fn test_ladder_status_up_is_up() {
+    // Arrange — the live fixture carries `UP`.
+    let status = "up";
+
+    // Act
+    let outcome = outcome_from_status(status);
+
+    // Assert
+    assert_eq!(outcome, WanOutcome::Up);
+}
+
+#[test]
+fn test_ladder_status_down_is_down() {
+    // Arrange
+    let status = "down";
+
+    // Act
+    let outcome = outcome_from_status(status);
+
+    // Assert
+    assert_eq!(outcome, WanOutcome::Down);
+}
+
+#[test]
+fn test_ladder_status_unknown_is_unknown() {
+    // Arrange — a value the design does not name must not fail the cycle.
+    let status = "connecting";
+
+    // Act
+    let outcome = outcome_from_status(status);
+
+    // Assert
+    assert_eq!(outcome, WanOutcome::Unknown);
+}
+
+#[test]
+fn test_ladder_status_case_insensitive() {
+    // Arrange — the firmware may pad or upper-case the value.
+    let statuses = (" UP ", "Down");
+
+    // Act
+    let outcomes = (
+        outcome_from_status(statuses.0),
+        outcome_from_status(statuses.1),
+    );
+
+    // Assert
+    assert_eq!(outcomes, (WanOutcome::Up, WanOutcome::Down));
 }
 
 #[test]

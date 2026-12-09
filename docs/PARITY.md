@@ -743,7 +743,9 @@ The `--dry-run` reboot capture is safe because `run_write` returns before `clien
 **No agent — main session or subagent — may execute this test.** It is disruptive (the modem drops
 the link) and it is the only test that proves the must-have "reboot the modem" path against real
 hardware (`PINS.md:42-47`, `ARCHITECTURE.md:63`, `ADR-009`). The operator runs it once per release,
-outside CI.
+outside CI. The daemon-facing half is the same acceptance through `scripts/operator/daemon-acceptance.sh`
+(§6.7, `docs/runbooks/live-acceptance.md` §7); it too is unexecuted until every epic is complete and
+the operator is onsite.
 
 1. **Pre-state.** `get_device_info()` → record `up_time` and `reboot_count`; `get_wan_status()` →
    record `status`.
@@ -881,12 +883,12 @@ the pure `decide` and the three probes; the loop that runs a cycle is RE11, so n
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | Threshold: `consecutive_failures >= failure_threshold` → reboot; reset the counter to 0; enter cooldown | `DESIGN.md:629-633`, rule 7 `:608` | `policy.rs::decide` | `-P unit: policy_threshold_reboot` | semantic | unverified | Default 5 × 60 s ≈ 5 min of sustained failure. |
-| daemon | Cooldown: `now < cooldown_until` → no reboot; failures are logged but not counted; cooldown does not extend | `DESIGN.md:631-634`, rule 8 `:609` | `policy.rs::decide` | `-P unit: policy_cooldown_freeze` | semantic | unverified | A successful probe does not clear the cooldown (`DESIGN.md:634-635`). |
-| daemon | Rolling cap: count reboots with `now - t < 24 h`; `>= max_reboots_per_day` → no reboot | `DESIGN.md:631-633`, rule 9 `:610` | `policy.rs::window` | `-P unit: policy_cap_refuses` | semantic | unverified | The 13th reboot in the daemon's lifetime window is refused; the in-memory window is cleared on restart, so the cap is per daemon lifetime. |
-| daemon | Manual `POST /v1/reboot` ignores threshold and cooldown but is recorded in the rolling window and refused with 409 at the cap | `DESIGN.md:775-786` | `control.rs::reboot`; `policy.rs` | `-P integration: control_reboot_cap` | semantic | unverified | `confirm: true` is required; a stray `curl` cannot reboot. |
-| daemon | Kani: `decide` is total; a reboot is never returned while cooling down or at the cap; the counter stays within `0..=threshold` | `DESIGN.md:1034-1036` | `policy.rs` | `-P unit: policy_totality`; Kani harness | semantic | unverified | Kani is a separate nightly job, not the normal gate (`DESIGN.md:1040`). |
-| **Total** | **5 policy rows** | — | — | — | — | **0 match / 5 unverified** | The policy is the safety boundary; a false reboot is the worst failure. |
+| daemon | Threshold: `consecutive_failures >= failure_threshold` → reboot; reset the counter to 0; enter cooldown | `DESIGN.md:629-633`, rule 7 `:608` | `policy.rs::decide`; `policy.rs::Policy::record_reboot`; `daemon.rs::maybe_reboot` | `-P unit: policy_threshold_reboot`; `-P unit: daemon_reboot_after_threshold`; `-P functional: daemon_reboot_after_threshold` | semantic | match | Default 5 × 60 s ≈ 5 min of sustained failure. RE11's actuator is mock-only; the call count is asserted, never executed. |
+| daemon | Cooldown: `now < cooldown_until` → no reboot; failures are logged but not counted; cooldown does not extend | `DESIGN.md:631-634`, rule 8 `:609` | `policy.rs::decide`; `policy.rs::Policy::record_failure` | `-P unit: policy_cooldown_freeze`; `-P unit: test_policy_cooldown_not_extended`; `-P unit: test_policy_decide_returns_skipcooldown_at_threshold_while_cooling`; `-P functional: daemon_cooldown` | semantic | match | A successful probe does not clear the cooldown (`DESIGN.md:634-635`). A failure during the cooldown does not increment the counter. |
+| daemon | Rolling cap: count reboots with `now - t < 24 h`; `>= max_reboots_per_day` → no reboot | `DESIGN.md:631-633`, rule 9 `:610` | `policy.rs::decide`; `policy.rs::Policy::prune` | `-P unit: policy_cap_refuses`; `-P unit: test_policy_cap_prunes_older_than_24h`; `-P functional: daemon_cap` | semantic | match | The 13th reboot in the daemon's lifetime window is refused; the in-memory window is cleared on restart, so the cap is per daemon lifetime. |
+| daemon | Manual `POST /v1/reboot` ignores threshold and cooldown but is recorded in the rolling window and refused with 409 at the cap | `DESIGN.md:775-786` | `control.rs::reboot`; `policy.rs::request_manual` | `-P integration: control_reboot_cap` (RE12); policy half `-P unit: policy_manual_bypasses_threshold`; `-P unit: policy_manual_at_cap_refused` | semantic | unverified | The policy half is unit-tested in RE11; the endpoint is RE12/RT112. `confirm: true` is required; a stray `curl` cannot reboot. |
+| daemon | Kani: `decide` is total; a reboot is never returned while cooling down or at the cap; the counter stays within `0..=threshold` | `DESIGN.md:1034-1036` | `policy.rs` | `-P unit: policy_totality`; Kani `kani_policy_decide_total`; `kani_policy_no_reboot_while_cooling_or_at_cap` | semantic | unverified | The harnesses are written in RE11; the nightly lane that runs them is RE15/RT123, so this row cannot be `match` yet. |
+| **Total** | **5 policy rows** | — | — | — | — | **3 match / 2 unverified** | The policy is the safety boundary; a false reboot is the worst failure. Rows 4 and 5 wait on RE12 and RE15; their policy halves are unit-tested. |
 
 ### 6.4 Control plane
 
@@ -936,14 +938,15 @@ No shadow or scaling tier is used. The daemon is verified by:
 
 | Layer | Category | What it proves |
 |---|---|---|
-| Pure policy | `-P unit` | `decide` threshold/cooldown/cap, window pruning, totality; no clock needed. |
+| Pure policy | `-P unit` | `decide` threshold/cooldown/cap, window pruning, manual cap, totality; no clock needed. |
 | Config | `-P unit` + `-P functional` | Schema, defaults, validation, unknown-key rejection, password source, exit 3/5. |
-| Ladder | `-P unit` | Link skip, modem short-circuit, WAN down/unknown, sites all-fail, one failure per cycle. |
-| Daemon loop | `-P functional` | Paused time + mock probes; no overlap; shutdown path; no live modem. |
+| Ladder | `-P unit` | Link skip, modem short-circuit, WAN down/unknown, sites all-fail, one failure per cycle, status-string mapping. |
+| Daemon loop | `-P unit` + `-P functional` | Paused time + recording fakes; no overlap; shutdown within the deadline; re-login without a count; no live modem. The functional names are `daemon_no_reboot_on_link_down`, `daemon_reboot_after_threshold`, `daemon_cooldown`, `daemon_cap`, `daemon_no_overlap`, `daemon_shutdown_within_deadline`, `daemon_relogin_does_not_reset_threshold`. |
+| Operator guard | `-P functional` | `daemon-acceptance.sh` refuses `AGENT=1`, refuses a missing operator flag, and `--dry-run` invokes nothing. |
 | Control plane | `-P integration` | Real UDS, status/config/check/reboot/stop, permissions, stale-socket lifecycle. |
 | CLI daemon group | `-P integration` | CLI ↔ daemon over the UDS; mock daemon for reboot; no TCP. |
 | Service install | `-P functional` + operator smoke | Template rendering; operator install on macOS ARM and Linux. |
-| Live reboot | `-P smoke` | Operator-only; never CI; never an agent (`PINS.md:42-47`). |
+| Live reboot | `-P smoke` | Operator-only; never CI; never an agent (`PINS.md:42-47`). The daemon checklist is `scripts/operator/daemon-acceptance.sh` and stays unexecuted until every epic is complete and the operator is onsite. |
 
 **Self-spec cutover criterion:** every row in §6.1–§6.6 is `match`, the `-P unit`/`-P functional`/
 `-P integration` suites are green, the operator has installed the service on macOS ARM and Linux,
@@ -1109,7 +1112,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 | CLI raw-action primitives | 12 | 11 | 1 | 0 | 0 |
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
-| Daemon self-spec (§6) | 40 | 19 | 0 | 0 | 21 |
+| Daemon self-spec (§6) | 40 | 22 | 0 | 0 | 18 |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
@@ -1120,10 +1123,11 @@ leaves, 29 of the 30 §4.3 write leaves, the two §4.4 write gates and the §4.5
 epics are complete and the operator is onsite) + 12 API rows (the REST/PortMapping/WanStatus surface
 under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
 self-spec gate is separate and still **open**: RE10 promoted 18 of its 40 rows (`match`) on
-2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — and RE11's Phase 0 promoted the delivered §6.6 `init`
-row, leaving 21 (5 policy + 8 control + 6 CLI + 2 service) for RE11–RE13. The arithmetic:
+2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — RE11's Phase 0 promoted the delivered §6.6 `init` row,
+and RE11 promoted the three policy rows it could prove (threshold, cooldown, cap), leaving 18
+(2 policy + 8 control + 6 CLI + 2 service) for RE12–RE15. The arithmetic:
 156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1 for the CLI subtotal, and
-40 = 19 + 0 + 0 + 21 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
+40 = 22 + 0 + 0 + 18 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
 it is not a claim that the port is done.
 
 ---

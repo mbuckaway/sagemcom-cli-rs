@@ -194,28 +194,52 @@ it works this time".
 ## 7. The daemon path (same window, still operator-only)
 
 The daemon's `POST /v1/reboot` is a second reboot path and must be exercised once, after the manual
-path is green.
+path is green. **Do not run any part of this section until every epic is complete and you are onsite
+at the modem**; until then the daemon script refuses and no agent runs it.
+
+The wrapper is `scripts/operator/daemon-acceptance.sh`. It refuses `AGENT=1`, refuses `CI=1`,
+requires `--i-am-the-operator`, and refuses when no control socket exists. `--dry-run` prints the
+sequence and invokes nothing; run that first and keep the output.
 
 1. Start the daemon in the foreground with the release candidate and the real `daemon.toml`:
 
    ```sh
-   RUST_LOG=debug ./target/release/sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
+   RUST_LOG=info ./target/release/sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
    ```
 
-2. In another terminal:
+   Observe one cycle in the log (`the cycle recorded one failure`, `rebooting the modem`, or no
+   warning on success). The first interval is 60 s by default.
+
+2. In another terminal, capture the pre state:
 
    ```sh
    ./target/release/sagemcom daemon status
+   ./target/release/sagemcom wan -o json
+   ./target/release/sagemcom daemon check-now
+   ```
+
+   Record the pre-WAN status and the `reboot_count` from `status`.
+
+3. Exercise the daemon reboot path **once** (never retried):
+
+   ```sh
    ./target/release/sagemcom daemon reboot --yes
    ```
 
    Expect `202 accepted`. A `409` means the rolling 24 h cap refused it (or a cycle is busy);
    record which. A `400` means the confirmation was not sent — that is a bug in the CLI, not a reboot.
 
-3. Poll and verify exactly as in §5–§6.
+4. Poll and verify exactly as in §5–§6.
 
-4. Stop the daemon with Ctrl-C or `sagemcom daemon stop`. Do not leave the foreground daemon running
+5. Capture the post state — post-WAN status and the post `reboot_count` from `daemon status` — and
+   confirm the count moved by exactly one for this reboot.
+
+6. Stop the daemon with Ctrl-C or `sagemcom daemon stop`. Do not leave the foreground daemon running
    after the test.
+
+The full sequence with the same captures is what `scripts/operator/daemon-acceptance.sh
+--i-am-the-operator` runs; commit its redacted evidence directory (no session id, auth key, cnonce
+or cookie) with the manual transcript.
 
 If the cap is exhausted by the manual test plus earlier activity, do not raise `max_reboots_per_day`
 just to make the test pass. Record the cap refusal as evidence that the cap works, and either wait

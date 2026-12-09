@@ -8,8 +8,10 @@
 //! `"auto"` and the socket path has an empty parent.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::config::{ControlSection, DaemonConfig, DaemonSection, ModemSection, ProbesSection};
+use crate::policy::{Decision, PolicyConfig, decide_secs};
 
 /// Set the interface that skips the system lookup.
 const AUTO_INTERFACE: &str = "auto";
@@ -23,6 +25,10 @@ const SITE: &str = "https://example.com";
 const SOCKET: &str = "daemon.sock";
 /// Set the longest symbolic string the never-panics harness explores.
 const STRING_BOUND: usize = 16;
+/// Set the reboots that the policy harnesses can count.
+const HARNESS_REBOOTS: usize = 3;
+/// Set the reboot cap that the cap harness fills.
+const HARNESS_CAP: u32 = 3;
 
 /// Build one valid configuration with a single site.
 fn base_config() -> DaemonConfig {
@@ -123,4 +129,56 @@ fn config_validate_accepts_base_config() {
         base_config().validate().is_ok(),
         "the base configuration is valid",
     );
+}
+
+#[kani::proof]
+fn kani_policy_decide_total() {
+    // Arrange — every whole-second request the policy can see.
+    let now: u64 = kani::any();
+    let failures: u32 = kani::any();
+    let cooling: bool = kani::any();
+    let cooldown_until: Option<u64> = if cooling { Some(kani::any()) } else { None };
+    let reboot_secs: [u64; HARNESS_REBOOTS] = kani::any();
+    let cfg = PolicyConfig {
+        failure_threshold: kani::any(),
+        cooldown: Duration::ZERO,
+        max_reboots: kani::any(),
+    };
+
+    // Act
+    let decision = decide_secs(now, failures, cooldown_until, &reboot_secs, &cfg);
+
+    // Assert — the function is total and yields one of the four decisions.
+    kani::assert(
+        matches!(
+            decision,
+            Decision::None | Decision::Reboot | Decision::SkipCooldown | Decision::SkipCap
+        ),
+        "decide returns one of the four decisions",
+    );
+}
+
+#[kani::proof]
+fn kani_policy_no_reboot_while_cooling_or_at_cap() {
+    // Arrange — the threshold is met, then the cooldown or the cap applies.
+    let now: u64 = kani::any();
+    let until: u64 = kani::any();
+    let failures: u32 = kani::any();
+    let threshold: u32 = kani::any();
+    kani::assume(failures >= threshold);
+    let cfg = PolicyConfig {
+        failure_threshold: threshold,
+        cooldown: Duration::ZERO,
+        max_reboots: HARNESS_CAP,
+    };
+
+    // Act — a cooling policy with no reboot in the window.
+    kani::assume(now < until);
+    let cooling = decide_secs(now, failures, Some(until), &[0; HARNESS_REBOOTS], &cfg);
+    // Act — a policy at the cap with every reboot inside the window.
+    let capped = decide_secs(now, failures, None, &[now; HARNESS_REBOOTS], &cfg);
+
+    // Assert — neither state allows a reboot.
+    kani::assert(cooling != Decision::Reboot, "no reboot while cooling");
+    kani::assert(capped != Decision::Reboot, "no reboot at the cap");
 }

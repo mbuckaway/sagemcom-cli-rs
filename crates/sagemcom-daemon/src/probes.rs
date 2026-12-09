@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use if_addrs::IfAddr;
 use reqwest::Client;
+use sagemcom_api::BoxFuture;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
@@ -204,6 +205,66 @@ fn flags_of(interface: &if_addrs::Interface) -> InterfaceFlags {
         flags = flags.union(InterfaceFlags::LOOPBACK);
     }
     flags
+}
+
+/// Run the three probes that one cycle needs.
+///
+/// The daemon takes this trait so a test substitutes a recording probe set and
+/// never enumerates the host's interfaces or opens a socket. The real
+/// implementation is [`RealProbes`] (`DESIGN.md` §10.4-§10.5).
+pub trait Probes: Send {
+    /// Read the link status of the configured interface.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ProbeError::Enumeration`] when the operating system cannot
+    /// list the interfaces.
+    fn link(&self, interface: &str) -> Result<LinkStatus, ProbeError>;
+
+    /// Return whether the modem accepts a TCP connection before the timeout.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the probe mirrors the configured modem address and timeout"
+    )]
+    fn modem<'a>(&'a self, host: &'a str, port: u16, timeout: Duration) -> BoxFuture<'a, bool>;
+
+    /// Return whether at least one site answers with a status below 400.
+    ///
+    /// # Errors
+    ///
+    /// Return [`ProbeError::Client`] when the shared HTTP client cannot be
+    /// built, or [`ProbeError::Enumeration`] when a probe cannot run.
+    fn sites<'a>(
+        &'a self,
+        sites: &'a [String],
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<bool, ProbeError>>;
+}
+
+/// Run the probes against the host.
+///
+/// This is the production [`Probes`] implementation; every agent-run test
+/// replaces it with a recording fake, so no test dials a real host
+/// (`DESIGN.md` §15.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RealProbes;
+
+impl Probes for RealProbes {
+    fn link(&self, interface: &str) -> Result<LinkStatus, ProbeError> {
+        local_link(interface)
+    }
+
+    fn modem<'a>(&'a self, host: &'a str, port: u16, timeout: Duration) -> BoxFuture<'a, bool> {
+        Box::pin(tcp_reachable(host, port, timeout))
+    }
+
+    fn sites<'a>(
+        &'a self,
+        sites: &'a [String],
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<bool, ProbeError>> {
+        Box::pin(sites_ok(sites, timeout))
+    }
 }
 
 /// Return whether the host accepts a TCP connection before the timeout.

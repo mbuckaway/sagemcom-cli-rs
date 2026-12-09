@@ -1,8 +1,8 @@
 # Runbook — install and remove the `sagemcom-daemon` service
 
-**Status:** specification. The binary, the templates and the `install`/`uninstall` subcommands do not
-exist yet; they land with epic G (`DESIGN.md` §16.1). This runbook is written to be executed as soon
-as that PR merges.
+**Status:** specification. The binary and `init` exist and the monitor loop is implemented (RE11);
+the service templates and the `install`/`uninstall` subcommands land with RE13 (`DESIGN.md` §16.1).
+This runbook is written to be executed as soon as that PR merges.
 
 **Decides:** the platform payload paths, file modes, service definitions and the enable/disable
 commands for `sagemcom-daemon` on macOS ARM and on Linux ARM/x86.
@@ -123,18 +123,19 @@ call site (`DESIGN.md` §10.1).
 ### 2.4 Validate before installing the service
 
 Start the daemon **in the foreground** for one cycle and stop it with Ctrl-C. Startup validates the
-config, loads the secret, and logs in before the first ladder tick, so a bad field or a bad password
-fails here instead of inside a `KeepAlive` loop:
+config, loads the secret, and logs in before the first cycle, so a bad field or a bad password fails
+here instead of inside a `KeepAlive` loop:
 
 ```sh
-RUST_LOG=debug sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
-# wait for the login line and the first cycle result, then Ctrl-C
+RUST_LOG=info sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
+# the startup line appears after login; the first cycle result follows within the interval
 ```
 
-Exit codes: `2` invalid config (the message names the field), `3` missing or rejected password, `5`
-network. The foreground run is one cycle at most; stop it within a few seconds. Do not leave it
-running while you edit the service file, and do not run it on a machine where you do not want the
-ladder to observe and (after the threshold) reboot.
+Exit codes: `2` invalid config (the message names the field), `3` missing or rejected password or an
+auth failure, `5` network/protocol failure or a modem that cannot be used, `0` clean shutdown after
+Ctrl-C. The daemon logs out with a 2 s cap and exits within 8 s. Do not leave it running while you
+edit the service file, and do not run it on a machine where you do not want the ladder to observe
+and (after the threshold) reboot.
 
 ### 2.5 Render and enable the LaunchAgent
 

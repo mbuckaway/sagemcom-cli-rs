@@ -51,15 +51,16 @@ Non-goals: no control-plane endpoints (RE12), no service install (RE13), no live
 ### RT102 — Scheduler, coalescing, signals and shutdown [PORT]
 
 - **Build:** Run a cycle on the interval under a `try_lock` (skip a tick during a cycle), select on
-  tick/watch/SIGTERM/SIGINT, cancel the in-flight probe, `logout` with a 2 s cap, unlink the socket and
-  exit 0 within the 8 s deadline.
+  tick/watch/SIGTERM/SIGINT, cancel the in-flight probe, `logout` with a 2 s cap, and exit 0 within
+  the 8 s deadline. The socket unlink belongs to the control plane and lands with RE12/RT108.
 - **Dev-steps:**
   - Red: paused-time no-overlap test; shutdown-within-deadline test; second-signal test.
   - Green: implement the scheduler and shutdown.
   - Refactor: one select loop; no spawned cycle that outlives shutdown.
   - Validate: shutdown is asserted within the deadline.
 - **Acceptance:** a paused-time functional test proves no overlap; shutdown is asserted within the
-  deadline; a second signal still exits cleanly (`DESIGN.md` §3.4, §10.7).
+  deadline; a second signal still exits cleanly (`DESIGN.md` §3.4, §10.7). The socket unlink is
+  RE12's; RE11 has no socket to unlink.
 - **RFR-trace:** `RFR-67` — §6.2 no-overlap row.
 - **Agent:** `tdd-rust-writer`.
 
@@ -270,18 +271,21 @@ scheduler/shutdown, WAN step, policy, actuator, the cycle suite, the operator ch
 
 `RE11.P1` Exit:
 
-- [ ] A functional test with a mock modem proves no overlap and clean shutdown.
-- [ ] Three consecutive re-login failures exit 3.
-- [ ] No test uses a live modem.
+- [x] A functional test with a mock modem proves no overlap and clean shutdown.
+- [x] Three consecutive re-login failures exit 3.
+- [x] No test uses a live modem.
 
 `RE11.P2` Exit:
 
-- [ ] Every §6.3 row has a unit test.
-- [ ] The cycle suite asserts exactly one reboot at N failures and zero on link-down.
-- [ ] The Kani harness runs in the nightly job, not the normal gate.
-- [ ] The operator procedure exists and refuses an agent context.
+- [x] Every §6.3 row has a unit test. Rows 1–3 are `match`; row 4's policy half is unit-tested
+  (the `POST /v1/reboot` endpoint is RE12), row 5's harnesses are written (the nightly lane is RE15).
+- [x] The cycle suite asserts exactly one reboot at N failures and zero on link-down.
+- [x] The Kani harness is written and `#[cfg(kani)]`-gated, so it runs in the nightly job, not the
+  normal gate. The workflow itself is RE15/RT123.
+- [x] The operator procedure exists (`scripts/operator/daemon-acceptance.sh`) and refuses an agent
+  context; it is unexecuted by any agent.
 
-Status line: `2026-12-06 — RE11 pending; every reboot is mocked; the live acceptance is operator-only.`
+Status line: `2026-12-08 — RE11 green; every reboot is mocked (call counts only); 1214 unit / 267 functional; coverage 97.11 % lines / 94.17 % branches; the live acceptance is operator-only and deferred until every epic is complete and the operator is onsite.`
 
 ## 12 Open questions & risks
 

@@ -10,8 +10,8 @@
 
 /// Set the config unit-test source, checked for every named §6.1 test.
 const CONFIG_TESTS: &str = include_str!("config/tests.rs");
-/// Set the CLI unit-test source, checked for the named §6.1 startup test.
-const CLI_TESTS: &str = include_str!("cli/tests.rs");
+/// Set the daemon unit-test source, checked for the named §6.1 startup test.
+const DAEMON_TESTS: &str = include_str!("daemon/tests.rs");
 /// Set the probe unit-test source, checked for every named §6.2 test.
 const PROBES_TESTS: &str = include_str!("probes/tests.rs");
 /// Set the ladder unit-test source, checked for every named §6.2 test.
@@ -81,7 +81,7 @@ const CONFIG_ROWS: [ParityRow; 13] = [
         area: "password",
         tests: &[
             "test_config_missing_secret_exits_three",
-            "test_cli_startup_missing_secret_exits_three",
+            "test_daemon_startup_missing_secret_exits_three",
         ],
     },
 ];
@@ -143,7 +143,7 @@ fn rows_missing_tests(rows: &[ParityRow], sources: &[&str]) -> Vec<&'static str>
 #[test]
 fn test_parity_config_rows_have_named_tests() {
     // Arrange
-    let sources = [CONFIG_TESTS, CLI_TESTS];
+    let sources = [CONFIG_TESTS, DAEMON_TESTS];
 
     // Act
     let missing = rows_missing_tests(&CONFIG_ROWS, &sources);

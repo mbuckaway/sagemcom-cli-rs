@@ -8,8 +8,8 @@ use std::time::Duration;
 use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Ifv6Addr, Interface};
 
 use super::{
-    InterfaceFlags, InterfaceRecord, LinkStatus, group, link_up, local_link, response_ok,
-    select_link,
+    InterfaceFlags, InterfaceRecord, LinkStatus, Probes, RealProbes, group, link_up, local_link,
+    response_ok, select_link,
 };
 use crate::config::AUTO_INTERFACE;
 
@@ -440,6 +440,57 @@ async fn test_sites_ok_empty_sites_returns_false() {
 
     // Act
     let ok = super::sites_ok(&sites, Duration::from_millis(10))
+        .await
+        .expect("the empty list builds no client");
+
+    // Assert
+    assert!(!ok);
+}
+
+#[test]
+fn test_real_probes_link_unknown_interface_returns_down() {
+    // Arrange — the real adapter cannot find this interface on any host.
+    let probes = RealProbes;
+
+    // Act
+    let status = probes
+        .link("definitely-not-an-interface0")
+        .expect("the host lists its interfaces");
+
+    // Assert
+    assert_eq!(status, LinkStatus::Down);
+}
+
+#[tokio::test]
+async fn test_real_probes_modem_loopback_listener_returns_true() {
+    // Arrange — a loopback listener stands in for the modem port.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind a loopback listener");
+    let port = listener
+        .local_addr()
+        .expect("read the loopback address")
+        .port();
+    let probes = RealProbes;
+
+    // Act
+    let reachable = probes
+        .modem("127.0.0.1", port, Duration::from_secs(1))
+        .await;
+
+    // Assert
+    assert!(reachable);
+}
+
+#[tokio::test]
+async fn test_real_probes_sites_empty_list_returns_false() {
+    // Arrange
+    let probes = RealProbes;
+    let sites: Vec<String> = Vec::new();
+
+    // Act
+    let ok = probes
+        .sites(&sites, Duration::from_millis(10))
         .await
         .expect("the empty list builds no client");
 

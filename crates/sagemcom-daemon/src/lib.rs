@@ -5,13 +5,16 @@
 
 //! Monitor a Sagemcom modem and reboot it after repeated connection failures.
 //!
-//! The crate holds the strict `daemon.toml` schema, the password loader and the
-//! operator `init` command. The monitor loop and the control plane arrive in
-//! later epics, so `cli::run` stops after it checks the startup inputs.
+//! The crate holds the strict `daemon.toml` schema, the password loader, the
+//! operator `init` command, the modem-client seam and the monitor loop. The
+//! control plane arrives in a later epic.
 
 pub mod cli;
+pub mod client;
 pub mod config;
+pub mod daemon;
 pub mod ladder;
+pub mod policy;
 pub mod probes;
 
 #[cfg(kani)]
