@@ -20,10 +20,10 @@ use super::{
     DdnsSetOptions, DhcpSetOptions, DiagProbe, GUARDED_METHODS, PortfwAddOptions, PreviewSecrets,
     RPC_GUARDED_METHODS, WifiRadioSetOptions, WifiSetOptions, WriteGate, WriteKind, accounts_rows,
     action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in,
-    daemon_config_patch, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
-    dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
-    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row,
-    factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    daemon_config_patch, daemon_reboot_preview, ddns_row, ddns_set_actions, describe_row,
+    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
+    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
+    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
     firewall_ping_action, firewall_row, host_ipv4, host_phys_address, host_row, host_uid,
     hosts_read_options, info_row, interface_reference, interface_uid_xpath, is_ipv4_literal,
     is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value,
@@ -206,6 +206,25 @@ fn test_daemon_object_array_is_malformed() {
 
     // Assert
     assert_eq!(value, Err(CliError::Daemon(DaemonError::Malformed)));
+}
+
+#[test]
+fn test_daemon_reboot_preview_shape() {
+    // Act
+    let preview = daemon_reboot_preview();
+
+    // Assert
+    assert_eq!(
+        preview,
+        json!({
+            "dry_run": true,
+            "request": {
+                "method": "POST",
+                "path": "/v1/reboot",
+                "body": {"confirm": true}
+            }
+        })
+    );
 }
 
 // --------------------------------------------------- daemon stop socket wait
@@ -3150,13 +3169,13 @@ const GROUP_NAMES: [&str; 11] = [
     "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
 ];
 
-/// Set the five daemon leaves that this epic registers. The `reboot` leaf
-/// arrives with its own task and extends this list.
-const DAEMON_LEAVES: [&str; 5] = [
+/// Set the six daemon leaves that this epic registers.
+const DAEMON_LEAVES: [&str; 6] = [
     "daemon status",
     "daemon config show",
     "daemon config set",
     "daemon check-now",
+    "daemon reboot",
     "daemon stop",
 ];
 

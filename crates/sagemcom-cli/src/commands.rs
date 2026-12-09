@@ -4562,6 +4562,8 @@ const DAEMON_STATUS_PATH: &str = "/v1/status";
 const DAEMON_CONFIG_PATH: &str = "/v1/config";
 /// Set the daemon check path (`DESIGN.md` §11.2).
 const DAEMON_CHECK_PATH: &str = "/v1/check";
+/// Set the daemon reboot path (`DESIGN.md` §11.2).
+const DAEMON_REBOOT_PATH: &str = "/v1/reboot";
 /// Set the daemon stop path (`DESIGN.md` §11.2).
 const DAEMON_STOP_PATH: &str = "/v1/stop";
 /// Set the interval between two stop socket polls.
@@ -4574,6 +4576,9 @@ const STOP_SOCKET_CAP: Duration = Duration::from_secs(5);
 /// the daemon's bug (`DESIGN.md` §11.2).
 const STOP_SOCKET_WARNING: &str =
     "warning: the daemon socket is still present after the stop; the daemon may still be draining";
+/// Require explicit confirmation for a daemon reboot (`DESIGN.md` §11.2).
+const REBOOT_CONFIRMATION_MESSAGE: &str =
+    "daemon reboot is destructive; re-run with --yes (or --dry-run to preview)";
 
 /// Select how one `daemon.toml` value coerces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4674,6 +4679,54 @@ pub(crate) async fn run_daemon_check_now(
     let client = daemon_client(context, socket)?;
     let value = client.post_empty(DAEMON_CHECK_PATH).await?;
     render_daemon_object(value, context)
+}
+
+/// Run `daemon reboot`.
+///
+/// Print the planned request and send nothing on `--dry-run`. Otherwise,
+/// require `--yes` before any socket discovery, then post exactly one
+/// `{"confirm":true}` body and render the accepted object (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return [`CliError::Confirmation`] without `--yes`, then the discovery,
+/// transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_reboot(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    if context.global.dry_run {
+        return finish(&daemon_reboot_preview(), Vec::new(), context.options);
+    }
+    if !context.global.yes {
+        return Err(CliError::Confirmation {
+            message: REBOOT_CONFIRMATION_MESSAGE.to_owned(),
+            actions: None,
+        });
+    }
+    let client = daemon_client(context, socket)?;
+    let value = client
+        .post_json(DAEMON_REBOOT_PATH, &daemon_reboot_body())
+        .await?;
+    render_daemon_object(value, context)
+}
+
+/// Build the confirmed reboot request body (`DESIGN.md` §11.2).
+fn daemon_reboot_body() -> Value {
+    json!({"confirm": true})
+}
+
+/// Build the `daemon reboot --dry-run` preview (`DESIGN.md` §11.2).
+#[must_use]
+pub(crate) fn daemon_reboot_preview() -> Value {
+    json!({
+        "dry_run": true,
+        "request": {
+            "method": "POST",
+            "path": DAEMON_REBOOT_PATH,
+            "body": daemon_reboot_body(),
+        }
+    })
 }
 
 /// Run `daemon stop`.

@@ -1362,7 +1362,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 85] = [
+const COMMAND_TREE_NAMES: [&str; 86] = [
     "host",
     "wifi",
     "dhcp",
@@ -1377,6 +1377,7 @@ const COMMAND_TREE_NAMES: [&str; 85] = [
     "daemon",
     "status",
     "check-now",
+    "reboot",
     "stop",
     "config",
     "get",

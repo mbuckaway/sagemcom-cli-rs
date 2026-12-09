@@ -446,6 +446,9 @@ pub enum DaemonCommand {
     /// Run one health check cycle now.
     #[command(about = "Run one health check cycle now and return its result.")]
     CheckNow,
+    /// Reboot the router through the daemon.
+    #[command(about = "Reboot the router through the daemon (needs --yes).")]
+    Reboot,
     /// Stop the daemon.
     #[command(about = "Stop the daemon and wait for its socket to disappear.")]
     Stop,
@@ -1509,6 +1512,9 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
             },
             DaemonCommand::CheckNow => {
                 crate::commands::run_daemon_check_now(context, socket.as_deref()).await
+            }
+            DaemonCommand::Reboot => {
+                crate::commands::run_daemon_reboot(context, socket.as_deref()).await
             }
             DaemonCommand::Stop => {
                 crate::commands::run_daemon_stop(context, socket.as_deref()).await

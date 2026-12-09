@@ -222,6 +222,7 @@ fn serve_recording_with(
                 .route("/v1/status", get(record))
                 .route("/v1/config", get(record).put(record))
                 .route("/v1/check", post(record))
+                .route("/v1/reboot", post(record))
                 .route("/v1/stop", post(record_stop))
                 .with_state(served);
             let _ = axum::serve(listener, app).await;
@@ -1007,6 +1008,189 @@ fn cli_daemon_stop() -> Result<(), Box<dyn std::error::Error>> {
         }]
     );
     assert!(!socket.exists());
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_confirm() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a confirmed reboot posts the exact body and renders the 202 object.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "reboot",
+            "--yes",
+            "--socket",
+            socket_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value, json!({"accepted": true}));
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/reboot".to_owned(),
+            body: r#"{"confirm":true}"#.to_owned(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_without_yes_exits_six_no_request() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the destructive gate precedes every request.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "reboot", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(6));
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("confirmation_required")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("daemon reboot is destructive; re-run with --yes (or --dry-run to preview)")
+    );
+    assert_eq!(state.requests(), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_dry_run_sends_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the preview precedes discovery, so the missing socket is never
+    // resolved and the running fake daemon records no request.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
+    let missing = dir.path().join("missing.sock");
+    let missing_text = missing.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "reboot",
+            "--dry-run",
+            "--socket",
+            missing_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"dry_run\":true,\"request\":{\"method\":\"POST\",\"path\":\"/v1/reboot\",\"body\":{\"confirm\":true}}}\n"
+    );
+    assert_eq!(state.requests(), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_busy_exits_four_once() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a busy cycle is the daemon's typed error and is never retried.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"busy","message":"a check cycle is already running"}}"#;
+    let state = serve_recording(&socket, 409, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "reboot",
+            "--yes",
+            "--socket",
+            socket_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("busy")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("a check cycle is already running")
+    );
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/reboot".to_owned(),
+            body: r#"{"confirm":true}"#.to_owned(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_cap_exits_four_once() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a reboot at the daily cap is the daemon's typed error and is
+    // never retried.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"cap","message":"the daily reboot cap is reached"}}"#;
+    let state = serve_recording(&socket, 409, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "reboot",
+            "--yes",
+            "--socket",
+            socket_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("cap")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("the daily reboot cap is reached")
+    );
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/reboot".to_owned(),
+            body: r#"{"confirm":true}"#.to_owned(),
+        }]
+    );
     Ok(())
 }
 
