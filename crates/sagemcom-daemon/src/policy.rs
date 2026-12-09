@@ -133,7 +133,8 @@ impl Policy {
     }
 
     /// Return the time the cooldown has left.
-    fn cooldown_remaining(&self, now: Instant) -> Duration {
+    #[must_use]
+    pub(crate) fn cooldown_remaining(&self, now: Instant) -> Duration {
         self.cooldown_until
             .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
     }

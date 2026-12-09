@@ -24,6 +24,7 @@ reqwest = { workspace = true }
 sagemcom-api = { path = "../sagemcom-api", version = "=0.1.0" }
 secrecy = "=0.10.3"
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
