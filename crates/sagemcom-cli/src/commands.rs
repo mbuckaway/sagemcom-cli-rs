@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use clap::CommandFactory;
 use sagemcom_api::{
@@ -32,6 +33,7 @@ use crate::cli::{
     BuiltClient, Cli, CliError, RunContext, RunOutput, ValueKind, build_client, clear_cache,
     clears_cache, finish, save_session,
 };
+use crate::daemon_client::{DaemonClient, DaemonError};
 use crate::output;
 
 /// Set the aggregate device-information xpath (`cli.py:531,572`).
@@ -4552,6 +4554,302 @@ impl Session {
             Err(error) => Err(self.fail(error)),
         }
     }
+}
+
+/// Set the daemon status path (`DESIGN.md` §11.2).
+const DAEMON_STATUS_PATH: &str = "/v1/status";
+/// Set the daemon configuration path (`DESIGN.md` §11.2).
+const DAEMON_CONFIG_PATH: &str = "/v1/config";
+/// Set the daemon check path (`DESIGN.md` §11.2).
+const DAEMON_CHECK_PATH: &str = "/v1/check";
+/// Set the daemon reboot path (`DESIGN.md` §11.2).
+const DAEMON_REBOOT_PATH: &str = "/v1/reboot";
+/// Set the daemon stop path (`DESIGN.md` §11.2).
+const DAEMON_STOP_PATH: &str = "/v1/stop";
+/// Set the interval between two stop socket polls.
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Cap the wait for a stopped daemon to unlink its socket.
+const STOP_SOCKET_CAP: Duration = Duration::from_secs(5);
+/// Warn when a stopped daemon still holds its socket after the cap.
+///
+/// The stop was accepted, so the CLI exits 0; a daemon that never unlinks is
+/// the daemon's bug (`DESIGN.md` §11.2). The message is bare like every other
+/// run warning; `main` writes each one verbatim.
+const STOP_SOCKET_WARNING: &str =
+    "the daemon socket is still present after the stop; the daemon may still be draining";
+/// Require explicit confirmation for a daemon reboot (`DESIGN.md` §11.2).
+const REBOOT_CONFIRMATION_MESSAGE: &str =
+    "daemon reboot is destructive; re-run with --yes (or --dry-run to preview)";
+
+/// Select how one `daemon.toml` value coerces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DaemonValueKind {
+    /// Parse an integer.
+    Integer,
+    /// Keep the text verbatim.
+    Text,
+    /// Split a comma-separated list.
+    List,
+}
+
+/// Map each writable `daemon.toml` key to its section, field and value kind.
+///
+/// The daemon owns the schema and validates the values. This table covers the
+/// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
+const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 11] = [
+    ("daemon", "interval_secs", DaemonValueKind::Integer),
+    ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
+    ("daemon", "failure_threshold", DaemonValueKind::Integer),
+    ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
+    ("daemon", "max_reboots_per_day", DaemonValueKind::Integer),
+    ("daemon", "interface", DaemonValueKind::Text),
+    ("probes", "sites", DaemonValueKind::List),
+    ("modem", "host", DaemonValueKind::Text),
+    ("modem", "user", DaemonValueKind::Text),
+    ("modem", "port", DaemonValueKind::Integer),
+    ("control", "socket_path", DaemonValueKind::Text),
+];
+
+/// Run `daemon status`.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_status(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.get(DAEMON_STATUS_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Run `daemon config show`.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_config_show(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.get(DAEMON_CONFIG_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Hold one `daemon config set` key and value.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DaemonSetArgs<'a> {
+    /// Set the dotted key.
+    pub(crate) key: &'a str,
+    /// Set the new value.
+    pub(crate) value: &'a str,
+}
+
+/// Run `daemon config set`.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] for a key outside the schema or a value that
+/// fails its coercion, then the discovery, transport, response, malformed or
+/// pipeline error.
+pub(crate) async fn run_daemon_config_set(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+    set: DaemonSetArgs<'_>,
+) -> Result<RunOutput, CliError> {
+    let patch = daemon_config_patch(set.key, set.value)?;
+    let client = daemon_client(context, socket)?;
+    let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
+    render_daemon_object(response, context)
+}
+
+/// Run `daemon check-now`.
+///
+/// Send exactly one request. A busy (409) or modem (502) failure is the
+/// daemon's typed error and is never retried (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_check_now(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.post_empty(DAEMON_CHECK_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Run `daemon reboot`.
+///
+/// Print the planned request and send nothing on `--dry-run`. Otherwise,
+/// require `--yes` before any socket discovery, then post exactly one
+/// `{"confirm":true}` body and render the accepted object (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return [`CliError::Confirmation`] without `--yes`, then the discovery,
+/// transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_reboot(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    if context.global.dry_run {
+        return finish(&daemon_reboot_preview(), Vec::new(), context.options);
+    }
+    if !context.global.yes {
+        return Err(CliError::Confirmation {
+            message: REBOOT_CONFIRMATION_MESSAGE.to_owned(),
+            actions: None,
+        });
+    }
+    let client = daemon_client(context, socket)?;
+    let value = client
+        .post_json(DAEMON_REBOOT_PATH, &daemon_reboot_body())
+        .await?;
+    render_daemon_object(value, context)
+}
+
+/// Build the confirmed reboot request body (`DESIGN.md` §11.2).
+fn daemon_reboot_body() -> Value {
+    json!({"confirm": true})
+}
+
+/// Build the `daemon reboot --dry-run` preview (`DESIGN.md` §11.2).
+#[must_use]
+pub(crate) fn daemon_reboot_preview() -> Value {
+    json!({
+        "dry_run": true,
+        "request": {
+            "method": "POST",
+            "path": DAEMON_REBOOT_PATH,
+            "body": daemon_reboot_body(),
+        }
+    })
+}
+
+/// Run `daemon stop`.
+///
+/// Render the accepted stop, then wait for the daemon to unlink its socket. A
+/// socket that outlives the cap adds one warning, because the stop was
+/// accepted and the CLI does not fail it (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_stop(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let path = client.socket_path().to_path_buf();
+    let response = client.post_empty(DAEMON_STOP_PATH).await?;
+    let value = require_daemon_object(response)?;
+    let output = finish(&value, Vec::new(), context.options)?;
+    if wait_for_socket_gone(&path, STOP_SOCKET_CAP).await {
+        return Ok(output);
+    }
+    Ok(RunOutput {
+        text: output.text,
+        warnings: vec![STOP_SOCKET_WARNING.to_owned()],
+    })
+}
+
+/// Wait for one daemon socket path to disappear.
+///
+/// Poll every [`STOP_POLL_INTERVAL`] until the path is gone or `cap` elapses.
+/// Return `true` when the path is gone and `false` at the cap. The sleep is
+/// async so the current-thread runtime is never blocked.
+pub(crate) async fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if !path.exists() {
+            return true;
+        }
+        let remaining = cap.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(remaining.min(STOP_POLL_INTERVAL)).await;
+    }
+}
+
+/// Build the one-key `/v1/config` body from one dotted key and value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the key is outside the `daemon.toml` schema
+/// or the value fails the key's coercion.
+fn daemon_config_patch(key: &str, value: &str) -> Result<Value, CliError> {
+    let (section, field) = key
+        .split_once('.')
+        .ok_or_else(|| CliError::Usage(format!("daemon config key must be section.key: {key}")))?;
+    let Some((_, _, kind)) = DAEMON_CONFIG_KEYS
+        .iter()
+        .find(|(known_section, known_field, _)| *known_section == section && *known_field == field)
+    else {
+        return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
+    };
+    let coerced = daemon_config_value(key, *kind, value)?;
+    let mut section_value = Map::new();
+    section_value.insert(field.to_owned(), coerced);
+    let mut patch = Map::new();
+    patch.insert(section.to_owned(), Value::Object(section_value));
+    Ok(Value::Object(patch))
+}
+
+/// Coerce one `daemon.toml` value by its key's kind.
+fn daemon_config_value(key: &str, kind: DaemonValueKind, value: &str) -> Result<Value, CliError> {
+    match kind {
+        DaemonValueKind::Integer => value
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| CliError::Usage(format!("value for {key} must be an integer"))),
+        DaemonValueKind::Text => Ok(Value::String(value.to_owned())),
+        DaemonValueKind::List => daemon_sites_value(key, value),
+    }
+}
+
+/// Split one comma-separated site list and reject an empty entry.
+fn daemon_sites_value(key: &str, value: &str) -> Result<Value, CliError> {
+    let sites: Vec<&str> = value.split(',').collect();
+    if sites.iter().any(|site| site.is_empty()) {
+        return Err(CliError::Usage(format!(
+            "value for {key} has an empty list entry"
+        )));
+    }
+    Ok(Value::Array(
+        sites
+            .into_iter()
+            .map(|site| Value::String(site.to_owned()))
+            .collect(),
+    ))
+}
+
+/// Keep one JSON object or reject any other shape.
+fn require_daemon_object(value: Value) -> Result<Value, CliError> {
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(CliError::Daemon(DaemonError::Malformed))
+    }
+}
+
+/// Build one daemon client from the flag, the config file and the platform.
+fn daemon_client(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<DaemonClient, CliError> {
+    let socket = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
+    Ok(DaemonClient::new(socket, context.global.duration())?)
+}
+
+/// Render one daemon JSON object.
+fn render_daemon_object(value: Value, context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let value = require_daemon_object(value)?;
+    finish(&value, Vec::new(), context.options)
 }
 
 #[cfg(test)]

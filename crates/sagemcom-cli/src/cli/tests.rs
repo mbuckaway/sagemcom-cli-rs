@@ -10,12 +10,12 @@ use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportE
 use serde_json::json;
 
 use super::{
-    Cli, CliError, Command as CliCommand, DdnsCommand, DhcpCommand, DiagCommand, DmzCommand,
-    FirewallCommand, Format, GlobalArgs, HiddenValue, HostCommand, LedsMode, NO_PASSWORD,
-    PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand, WifiCommand,
-    build_client_with_cache_dir, build_transport, clear_cache, clears_cache, client_config, finish,
-    flag_pair, output_options, parse_firewall_level, parse_proto, resolve_config, run,
-    save_session, split_fields,
+    Cli, CliError, Command as CliCommand, DaemonCommand, DaemonConfigCommand, DdnsCommand,
+    DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs, HiddenValue,
+    HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand,
+    WifiCommand, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
+    client_config, finish, flag_pair, output_options, parse_firewall_level, parse_proto,
+    resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::{Config, ConfigFlags};
@@ -122,6 +122,93 @@ fn test_cli_command_definition_is_valid() {
 
     // Assert
     assert_eq!(name, "sagemcom");
+}
+
+#[test]
+fn test_cli_daemon_socket_before_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "daemon", "--socket", "/tmp/d.sock", "status"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Daemon {
+            socket: Some(socket),
+            command: DaemonCommand::Status,
+        } if socket.as_path() == Path::new("/tmp/d.sock")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_daemon_socket_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "daemon", "status", "--socket", "/tmp/d.sock"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Daemon {
+            socket: Some(socket),
+            command: DaemonCommand::Status,
+        } if socket.as_path() == Path::new("/tmp/d.sock")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_daemon_config_set_parses_key_and_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "daemon",
+        "config",
+        "set",
+        "daemon.interval_secs",
+        "45",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Daemon {
+            socket: None,
+            command: DaemonCommand::Config {
+                command: DaemonConfigCommand::Set { key, value },
+            },
+        } if key == "daemon.interval_secs" && value == "45"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_daemon_config_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "daemon", "config", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Daemon {
+            socket: None,
+            command: DaemonCommand::Config {
+                command: DaemonConfigCommand::Show,
+            },
+        }
+    ));
+    Ok(())
 }
 
 #[test]
@@ -1275,7 +1362,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 80] = [
+const COMMAND_TREE_NAMES: [&str; 86] = [
     "host",
     "wifi",
     "dhcp",
@@ -1286,6 +1373,13 @@ const COMMAND_TREE_NAMES: [&str; 80] = [
     "ddns",
     "diag",
     "system",
+    // RE9 registers the daemon group, its top-level leaves and its `config` group.
+    "daemon",
+    "status",
+    "check-now",
+    "reboot",
+    "stop",
+    "config",
     "get",
     "tree",
     "describe",

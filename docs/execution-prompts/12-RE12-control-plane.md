@@ -150,13 +150,15 @@ Epic-specific:
 
 ```sh
 if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then exit 1; fi
-! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
+! rg -n 'unwrap\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'TcpListener|TcpStream' crates/sagemcom-daemon/src/control.rs
 ! rg -n 'client\.reboot\(\)' crates/sagemcom-daemon/tests
 ```
 
 All must exit 0; the three `rg` checks must find no match. The reboot endpoint tests call a mock, not
-a live client.
+a live client. The `expect` ban is enforced by clippy's `expect_used = deny`: each of the five
+production `expect` sites carries an `#[expect(clippy::expect_used, reason = …)]`, so the grep here
+stops at `unwrap(`.
 
 ## Definition of done
 

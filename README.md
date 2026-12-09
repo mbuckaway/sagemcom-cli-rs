@@ -6,8 +6,9 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE11 merged; RE12 in progress — the daemon has config, probes, the pure ladder, the
-> runtime loop/policy/mocked actuator, and the Unix-socket control plane is landing.**
+> **Status: RE12 merged; RE9 in progress — the daemon has config, probes, the pure ladder, the
+> runtime loop/policy/mocked actuator and the Unix-socket control plane, and the CLI daemon group is
+> landing.**
 > The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
 > reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
@@ -73,8 +74,10 @@ On success the command writes compact JSON plus one newline to stdout and exits 
 writes a `{"error":{...}}` envelope to stderr and exits with a mapped code (for example, 3 for an
 authentication failure and 5 for a transport failure).
 
-The subcommands are the read and write leaves listed above, plus `sagemcom login` and
-`sagemcom logout`. The global flags are `--host`, `--user`, `--password`, `--output`, `--config`,
+The subcommands are the read and write leaves listed above, plus `sagemcom login`,
+`sagemcom logout`, and the `sagemcom daemon` group (`status`, `config show`, `config set`,
+`check-now`, `reboot`, `stop`), which drives a running `sagemcom-daemon` over its Unix socket
+(`docs/DESIGN.md` §11). The global flags are `--host`, `--user`, `--password`, `--output`, `--config`,
 `--env-file`, `--ca-cert` and `--insecure`. The `-o` selector accepts `json` (default), `pretty`,
 `jsonl`, `tsv` and `raw`. Settings resolve from flags, then the environment, then `.env`, then
 `cli.toml`, then the defaults (`192.168.1.1` and `admin`). `login` writes the session to the XDG
@@ -92,7 +95,8 @@ and the operator is onsite.
 
 `sagemcom-daemon` owns the strict `daemon.toml` schema and validation, the secret loader and
 `init`, the local-link/TCP/site probes, the pure ladder `decide`, the monitor loop with its policy
-and reboot actuator (RE11), and — landing in RE12 — the Unix-socket control plane. The loop logs in
+and reboot actuator (RE11), and the Unix-socket control plane (RE12). The `sagemcom daemon` group
+drives it from the CLI (RE9). The loop logs in
 once, runs one cycle per interval without overlap, re-logs in on a session error, and can reboot the
 modem when its policy allows; no agent-run test reboots anything.
 

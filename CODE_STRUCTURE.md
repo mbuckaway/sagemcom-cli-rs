@@ -10,8 +10,9 @@ crates/
   sagemcom-api/       lib — async Sagemcom/XMO client: transport (reqwest), auth (md5/sha512/rest),
                       models (serde), errors (thiserror), session, ApiMode auto-detect, typed
                       methods + the low-level action primitive, get_wan_status().
-  sagemcom-cli/       bin `sagemcom` — clap commands, output renderer, exit codes, config,
-                      session cache, `sagemcom daemon` control-plane client.
+  sagemcom-cli/       lib + bin `sagemcom` — clap commands, output renderer, exit codes, config,
+                      session cache, `sagemcom daemon` control-plane client. The lib exposes only
+                      `daemon_client` so the integration suite can build the UDS client.
   sagemcom-daemon/    bin `sagemcom-daemon` — connectivity ladder + modem reboot + local axum
                       control plane over a Unix socket + launchd/systemd install.
 ```

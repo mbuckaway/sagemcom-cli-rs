@@ -7,6 +7,9 @@
 //! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
 //! the value parser and the destructive gate without any HTTP request.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use sagemcom_api::{
     Action, ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address,
     WanIpv6Prefix, WanStats, WanStatus, WireError,
@@ -16,23 +19,25 @@ use serde_json::{Value, json};
 use super::{
     DdnsSetOptions, DhcpSetOptions, DiagProbe, GUARDED_METHODS, PortfwAddOptions, PreviewSecrets,
     RPC_GUARDED_METHODS, WifiRadioSetOptions, WifiSetOptions, WriteGate, WriteKind, accounts_rows,
-    action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in, ddns_row,
-    ddns_set_actions, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions,
-    diag_ping_parameters, diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row,
-    dmz_set_actions, dns_row, factory_reset_action, fiber_row, find_reservation,
-    firewall_interface_uid, firewall_ping_action, firewall_row, host_ipv4, host_phys_address,
-    host_row, host_uid, hosts_read_options, info_row, interface_reference, interface_uid_xpath,
-    is_ipv4_literal, is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation,
-    multi_value, next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range,
-    parse_value, password_action, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str,
+    action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in,
+    daemon_config_patch, daemon_reboot_preview, ddns_row, ddns_set_actions, describe_row,
+    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
+    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
+    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    firewall_ping_action, firewall_row, host_ipv4, host_phys_address, host_row, host_uid,
+    hosts_read_options, info_row, interface_reference, interface_uid_xpath, is_ipv4_literal,
+    is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value,
+    next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value,
+    password_action, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str,
     quote_predicate, radio_set_actions, raw_host_rows, reboot_action, redact_log_text,
-    redact_xpath_secrets, reference_tail, reservation_xpath, reserve_action, resolve_host,
-    resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize, unwrap_single,
-    upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wan_row, wifi_client_rows,
-    wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts, write_gate,
-    write_payload, write_private_file,
+    redact_xpath_secrets, reference_tail, require_daemon_object, reservation_xpath, reserve_action,
+    resolve_host, resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize,
+    unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wait_for_socket_gone,
+    wan_row, wifi_client_rows, wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions,
+    wire_hosts, write_gate, write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
+use crate::daemon_client::DaemonError;
 
 /// Build one `get_many` result from named values.
 fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
@@ -40,6 +45,229 @@ fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
         .iter()
         .map(|(key, value)| ((*key).to_owned(), Some(value.clone())))
         .collect()
+}
+
+// ------------------------------------------------------- daemon config
+
+#[test]
+fn test_daemon_config_patch_integer_key_is_a_number() {
+    // Act
+    let patch = daemon_config_patch("daemon.interval_secs", "45");
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"daemon": {"interval_secs": 45}})));
+}
+
+#[test]
+fn test_daemon_config_patch_negative_integer_is_a_number() {
+    // Act
+    let patch = daemon_config_patch("daemon.failure_threshold", "-1");
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"daemon": {"failure_threshold": -1}})));
+}
+
+#[test]
+fn test_daemon_config_patch_max_integer_is_a_number() {
+    // Arrange
+    let value = i64::MAX.to_string();
+
+    // Act
+    let patch = daemon_config_patch("modem.port", &value);
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"modem": {"port": i64::MAX}})));
+}
+
+#[test]
+fn test_daemon_config_patch_integer_overflow_is_usage() {
+    // Act
+    let patch = daemon_config_patch("modem.port", "9223372036854775808");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "value for modem.port must be an integer".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_string_key_is_verbatim() {
+    // Act
+    let patch = daemon_config_patch("modem.host", "a=b,c");
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"modem": {"host": "a=b,c"}})));
+}
+
+#[test]
+fn test_daemon_config_patch_sites_key_is_a_list() {
+    // Act
+    let patch = daemon_config_patch("probes.sites", "a,b,c");
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"probes": {"sites": ["a", "b", "c"]}})));
+}
+
+#[test]
+fn test_daemon_config_patch_unknown_key_is_usage() {
+    // Act
+    let patch = daemon_config_patch("daemon.nope", "1");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "unknown daemon config key: daemon.nope".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_key_without_section_is_usage() {
+    // Act
+    let patch = daemon_config_patch("interval_secs", "1");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "daemon config key must be section.key: interval_secs".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_non_integer_is_usage() {
+    // Act
+    let patch = daemon_config_patch("daemon.interval_secs", "soon");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "value for daemon.interval_secs must be an integer".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_empty_site_is_usage() {
+    // Act
+    let patch = daemon_config_patch("probes.sites", "a,,b");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "value for probes.sites has an empty list entry".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_empty_sites_is_usage() {
+    // Act
+    let patch = daemon_config_patch("probes.sites", "");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "value for probes.sites has an empty list entry".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_object_object_passes() {
+    // Act
+    let value = require_daemon_object(json!({"uptime_secs": 1}));
+
+    // Assert
+    assert_eq!(value, Ok(json!({"uptime_secs": 1})));
+}
+
+#[test]
+fn test_daemon_object_scalar_is_malformed() {
+    // Act
+    let value = require_daemon_object(json!(1));
+
+    // Assert
+    assert_eq!(value, Err(CliError::Daemon(DaemonError::Malformed)));
+}
+
+#[test]
+fn test_daemon_object_array_is_malformed() {
+    // Act
+    let value = require_daemon_object(json!([]));
+
+    // Assert
+    assert_eq!(value, Err(CliError::Daemon(DaemonError::Malformed)));
+}
+
+#[test]
+fn test_daemon_reboot_preview_shape() {
+    // Act
+    let preview = daemon_reboot_preview();
+
+    // Assert
+    assert_eq!(
+        preview,
+        json!({
+            "dry_run": true,
+            "request": {
+                "method": "POST",
+                "path": "/v1/reboot",
+                "body": {"confirm": true}
+            }
+        })
+    );
+}
+
+// --------------------------------------------------- daemon stop socket wait
+
+/// Return one unique temporary socket path for the stop wait.
+fn stop_socket_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "sagemcom-cli-stop-{name}-{}.sock",
+        std::process::id()
+    ))
+}
+
+#[tokio::test]
+async fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a thread removes the path while the waiter polls.
+    let path = stop_socket_path("removed");
+    std::fs::write(&path, b"socket")?;
+    let remover = path.clone();
+    let handle = std::thread::spawn(move || std::fs::remove_file(remover));
+
+    // Act
+    let gone = wait_for_socket_gone(&path, Duration::from_secs(1)).await;
+    handle.join().map_err(|_| "the remover thread panicked")??;
+
+    // Assert
+    assert!(gone);
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_wait_for_socket_gone_false_at_cap() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a path that stays present reaches the cap.
+    let path = stop_socket_path("stays");
+    std::fs::write(&path, b"socket")?;
+
+    // Act
+    let gone = wait_for_socket_gone(&path, Duration::from_millis(30)).await;
+
+    // Assert
+    assert!(!gone);
+    std::fs::remove_file(&path)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- hosts
@@ -2936,9 +3164,19 @@ fn test_multi_value_failure_without_description_is_null() {
 
 // -------------------------------------------- registration and parity (RT78)
 
-/// Set the ten group subcommands (`cli.py:617-1710`).
-const GROUP_NAMES: [&str; 10] = [
-    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system",
+/// Set the ten oracle group subcommands (`cli.py:617-1710`) plus `daemon`.
+const GROUP_NAMES: [&str; 11] = [
+    "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
+];
+
+/// Set the six daemon leaves that this epic registers.
+const DAEMON_LEAVES: [&str; 6] = [
+    "daemon status",
+    "daemon config show",
+    "daemon config set",
+    "daemon check-now",
+    "daemon reboot",
+    "daemon stop",
 ];
 
 /// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
@@ -3194,7 +3432,7 @@ fn root_group_names() -> Vec<String> {
 }
 
 #[test]
-fn test_clap_tree_registers_ten_groups() {
+fn test_clap_tree_registers_ten_oracle_groups_and_daemon() {
     // Arrange
     let mut expected = GROUP_NAMES.map(str::to_owned).to_vec();
     expected.sort();
@@ -3205,6 +3443,23 @@ fn test_clap_tree_registers_ten_groups() {
 
     // Assert
     assert_eq!(groups, expected);
+}
+
+#[test]
+fn test_clap_tree_registers_the_daemon_leaves() {
+    // Arrange
+    let mut expected = DAEMON_LEAVES.map(str::to_owned).to_vec();
+    expected.sort();
+
+    // Act
+    let mut registered: Vec<String> = leaf_paths()
+        .into_iter()
+        .filter(|path| DAEMON_LEAVES.contains(&path.as_str()))
+        .collect();
+    registered.sort();
+
+    // Assert
+    assert_eq!(registered, expected);
 }
 
 #[test]
@@ -3255,6 +3510,7 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
         .iter()
         .copied()
         .chain(WRITE_LEAVES)
+        .chain(DAEMON_LEAVES)
         .chain(["login", "logout"])
         .map(str::to_owned)
         .collect();

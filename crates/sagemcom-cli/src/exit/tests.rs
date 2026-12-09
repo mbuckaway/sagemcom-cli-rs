@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+use std::path::PathBuf;
+
 use sagemcom_api::{ApiError, RouterError};
 use serde_json::json;
 
 use super::{EXIT_UNEXPECTED, error_type, exit_code};
 use crate::cli::CliError;
+use crate::daemon_client::{DaemonError, DaemonKind};
 
 #[test]
 fn test_exit_codes_authentication_reply_is_three() {
@@ -363,6 +366,16 @@ fn api(error: ApiError) -> CliError {
     CliError::Api(error)
 }
 
+/// Build one daemon response error for the exit table.
+fn daemon_response(status: u16, kind: DaemonKind, field: Option<&str>) -> CliError {
+    CliError::Daemon(DaemonError::Response {
+        status,
+        kind,
+        message: "daemon message".to_owned(),
+        field: field.map(str::to_owned),
+    })
+}
+
 /// Build one row for every CLI-level error, with its expected code and type.
 fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
     vec![
@@ -382,6 +395,27 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
             },
             7,
             "not_found",
+        ),
+        (
+            CliError::Daemon(DaemonError::Transport("socket".to_owned())),
+            5,
+            "network",
+        ),
+        (
+            daemon_response(400, DaemonKind::Validation, Some("daemon.interval_secs")),
+            2,
+            "validation",
+        ),
+        (daemon_response(409, DaemonKind::Busy, None), 4, "busy"),
+        (daemon_response(502, DaemonKind::Modem, None), 4, "modem"),
+        (CliError::Daemon(DaemonError::Malformed), 4, "internal"),
+        (
+            CliError::Daemon(DaemonError::Discovery {
+                path: PathBuf::from("/tmp/daemon.toml"),
+                message: "bad toml".to_owned(),
+            }),
+            2,
+            "usage",
         ),
     ]
 }
