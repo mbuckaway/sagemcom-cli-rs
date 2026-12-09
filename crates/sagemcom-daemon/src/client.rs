@@ -5,8 +5,7 @@
 //! The trait sits at the network boundary, so a unit test replaces it with a
 //! recording client and never opens a connection (`DESIGN.md` §10.6).
 
-pub use sagemcom_api::BoxFuture;
-use sagemcom_api::{ApiError, Client, Transport, WanStatus};
+use sagemcom_api::{ApiError, BoxFuture, Client, Transport, WanStatus};
 
 /// Classify the failure of one login attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,15 +24,43 @@ pub enum LoginFailure {
 /// client is `Send` but not `Sync`, and the daemon owns it in one task.
 pub trait ModemClient: Send {
     /// Log in with the configured credentials.
+    ///
+    /// # Errors
+    ///
+    /// Return an auth or session error, such as [`ApiError::Authentication`]
+    /// or [`ApiError::InvalidSession`], when the credentials or session are
+    /// rejected. Return a transport error, such as [`ApiError::Connection`],
+    /// [`ApiError::Timeout`] or [`ApiError::Tls`], when the modem cannot be
+    /// reached.
     fn login(&mut self) -> BoxFuture<'_, Result<(), ApiError>>;
 
     /// End the session.
+    ///
+    /// # Errors
+    ///
+    /// Return an auth or session error, such as [`ApiError::InvalidSession`]
+    /// or [`ApiError::Unauthorized`], when the session is already gone. Return
+    /// a transport error when the modem cannot be reached.
     fn logout(&mut self) -> BoxFuture<'_, Result<(), ApiError>>;
 
     /// Read the WAN status.
+    ///
+    /// # Errors
+    ///
+    /// Return an auth or session error when the session expired; the daemon
+    /// re-logs in and counts nothing. Return [`ApiError::NotSupportedInRest`]
+    /// or [`ApiError::UnknownPath`] when the firmware has no WAN status; the
+    /// caller reads that as an unknown WAN, not a fault. Return a transport
+    /// error when the call fails.
     fn wan_status(&mut self) -> BoxFuture<'_, Result<WanStatus, ApiError>>;
 
     /// Reboot the modem.
+    ///
+    /// # Errors
+    ///
+    /// Return an auth or session error when the credentials or session are
+    /// rejected. Return a transport error when the request cannot be
+    /// completed; a failed reboot is reported once and never retried.
     fn reboot(&mut self) -> BoxFuture<'_, Result<(), ApiError>>;
 }
 

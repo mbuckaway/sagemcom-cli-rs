@@ -418,6 +418,29 @@ async fn test_daemon_login_protocol_error_exits_five() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_daemon_shutdown_during_startup_login_skips_logout() {
+    // Arrange — the startup login never returns.
+    let (mut client, record) = recording();
+    client.login_scripts.push_back(Script::Pending);
+    let (shutdown, receiver) = shutdown_pair();
+
+    // Act — the trigger fires while the startup login is pending.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        shutdown,
+        100,
+    )
+    .await
+    .expect("the shutdown trigger must fire");
+
+    // Assert — success without a logout, because no session exists yet.
+    assert_eq!(
+        (status, counts(&record)),
+        (ExitStatus::Success, (1, 0, 0, 0))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_daemon_relogin_does_not_count_a_failure() {
     // Arrange
     let (mut client, record) = recording();
@@ -489,6 +512,41 @@ async fn test_daemon_three_relogin_failures_exit_three() {
     // Assert
     assert_eq!(status, ExitStatus::Authentication);
     assert_eq!(counts(&record), (4, 1, 3, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_shutdown_during_relogin_exits_cleanly() {
+    // Arrange — the WAN call needs a re-login, and the re-login never returns.
+    let (mut client, record) = recording();
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::Authentication(
+            "expired".to_owned(),
+        ))));
+    client.login_scripts.push_back(Script::Pending);
+    let (shutdown, receiver) = shutdown_pair();
+    let started = Instant::now();
+
+    // Act — the trigger fires while the re-login is still pending.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), receiver),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+    let elapsed = started.elapsed();
+
+    // Assert — a clean exit at the trigger, not after the API timeout.
+    assert_eq!(
+        (status, counts(&record)),
+        (ExitStatus::Success, (2, 1, 1, 0))
+    );
+    assert!(
+        elapsed <= Duration::from_secs(2),
+        "the shutdown must not wait for the re-login: {elapsed:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -710,7 +768,7 @@ fn test_daemon_tick_interval_negative_uses_one_second() {
 fn test_daemon_login_never_logs_password() {
     // Arrange
     let (capture, _guard) = capture_logs();
-    let password = "hunter2-correct-horse-battery";
+    let password = "hunter2-correct-horse-battery"; // gitleaks:allow - test-only fake credential
     let settings = client_config(&config(), password);
 
     // Act
@@ -996,6 +1054,61 @@ fn test_daemon_startup_missing_explicit_env_file_exits_three() -> Result<(), Box
     Ok(())
 }
 
+/// Run the daemon entry point and capture the standard error text.
+async fn run_with(
+    cli: &Cli,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(ExitStatus, String), Box<dyn Error>> {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let status = {
+        let mut context = RunContext {
+            env,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        super::run(cli, &mut context).await?
+    };
+    Ok((status, String::from_utf8(stderr)?))
+}
+
+#[tokio::test]
+async fn test_daemon_refuses_agent_context() -> Result<(), Box<dyn Error>> {
+    // Arrange — an agent context without the deliberate override.
+    let cli = Cli::try_parse_from(["sagemcom-daemon"])?;
+    let env = |name: &str| (name == "AGENT").then(|| "1".to_owned());
+
+    // Act
+    let (status, stderr) = run_with(&cli, &env).await?;
+
+    // Assert — the refusal names both variables and stops before the config.
+    assert_eq!(status, ExitStatus::Failure);
+    assert!(stderr.contains("AGENT=1"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("SAGEMCOM_ALLOW_AGENT=1"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_daemon_allows_agent_with_allow_variable() -> Result<(), Box<dyn Error>> {
+    // Arrange — the operator sets the deliberate override.
+    let cli = Cli::try_parse_from(["sagemcom-daemon"])?;
+    let env = |name: &str| match name {
+        "AGENT" | "SAGEMCOM_ALLOW_AGENT" => Some("1".to_owned()),
+        _ => None,
+    };
+
+    // Act
+    let (status, stderr) = run_with(&cli, &env).await?;
+
+    // Assert — startup continues to the config path, which is unresolved.
+    assert_eq!(status, ExitStatus::Usage);
+    assert!(stderr.contains("--config"), "stderr: {stderr}");
+    Ok(())
+}
+
 /// Build one fake probe set and the handle that reads its counters.
 fn fake_probes() -> (FakeProbes, Arc<Mutex<ProbeRecord>>) {
     let record = Arc::new(Mutex::new(ProbeRecord::default()));
@@ -1039,6 +1152,18 @@ fn test_wan_step_not_supported_in_rest_is_unknown() {
     let outcome = wan_outcome(result);
 
     // Assert — an unsupported firmware must not count as a WAN fault.
+    assert_eq!(outcome, Ok(WanOutcome::Unknown));
+}
+
+#[test]
+fn test_wan_step_unknown_path_is_unknown() {
+    // Arrange — a firmware without the legacy WAN status path.
+    let result = Err(ApiError::UnknownPath("Wan/Status".to_owned()));
+
+    // Act
+    let outcome = wan_outcome(result);
+
+    // Assert — rule 4: an unknown path is an unknown WAN, not a fault.
     assert_eq!(outcome, Ok(WanOutcome::Unknown));
 }
 
@@ -1093,6 +1218,34 @@ async fn daemon_unknown_wan_runs_the_site_step() {
 }
 
 #[tokio::test]
+async fn daemon_unknown_path_runs_the_site_step() {
+    // Arrange — a firmware without the WAN path still runs the site step.
+    let (mut client, _client_record) = recording();
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::UnknownPath(
+            "Wan/Status".to_owned(),
+        ))));
+    let (probes, probe_record) = fake_probes();
+    let cfg = config();
+    let now = Instant::now();
+
+    // Act
+    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+    let outcome = cycle.run(now).await;
+
+    // Assert — the unknown WAN counts nothing and the site result decides.
+    assert_eq!(
+        (
+            outcome,
+            probe_counts(&probe_record),
+            cycle.policy.consecutive_failures()
+        ),
+        (CycleOutcome::Finished, (1, 1, 1), 0)
+    );
+}
+
+#[tokio::test]
 async fn daemon_site_failure_counts_one_failure() {
     // Arrange — link, modem and WAN are up, and every site fails.
     let (mut client, _client_record) = recording();
@@ -1107,6 +1260,34 @@ async fn daemon_site_failure_counts_one_failure() {
 
     // Assert — the ladder failure counts exactly one failure.
     assert_eq!(cycle.policy.consecutive_failures(), 1);
+}
+
+#[tokio::test]
+async fn test_daemon_relogin_at_threshold_one_counts_nothing() {
+    // Arrange — a threshold of one and an expired session on the WAN call.
+    let (mut client, record) = recording();
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::Authentication(
+            "expired".to_owned(),
+        ))));
+    let (probes, _probe_record) = fake_probes();
+    let mut cfg = config();
+    cfg.daemon.failure_threshold = 1;
+    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+
+    // Act
+    let outcome = cycle.run(Instant::now()).await;
+
+    // Assert — a re-login is not a failure, so nothing counts and no reboot fires.
+    assert_eq!(
+        (
+            outcome,
+            cycle.policy.consecutive_failures(),
+            counts(&record).3
+        ),
+        (CycleOutcome::Relogin, 0, 0)
+    );
 }
 
 #[tokio::test]
@@ -1157,6 +1338,31 @@ async fn daemon_link_probe_error_counts_nothing() {
 }
 
 #[tokio::test]
+async fn daemon_modem_down_short_circuits() {
+    // Arrange — the modem probe fails below the default threshold.
+    let (mut client, client_record) = recording();
+    let (mut probes, probe_record) = fake_probes();
+    probes.modem = false;
+    let cfg = config();
+    let now = Instant::now();
+
+    // Act
+    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+    let outcome = cycle.run(now).await;
+
+    // Assert — no WAN and no site call; the cycle counts exactly one failure.
+    assert_eq!(
+        (
+            outcome,
+            counts(&client_record),
+            probe_counts(&probe_record),
+            cycle.policy.consecutive_failures()
+        ),
+        (CycleOutcome::Finished, (0, 0, 0, 0), (1, 1, 0), 1)
+    );
+}
+
+#[tokio::test]
 async fn daemon_reboot_after_threshold() {
     // Arrange — two failures reach a threshold of two.
     let now = Instant::now();
@@ -1165,8 +1371,8 @@ async fn daemon_reboot_after_threshold() {
     let mut cfg = config();
     cfg.daemon.failure_threshold = 2;
     let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    cycle.policy.record_failure(now, &cycle.policy_config);
-    cycle.policy.record_failure(now, &cycle.policy_config);
+    cycle.policy.record_failure(now);
+    cycle.policy.record_failure(now);
     let decision = decide(now, &cycle.policy, &cycle.policy_config);
 
     // Act
@@ -1284,19 +1490,53 @@ async fn test_actuator_reboot_failure_is_not_retried() {
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
     let mut cycle = Cycle::new(&mut client, &probes, &cfg);
-    cycle.policy.record_failure(now, &cycle.policy_config);
+    cycle.policy.record_failure(now);
 
     // Act
     cycle.maybe_reboot(Decision::Reboot, now).await;
     let reboots = counts(&record).3;
 
-    // Assert — one attempt, no retry, and no cooldown because nothing rebooted.
+    // Assert — one attempt and no retry; the attempt is recorded before the
+    // call, so the counter resets and the cooldown starts even on failure.
     assert_eq!(
         (
             reboots,
             cycle.policy.consecutive_failures(),
             cycle.policy.is_cooling(now)
         ),
-        (1, 1, false)
+        (1, 0, true)
+    );
+}
+
+#[tokio::test]
+async fn test_actuator_reboot_failure_starts_cooldown() {
+    // Arrange — a threshold of one and a reboot call that fails.
+    let now = Instant::now();
+    let (mut client, record) = recording();
+    client
+        .reboot_scripts
+        .push_back(Script::Return(Err(ApiError::Connection(
+            "refused".to_owned(),
+        ))));
+    let (probes, _probe_record) = fake_probes();
+    let mut cfg = config();
+    cfg.daemon.failure_threshold = 1;
+    let mut cycle = Cycle::new(&mut client, &probes, &cfg);
+
+    // Act — two failing cycles one second apart.
+    cycle.count_failure(now).await;
+    let later = now + Duration::from_secs(1);
+    cycle.count_failure(later).await;
+    let reboots = counts(&record).3;
+
+    // Assert — the recorded attempt suppresses the second cycle, so exactly
+    // one call was made over the two failures.
+    assert_eq!(
+        (
+            reboots,
+            cycle.policy.consecutive_failures(),
+            cycle.policy.is_cooling(later)
+        ),
+        (1, 0, true)
     );
 }

@@ -6,10 +6,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Ifv6Addr, Interface};
+use tokio::task::JoinSet;
 
 use super::{
-    InterfaceFlags, InterfaceRecord, LinkStatus, Probes, RealProbes, group, link_up, local_link,
-    response_ok, select_link,
+    InterfaceFlags, InterfaceRecord, LinkStatus, ProbeError, Probes, RealProbes, drain_sites,
+    group, link_up, local_link, response_ok, select_link,
 };
 use crate::config::AUTO_INTERFACE;
 
@@ -445,6 +446,20 @@ async fn test_sites_ok_empty_sites_returns_false() {
 
     // Assert
     assert!(!ok);
+}
+
+#[tokio::test]
+async fn test_drain_sites_all_tasks_aborted_returns_task_error() {
+    // Arrange — every task is aborted before it returns a site result.
+    let mut probes = JoinSet::new();
+    probes.spawn(std::future::pending::<bool>());
+    probes.abort_all();
+
+    // Act
+    let outcome = drain_sites(probes).await;
+
+    // Assert — a task death is a probe failure, not "all sites failed".
+    assert!(matches!(outcome, Err(ProbeError::Task { .. })));
 }
 
 #[test]

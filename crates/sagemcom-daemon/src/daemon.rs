@@ -15,7 +15,7 @@ use sagemcom_api::{
     WanStatus,
 };
 use secrecy::{ExposeSecret, SecretString};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::cli::{Cli, ExitStatus, RunContext};
@@ -95,10 +95,17 @@ impl<C: ModemClient, P: Probes> Daemon<C, P> {
     ///
     /// Return [`ExitStatus::Authentication`] after three consecutive re-login
     /// failures, [`ExitStatus::Network`] when the startup login cannot reach a
-    /// usable modem, and [`ExitStatus::Success`] after a clean shutdown.
+    /// usable modem, and [`ExitStatus::Success`] after a clean shutdown. A
+    /// shutdown request during the startup login returns success without a
+    /// logout, because no session exists yet (`DESIGN.md` §3.4).
     #[must_use]
     pub async fn run(mut self) -> ExitStatus {
-        if let Err(error) = self.client.login().await {
+        let login = tokio::select! {
+            biased;
+            () = shutdown_request(&mut self.shutdown) => return ExitStatus::Success,
+            result = self.client.login() => result,
+        };
+        if let Err(error) = login {
             let failure = classify_login_error(&error);
             tracing::warn!(?failure, %error, "the startup login failed");
             return startup_status(failure);
@@ -210,7 +217,6 @@ async fn run_loop<C: ModemClient, P: Probes>(
     shutdown: &mut watch::Receiver<bool>,
     interval: Duration,
 ) -> ExitStatus {
-    let cycle_lock = Mutex::new(());
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut login_failures = 0_u32;
@@ -220,24 +226,39 @@ async fn run_loop<C: ModemClient, P: Probes>(
             _ = shutdown.changed() => return ExitStatus::Success,
             _ = ticker.tick() => {}
         }
-        let Ok(_cycle_guard) = cycle_lock.try_lock() else {
-            tracing::debug!("a cycle is still running; skip this tick");
-            continue;
-        };
-        let mut future = Box::pin(cycle.run(Instant::now()));
+        // The cycle is awaited inline, so the tick is polled only between
+        // cycles. With `MissedTickBehavior::Delay` a tick that arrives during
+        // a cycle is coalesced into the next one, never queued: two cycles
+        // cannot overlap. RE12's `POST /v1/check` adds the shared lock when a
+        // control request can start a cycle (`DESIGN.md` §3.4).
         let outcome = tokio::select! {
             biased;
             _ = shutdown.changed() => return ExitStatus::Success,
-            outcome = &mut future => outcome,
+            outcome = cycle.run(Instant::now()) => outcome,
         };
-        drop(future);
         if outcome != CycleOutcome::Relogin {
             continue;
         }
-        if cycle.relogin(&mut login_failures).await {
+        let limit = tokio::select! {
+            biased;
+            _ = shutdown.changed() => return ExitStatus::Success,
+            limit = cycle.relogin(&mut login_failures) => limit,
+        };
+        if limit {
             return ExitStatus::Authentication;
         }
     }
+}
+
+/// Wait until the daemon receives a shutdown request.
+///
+/// A receiver whose sender is already gone reports the error on every poll, so
+/// waiting would spin; pend instead, because no further request can arrive.
+async fn shutdown_request(shutdown: &mut watch::Receiver<bool>) {
+    if shutdown.changed().await.is_ok() {
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Report why one cycle step stopped early.
@@ -374,7 +395,7 @@ impl<'a, C: ModemClient, P: Probes> Cycle<'a, C, P> {
 
     /// Record one failure, then let the policy decide whether to reboot.
     async fn count_failure(&mut self, now: Instant) {
-        self.policy.record_failure(now, &self.policy_config);
+        self.policy.record_failure(now);
         tracing::warn!(
             failures = self.policy.consecutive_failures(),
             threshold = self.policy_config.failure_threshold,
@@ -386,9 +407,11 @@ impl<'a, C: ModemClient, P: Probes> Cycle<'a, C, P> {
 
     /// Run the reboot that the pure policy allowed.
     ///
-    /// The actuator has no transport of its own: it calls the client exactly
-    /// once on [`Decision::Reboot`] and never retries a failed call
-    /// (`DESIGN.md` §10.2-§10.3, §15.4).
+    /// The actuator has no transport of its own: it records the attempt and
+    /// calls the client exactly once on [`Decision::Reboot`], and never retries
+    /// a failed call. Recording before the call means a post-send I/O error
+    /// still starts the cooldown, so the next failing cycle cannot send a
+    /// second reboot (`DESIGN.md` §10.2-§10.3, §15.4).
     async fn maybe_reboot(&mut self, decision: Decision, now: Instant) {
         match decision {
             Decision::None => {}
@@ -410,11 +433,12 @@ impl<'a, C: ModemClient, P: Probes> Cycle<'a, C, P> {
                     cooldown_secs = self.policy_config.cooldown.as_secs(),
                     "rebooting the modem after repeated failures"
                 );
-                match self.client.reboot().await {
-                    Ok(()) => self.policy.record_reboot(now, &self.policy_config),
-                    Err(error) => {
-                        tracing::error!(%error, "the reboot request failed; it is not retried");
-                    }
+                // Record the attempt before the call: a post-send I/O error can
+                // mean the modem rebooted anyway, and the cooldown must stop
+                // the next failing cycle from sending a second reboot.
+                self.policy.record_reboot(now, &self.policy_config);
+                if let Err(error) = self.client.reboot().await {
+                    tracing::error!(%error, "the reboot request failed; it is not retried");
                 }
             }
         }
@@ -429,27 +453,33 @@ fn probe_step(error: &ProbeError) -> StepError {
 
 /// Map one WAN status result to the ladder outcome.
 ///
-/// A REST-only firmware reports `NotSupportedInRest`, which is
-/// [`WanOutcome::Unknown`] rather than a transport fault. An auth or session
-/// error propagates for one re-login; every other API error is a transport
-/// failure (`DESIGN.md` §10.2).
+/// A REST-only firmware reports `NotSupportedInRest`, and a firmware without
+/// the WAN path reports `UnknownPath`; both mean the status is unavailable, so
+/// they are [`WanOutcome::Unknown`] rather than a transport fault. An auth or
+/// session error propagates for one re-login; every other API error is a
+/// transport failure (`DESIGN.md` §10.2 rule 4).
 fn wan_outcome(result: Result<WanStatus, ApiError>) -> Result<WanOutcome, StepError> {
     match result {
         Ok(status) => Ok(outcome_from_status(&status.status)),
-        Err(ApiError::NotSupportedInRest(_message)) => Ok(WanOutcome::Unknown),
+        Err(ApiError::NotSupportedInRest(_) | ApiError::UnknownPath(_)) => Ok(WanOutcome::Unknown),
         Err(error) if error.is_relogin_trigger() => Err(StepError::Relogin),
         Err(_error) => Err(StepError::Transport),
     }
 }
 
 /// Build the pure policy configuration from the validated daemon settings.
+///
+/// An out-of-range value must never make the policy more eager than the
+/// configuration: a threshold or cap that does not fit `u32` becomes `u32::MAX`
+/// rather than a small number. `probe_timeout` and `tick_interval` keep their
+/// positive clamps, because zero would disable the guard they configure.
 fn policy_config(config: &DaemonConfig) -> PolicyConfig {
     PolicyConfig {
-        failure_threshold: u32::try_from(config.daemon.failure_threshold).unwrap_or(1),
+        failure_threshold: u32::try_from(config.daemon.failure_threshold).unwrap_or(u32::MAX),
         cooldown: Duration::from_secs(
             u64::try_from(config.daemon.reboot_cooldown_secs).unwrap_or(0),
         ),
-        max_reboots: u32::try_from(config.daemon.max_reboots_per_day).unwrap_or(1),
+        max_reboots: u32::try_from(config.daemon.max_reboots_per_day).unwrap_or(u32::MAX),
     }
 }
 
@@ -526,12 +556,29 @@ fn install_shutdown_signals(shutdown: &watch::Sender<bool>) {
 #[cfg(not(unix))]
 fn install_shutdown_signals(_shutdown: &watch::Sender<bool>) {}
 
+/// Return whether the process runs in an agent context without the override.
+///
+/// The daemon may reboot the modem, which no agent may trigger, so `AGENT=1`
+/// alone refuses startup. `SAGEMCOM_ALLOW_AGENT=1` is the deliberate operator
+/// override (`DESIGN.md` §15.4).
+fn refuses_agent_context(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env("AGENT").as_deref() == Some("1") && env("SAGEMCOM_ALLOW_AGENT").as_deref() != Some("1")
+}
+
 /// Load the startup inputs, build the modem client and run the monitor loop.
 ///
 /// # Errors
 ///
 /// Return the error of a write to standard error.
 pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
+    if refuses_agent_context(context.env) {
+        writeln!(
+            context.stderr,
+            "error: refusing to run with AGENT=1: the daemon can reboot the modem; \
+             set SAGEMCOM_ALLOW_AGENT=1 to override"
+        )?;
+        return Ok(ExitStatus::Failure);
+    }
     let prepared = match prepare(cli, context)? {
         PreparedOutcome::Ready(prepared) => prepared,
         PreparedOutcome::Exit(status) => return Ok(status),

@@ -32,7 +32,9 @@ the modem.
    before enabling it.
 5. **No agent may issue a live reboot.** Triggering `POST /v1/reboot`, `sagemcom system reboot`, or
    `client.reboot()` is operator-only (`AGENTS.md`). The daemon's automatic reboot is the product
-   working as configured, not an agent action.
+   working as configured, not an agent action. The binary refuses to start when `AGENT=1`, so the
+   service environment must never set it; `SAGEMCOM_ALLOW_AGENT=1` is the deliberate operator
+   override.
 6. **A user-level service stops at logout.** That is the accepted default. 24/7 coverage is an
    explicit opt-in (`loginctl enable-linger` on Linux; a root LaunchDaemon or system unit on macOS,
    documented as an alternative, not provided by the package).
@@ -148,7 +150,9 @@ launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon" | head -30
 ```
 
 The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077`, and absolute `ProgramArguments` with
-`--config`. It carries no environment block and no password.
+`--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
+environment: the daemon refuses to start with it. `SAGEMCOM_ALLOW_AGENT=1` is the deliberate
+override.
 
 ### 2.6 Verify
 

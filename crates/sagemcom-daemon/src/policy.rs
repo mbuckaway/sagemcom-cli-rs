@@ -62,10 +62,9 @@ impl Policy {
     /// Record one failed cycle.
     ///
     /// A failure during the cooldown is logged but not counted, so a fault
-    /// that the reboot cannot fix cannot use up the cooldown. The
-    /// configuration is accepted so every record method shares one call
-    /// shape (`DESIGN.md` §10.3).
-    pub fn record_failure(&mut self, now: Instant, _cfg: &PolicyConfig) {
+    /// that the reboot cannot fix cannot use up the cooldown (`DESIGN.md`
+    /// §10.3).
+    pub fn record_failure(&mut self, now: Instant) {
         if self.is_cooling(now) {
             tracing::debug!(
                 cooldown_remaining_secs = self.cooldown_remaining(now).as_secs(),
@@ -161,32 +160,76 @@ impl Policy {
 /// suppressed; otherwise it is allowed (`DESIGN.md` §10.3).
 #[must_use]
 pub fn decide(now: Instant, state: &Policy, cfg: &PolicyConfig) -> Decision {
-    if state.consecutive_failures < cfg.failure_threshold {
+    decide_from(
+        state.consecutive_failures,
+        state.reboot_count(now),
+        state.is_cooling(now),
+        cfg,
+    )
+}
+
+/// Return the decision from the four values that decide it.
+///
+/// [`decide`] and the `kani` mirror both call this function, so the proof and
+/// production share one rule order and cannot drift (`DESIGN.md` §10.3, §15.2).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the four values that decide one cycle are the whole input"
+)]
+fn decide_from(
+    failures: u32,
+    recent_reboots: usize,
+    cooling: bool,
+    cfg: &PolicyConfig,
+) -> Decision {
+    if failures < cfg.failure_threshold {
         return Decision::None;
     }
-    if state.reboot_count(now) >= cap_count(cfg) {
+    if recent_reboots >= cap_count(cfg) {
         return Decision::SkipCap;
     }
-    if state.is_cooling(now) {
+    if cooling {
         return Decision::SkipCooldown;
     }
     Decision::Reboot
 }
 
 /// Return the cap as a count.
-fn cap_count(cfg: &PolicyConfig) -> usize {
+pub(crate) fn cap_count(cfg: &PolicyConfig) -> usize {
     usize::try_from(cfg.max_reboots).unwrap_or(usize::MAX)
 }
 
 /// Return the cooldown deadline, kept representable for any duration.
+///
+/// A cooldown that overflows the clock falls back to the 24 h cap window, so an
+/// absurd configured value still suppresses a reboot instead of disabling the
+/// cooldown (`DESIGN.md` §10.3).
 fn cooldown_deadline(now: Instant, cooldown: Duration) -> Instant {
-    now.checked_add(cooldown).unwrap_or(now)
+    now.checked_add(cooldown)
+        .or_else(|| now.checked_add(CAP_WINDOW))
+        .unwrap_or(now)
+}
+
+/// Return the reboots inside the rolling window, from whole seconds.
+///
+/// This is the `kani` mirror of [`Policy::reboot_count`], shared with
+/// [`decide_secs`] so the harness and the mirror count the same way
+/// (`DESIGN.md` §15.2).
+#[cfg(kani)]
+#[must_use]
+pub(crate) fn recent_secs(now: u64, reboot_secs: &[u64]) -> usize {
+    reboot_secs
+        .iter()
+        .filter(|then| now.saturating_sub(**then) < CAP_WINDOW_SECS)
+        .count()
 }
 
 /// Return the decision from whole seconds, for the Kani harness.
 ///
 /// This mirrors [`decide`] without a clock: the harness supplies the seconds
-/// and the recent reboot instants (`DESIGN.md` §10.3, §15.2).
+/// and the reboot instants, and this function derives the same
+/// `recent_reboots` and `cooling` values as [`decide`] before calling
+/// [`decide_from`] (`DESIGN.md` §10.3, §15.2).
 #[cfg(kani)]
 #[must_use]
 pub(crate) fn decide_secs(
@@ -196,20 +239,9 @@ pub(crate) fn decide_secs(
     reboot_secs: &[u64],
     cfg: &PolicyConfig,
 ) -> Decision {
-    if failures < cfg.failure_threshold {
-        return Decision::None;
-    }
-    let recent = reboot_secs
-        .iter()
-        .filter(|then| now.saturating_sub(**then) < CAP_WINDOW_SECS)
-        .count();
-    if recent >= cap_count(cfg) {
-        return Decision::SkipCap;
-    }
-    if cooldown_until.is_some_and(|until| now < until) {
-        return Decision::SkipCooldown;
-    }
-    Decision::Reboot
+    let recent_reboots = recent_secs(now, reboot_secs);
+    let cooling = cooldown_until.is_some_and(|until| now < until);
+    decide_from(failures, recent_reboots, cooling, cfg)
 }
 
 #[cfg(test)]

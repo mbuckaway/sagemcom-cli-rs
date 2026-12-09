@@ -50,9 +50,11 @@ Non-goals: no control-plane endpoints (RE12), no service install (RE13), no live
 
 ### RT102 — Scheduler, coalescing, signals and shutdown [PORT]
 
-- **Build:** Run a cycle on the interval under a `try_lock` (skip a tick during a cycle), select on
+- **Build:** Run a cycle on the interval with the tick polled only between cycles
+  (`MissedTickBehavior::Delay`, so a missed tick is coalesced and a cycle never overlaps), select on
   tick/watch/SIGTERM/SIGINT, cancel the in-flight probe, `logout` with a 2 s cap, and exit 0 within
-  the 8 s deadline. The socket unlink belongs to the control plane and lands with RE12/RT108.
+  the 8 s deadline. The socket unlink belongs to the control plane and lands with RE12/RT108; the
+  shared cycle lock lands with `POST /v1/check` (RE12/RT111).
 - **Dev-steps:**
   - Red: paused-time no-overlap test; shutdown-within-deadline test; second-signal test.
   - Green: implement the scheduler and shutdown.
@@ -285,7 +287,7 @@ scheduler/shutdown, WAN step, policy, actuator, the cycle suite, the operator ch
 - [x] The operator procedure exists (`scripts/operator/daemon-acceptance.sh`) and refuses an agent
   context; it is unexecuted by any agent.
 
-Status line: `2026-12-08 — RE11 green; every reboot is mocked (call counts only); 1214 unit / 267 functional; coverage 97.11 % lines / 94.17 % branches; the live acceptance is operator-only and deferred until every epic is complete and the operator is onsite.`
+Status line: `2026-12-09 — RE11 green after the five-way review; every reboot is mocked (call counts only); 1225 unit / 272 functional; coverage 97.19 % lines / 94.21 % branches (864 branches); the live acceptance is operator-only and deferred until every epic is complete and the operator is onsite.`
 
 ## 12 Open questions & risks
 

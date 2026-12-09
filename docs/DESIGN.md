@@ -198,9 +198,11 @@ try strict UTF-8, and on failure decode with `String::from_utf8_lossy` (`client.
 
 ### 3.4 Concurrency and cancellation
 
-- The daemon runs at most one ladder cycle. A `tokio::sync::Mutex<()>` guards it. The timer uses
-  `try_lock` and skips a tick that arrives during a cycle (coalesced, not queued).
-  `POST /v1/check` also uses `try_lock` and returns 409 when a cycle is running.
+- The daemon runs at most one ladder cycle. The loop awaits each cycle inline and polls the tick
+  only between cycles, with `MissedTickBehavior::Delay`: a cycle never overlaps another, and a
+  tick that arrives during a cycle is coalesced into the next one, never queued. `POST /v1/check`
+  (RE12) adds the shared lock when a control request can start a cycle, and returns 409 while one
+  is running.
 - Control handlers read status under a short `RwLock`; they never hold it across `.await`.
 - Shutdown uses `tokio::sync::watch<bool>`. The main loop selects on the interval tick, the
   watch receiver, and `tokio::signal::unix::signal(SIGTERM/SIGINT)`.
@@ -657,8 +659,7 @@ Missing password or a loose `.env` → exit 3.
 ![Daemon ladder](architecture/fig-05-daemon-ladder.png)
 
 ```
-on tick:
-  if a cycle is already running: skip this tick
+on tick (polled only between cycles; a missed tick is coalesced, not queued):
   link = local_link(interface)
   if link is down:
       state.record_skip(); return
@@ -685,15 +686,18 @@ Rules that must not drift:
 7. Reboot resets the counter to 0 and starts the cooldown.
 8. During cooldown, failures are logged but not counted; cooldown does not extend.
 9. The rolling 24 h cap is checked before every reboot, including a manual one.
-10. A probe that cannot run — a local-link enumeration error or a site HTTP-client build failure
-    (`ProbeError`) — is logged and counts nothing. It is neither a success nor a failure, so a
-    host-side problem can never reach the reboot threshold.
+10. A probe that cannot run — a local-link enumeration error, a site HTTP-client build failure, or
+    every site probe task dying (`ProbeError`) — is logged and counts nothing. It is neither a
+    success nor a failure, so a host-side problem can never reach the reboot threshold.
 
 **As built (RE11).** Step 3 maps `WanStatus.status` with `ladder::outcome_from_status`: `trim()` and
 an ASCII-case-insensitive comparison against `"up"` and `"down"`; anything else is `Unknown`. A
-REST-only firmware answers `NotSupportedInRest`, which maps to `Unknown` (rule 4), not to a
-transport failure. An auth or session error from the WAN call ends the cycle with a re-login and no
-count (`DESIGN.md` §10.6).
+REST-only firmware answers `NotSupportedInRest`, and a firmware without the WAN path answers
+`UnknownPath`; both map to `Unknown` (rule 4), not to a transport failure. An auth or session error
+from the WAN call ends the cycle with a re-login and no count (`DESIGN.md` §10.6). The loop awaits
+each cycle inline and polls the tick only between cycles with `MissedTickBehavior::Delay`, so a
+cycle never overlaps and a missed tick is coalesced; `POST /v1/check` adds the shared lock in RE12
+(§3.4).
 
 ### 10.3 Policy
 

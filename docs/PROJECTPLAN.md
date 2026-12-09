@@ -1347,11 +1347,13 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   error without counting a failure; three consecutive re-login failures exit 3. *Acceptance:* a mock
   client proves the exit codes and the no-count rule; no password is logged; the in-memory session is
   never the CLI cache (`DESIGN.md` §10.6). *RFR-67.* `tdd-rust-writer`.
-- **RT102 [PORT]** Scheduler, coalescing, signals and shutdown. Run a cycle on the interval under a
-  `try_lock` (skip a tick during a cycle), select on tick/watch/SIGTERM/SIGINT, cancel the in-flight
-  probe, `logout` with a 2 s cap, unlink the socket and exit 0 within the 8 s deadline. *Acceptance:*
-  a paused-time functional test proves no overlap; shutdown is asserted within the deadline; a
-  second signal still exits cleanly (`DESIGN.md` §3.4, §10.7). *RFR-67.* `tdd-rust-writer`.
+- **RT102 [PORT]** Scheduler, coalescing, signals and shutdown. Run a cycle on the interval with the
+  tick polled only between cycles (`MissedTickBehavior::Delay`, so a cycle never overlaps and a
+  missed tick is coalesced), select on tick/watch/SIGTERM/SIGINT, cancel the in-flight probe,
+  `logout` with a 2 s cap, and exit 0 within the 8 s deadline. The socket unlink is RE12's; the
+  shared cycle lock arrives with `POST /v1/check`. *Acceptance:* a paused-time functional test proves
+  no overlap; shutdown is asserted within the deadline; a second signal still exits cleanly
+  (`DESIGN.md` §3.4, §10.7). *RFR-67.* `tdd-rust-writer`.
 - **RT103 [PORT]** WAN step integration. Call `get_wan_status` with the API's 15 s timeout from the
   cycle; map `Up`/`Down`/`Unknown`/transport error to the ladder input; an unknown path is
   `Unknown`, not a failure. *Acceptance:* a mock client covers all four outcomes; a transport error

@@ -195,11 +195,13 @@ it works this time".
 
 The daemon's `POST /v1/reboot` is a second reboot path and must be exercised once, after the manual
 path is green. **Do not run any part of this section until every epic is complete and you are onsite
-at the modem**; until then the daemon script refuses and no agent runs it.
+at the modem**; until then the daemon script's live path refuses and no agent runs the live
+sequence.
 
-The wrapper is `scripts/operator/daemon-acceptance.sh`. It refuses `AGENT=1`, refuses `CI=1`,
-requires `--i-am-the-operator`, and refuses when no control socket exists. `--dry-run` prints the
-sequence and invokes nothing; run that first and keep the output.
+The wrapper is `scripts/operator/daemon-acceptance.sh`. Its live path refuses `AGENT=1`, refuses
+`CI=1`, requires `--i-am-the-operator`, and refuses when no control socket exists; `--help` and
+`--dry-run` stay readable for anyone and invoke nothing, so run the dry run first and keep the
+output. The script never triggers a check: the daemon runs its own cycle, observed in its log.
 
 1. Start the daemon in the foreground with the release candidate and the real `daemon.toml`:
 
@@ -215,7 +217,6 @@ sequence and invokes nothing; run that first and keep the output.
    ```sh
    ./target/release/sagemcom daemon status
    ./target/release/sagemcom wan -o json
-   ./target/release/sagemcom daemon check-now
    ```
 
    Record the pre-WAN status and the `reboot_count` from `status`.

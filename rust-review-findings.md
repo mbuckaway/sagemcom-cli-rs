@@ -424,3 +424,78 @@ build failure counted as an all-sites-down result) and all 25 MEDIUM findings ar
 findings are carried with the reason in their row. The delivered boundary is `init` plus the startup
 prelude — config path, validation, secret — and the pure `decide` function; the startup prelude still
 prints that the monitor loop is not implemented, and no test or code path can reboot the modem.
+
+# Rust review — RE11 (topic/re11-daemon-runtime-policy)
+
+Date: 2026-12-09 · Branch: `topic/re11-daemon-runtime-policy` · Project: `cargo-workspace`, async
+Reviewers: standards+ownership, security (reboot boundary), performance/async, simplification,
+test-quality. Read-only review of `git diff main...HEAD`, then a fix pass on the same branch.
+
+## Totals
+
+| Lens | critical | high | medium | low |
+|---|---:|---:|---:|---:|
+| Standards / ownership | 1 | 1 | 2 | 9 |
+| Security / reboot boundary | 1 | 1 | 3 | 2 |
+| Performance / async | 0 | 1 | 4 | 3 |
+| Simplification | 0 | 0 | 5 | 7 |
+| Test quality | 0 | 3 | 4 | 6 |
+
+The same defect was often found by two lenses (the failed-reboot retry and the dead cycle lock).
+After de-duplication: **2 critical, 4 high, 15 medium, 24 low**; the criticals and every high and
+medium are fixed in this PR; the lows are fixed where cheap and carried with a reason below.
+
+## Fixes applied
+
+| Severity | Where | Defect | Resolution |
+|---|---|---|---|
+| critical | `tests/operator/main.rs:24` | `.expect()` in a helper fails `clippy::expect_used = "deny"`; the gate could not pass | helper returns `io::Result`, tests use `?` |
+| critical | `daemon.rs::maybe_reboot` | a failed `reboot()` left the counter at the threshold with no cooldown, so the next failing cycle re-sent it (post-send I/O error → double reboot, cap never counted it) | `record_reboot` runs **before** the call; the cooldown/window entry stands even on error; two-cycle test proves one call |
+| high | `daemon.rs::wan_outcome` | `UnknownPath` counted as a transport failure, contradicting rule 4 | maps to `WanOutcome::Unknown`; mapping and cycle tests added |
+| high | `daemon.rs` startup/relogin | the two `login()` awaits were outside any `select!`, ignoring signals for up to the API timeout and overrunning the 8 s shutdown | both raced against `shutdown.changed()`; paused-time tests added |
+| high | `daemon.rs::run` | the binary had no agent refusal, so an agent could start the live daemon and reach a reboot | refuses `AGENT=1` unless `SAGEMCOM_ALLOW_AGENT=1`; two env-injected tests; runbook notes |
+| medium | `probes.rs::sites_ok` | a `JoinError` was swallowed; when every task died the function returned `Ok(false)` ("all sites down") | join errors logged; `ProbeError::Task` when no task returned a result; cycle counts nothing; aborted-set test |
+| medium | `daemon.rs` cycle lock | a local `Mutex<()>` whose `try_lock` could never fail — dead code claiming the no-overlap guarantee | mutex removed; the inline await + `MissedTickBehavior::Delay` is the coalescer; DESIGN §3.4/§10.2, PARITY §6.2, the sheet and PROJECTPLAN updated; RE12 owns the shared lock |
+| medium | `daemon.rs::policy_config` | an out-of-range positive `failure_threshold` became `1` (reboot after one failure) | `unwrap_or(u32::MAX)`; cooldown overflow falls back to 24 h |
+| medium | `policy.rs` / `kani.rs` | `decide_secs` duplicated `decide`'s branch order, and the totality harness asserted a tautology | shared `decide_from`; Kani asserts no-reboot-at-cap/cooldown and reboot-implies-threshold |
+| medium | `policy.rs::record_failure` | unused `_cfg` parameter forced every caller to pass state it ignored | parameter removed |
+| medium | `scripts/operator/daemon-acceptance.sh` | `daemon check-now` can itself trigger a reboot, so "ONE reboot" could issue two; `AGENT=1` blocked `--help`/`--dry-run` | `check-now` removed; agent refusal moved into the live guard; `CI=1` and `AGENT=1 --help` tests added |
+| medium | `policy/tests.rs`, `daemon/tests.rs` | non-discriminating tests: cap-prune never pruned, relogin no-count passed at the default threshold, no modem short-circuit call-count test, weak totality assertions | tests rewritten: real prune, threshold-1 relogin, `wan_calls == 0 && site_calls == 0`, per-case decisions |
+| medium | `PARITY.md` §6.2 WAN row | cited only the pure ladder tests, not the new client call/mapping | added `test_wan_step_*` and the two cycle mapping tests |
+| medium | `src/tests.rs` | the named-test parity guard covered §6.1/§6.2 only | `POLICY_ROWS` added for the three promoted §6.3 rows |
+| low | `client.rs`, `daemon.rs`, `tests/daemon/main.rs` | missing `# Errors` on `ModemClient`; unnecessary `Box::pin`; stale `sites` doc; unused public `BoxFuture` re-export | all fixed |
+
+## Carried LOWs (with reason)
+
+| Where | Finding | Reason |
+|---|---|---|
+| `daemon.rs::client_config` | the password is copied into `ClientConfig.password`, a plain `String` that is not zeroized | the API crate's public type is `String`; zeroization is the carried dependency decision (#35) and would change `sagemcom-api` |
+| test names | `daemon_cooldown`, `policy_threshold_reboot` etc. omit the RS-9 `test_` prefix | the names are fixed by `DESIGN.md` §15.4 and cited verbatim in `PARITY.md`; renaming would break the row citations |
+| `probes/tests.rs` | the real `Probes` tests bind a loopback listener and enumerate interfaces in the unit profile | the same pattern landed in RE10 and the `-P unit` rows cite those names; CI runs them on loopback only |
+| `daemon.rs::modem_port`/`tick_interval` | a directly built `Daemon` with an invalid config gets clamped values | `Daemon::new` is crate-public for tests; the production path validates first. Newtypes are the carried #26 decision |
+| `daemon.rs::run_cycle` | `LadderOutcome::Skip` is unreachable because the link gate returns first | kept for exhaustiveness; `decide` is the single source of the skip rule and its unit tests cover it |
+| `daemon.rs::shutdown_client` | the 8 s outer timeout cannot fire while logout is capped at 2 s | belt-and-braces per `DESIGN.md` §10.7; RE12's expanded shutdown will exercise it |
+| `cli.rs::run` | the `None` arm is unreachable from `main` | the function is the testable command dispatcher; removing the arm would split `init` dispatch across files |
+| `daemon.rs::relogin` | the login-failure counter lives in `run_loop` while the policy lives in `Cycle` | two owners, both private to the loop; moving it is cosmetic |
+
+## Safety statement
+
+No test and no command in this PR run reboots the modem. Every `reboot` call site is the
+`ModemClient` seam, every test reaches it through the recording fake, and the cycle suite asserts
+call counts only. The operator script was executed only in its `--help`, `--dry-run`, `AGENT=1` and
+`CI=1` refusal paths; live mode was never run. The live daemon acceptance stays deferred until every
+epic is complete and the operator is onsite.
+
+## Stage-2 re-validation
+
+| Step | Status |
+|---|---|
+| `cargo fmt --all --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | PASS |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | PASS |
+| `cargo nextest run -P unit` | PASS — 1225 |
+| `cargo nextest run -P functional` | PASS — 272 |
+| llvm-cov line / branch (unit+functional merged, `src/main\.rs$` excluded) | PASS — 97.19 % / 94.21 % (864 branches) |
+| `cargo deny` / `cargo audit --db` / `cargo machete` / `cargo hack` | PASS |
+| `gitleaks git --all` | PASS (the fake test password is marked `gitleaks:allow` and fingerprinted in `.gitleaksignore`) |
+| `./scripts/fixtures-verify.sh` | PASS — 90 fixtures |

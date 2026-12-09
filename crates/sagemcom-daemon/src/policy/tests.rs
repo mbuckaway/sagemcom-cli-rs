@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Decision, Policy, PolicyConfig, decide};
+use super::{CAP_WINDOW, Decision, Policy, PolicyConfig, decide};
 
 /// Return the default test configuration.
 fn cfg() -> PolicyConfig {
@@ -39,11 +39,11 @@ fn policy_threshold_reboot() {
         ..cfg()
     };
     let mut policy = Policy::new();
-    (0..2).for_each(|_| policy.record_failure(now, &cfg));
+    (0..2).for_each(|_| policy.record_failure(now));
 
     // Act
     let below = decide(now, &policy, &cfg);
-    policy.record_failure(now, &cfg);
+    policy.record_failure(now);
     let at = decide(now, &policy, &cfg);
 
     // Assert
@@ -60,7 +60,7 @@ fn policy_cooldown_freeze() {
 
     // Act — three failures arrive one second after the reboot.
     let cooling_now = now + Duration::from_secs(1);
-    (0..3).for_each(|_| policy.record_failure(cooling_now, &cfg));
+    (0..3).for_each(|_| policy.record_failure(cooling_now));
 
     // Assert — cooling failures are logged, not counted.
     assert_eq!(
@@ -85,13 +85,36 @@ fn test_policy_cooldown_not_extended() {
     policy.record_reboot(start, &cfg);
 
     // Act — a later failure during the cooldown must not move the deadline.
-    policy.record_failure(start + Duration::from_secs(30), &cfg);
+    policy.record_failure(start + Duration::from_secs(30));
 
     // Assert
     assert_eq!(
         (
             policy.is_cooling(start + Duration::from_secs(59)),
             policy.is_cooling(start + Duration::from_secs(60))
+        ),
+        (true, false)
+    );
+}
+
+#[test]
+fn test_policy_huge_cooldown_still_cools() {
+    // Arrange — a cooldown the clock cannot represent.
+    let now = Instant::now();
+    let cfg = PolicyConfig {
+        cooldown: Duration::MAX,
+        ..cfg()
+    };
+    let mut policy = Policy::new();
+
+    // Act
+    policy.record_reboot(now, &cfg);
+
+    // Assert — the deadline falls back to the 24 h cap window, not to `now`.
+    assert_eq!(
+        (
+            policy.is_cooling(now + Duration::from_secs(23 * 3_600)),
+            policy.is_cooling(now + CAP_WINDOW)
         ),
         (true, false)
     );
@@ -107,7 +130,7 @@ fn policy_cap_refuses() {
     let now = start + Duration::from_secs(12);
 
     // Act
-    policy.record_failure(now, &cfg);
+    policy.record_failure(now);
     let decision = decide(now, &policy, &cfg);
 
     // Assert
@@ -119,22 +142,18 @@ fn policy_cap_refuses() {
 
 #[test]
 fn test_policy_cap_prunes_older_than_24h() {
-    // Arrange — one reboot is 25 h old; eleven are 23 h old.
+    // Arrange — one reboot at the start of the rolling window.
     let start = Instant::now();
     let cfg = burst_cfg();
     let mut policy = Policy::new();
     policy.record_reboot(start, &cfg);
-    (0..11).for_each(|index| {
-        policy.record_reboot(start + Duration::from_secs(7_200 + index), &cfg);
-    });
-    let now = start + Duration::from_secs(25 * 3_600);
 
-    // Act
-    policy.record_failure(now, &cfg);
-    let decision = decide(now, &policy, &cfg);
+    // Act — a manual reboot 25 h later must prune the expired entry first.
+    let later = start + Duration::from_secs(25 * 3_600);
+    let accepted = policy.request_manual(later, &cfg);
 
-    // Assert — the expired reboot is pruned, so the cap allows another one.
-    assert_eq!((policy.reboot_count(now), decision), (11, Decision::Reboot));
+    // Assert — only the new reboot remains, so the window is not over-filled.
+    assert_eq!((accepted, policy.reboot_times.len()), (true, 1));
 }
 
 #[test]
@@ -196,28 +215,6 @@ fn policy_success_resets_counter_but_not_cooldown() {
 }
 
 #[test]
-fn policy_link_down_changes_nothing() {
-    // Arrange — a skipped cycle calls no policy method.
-    let now = Instant::now();
-    let cfg = burst_cfg();
-    let policy = Policy::new();
-
-    // Act
-    let decision = decide(now, &policy, &cfg);
-
-    // Assert — with a threshold of one, any counted failure would allow a reboot.
-    assert_eq!(
-        (
-            decision,
-            policy.consecutive_failures(),
-            policy.reboot_count(now),
-            policy.is_cooling(now)
-        ),
-        (Decision::None, 0, 0, false)
-    );
-}
-
-#[test]
 fn test_policy_decide_returns_skipcooldown_at_threshold_while_cooling() {
     // Arrange — the threshold is met while the cooldown is still active.
     let now = Instant::now();
@@ -238,7 +235,7 @@ fn test_policy_decide_returns_skipcooldown_at_threshold_while_cooling() {
 #[test]
 fn policy_totality() {
     // Arrange — every small combination of threshold, failures, cooldown and
-    // recent reboots.
+    // recent reboots, against a cap of two.
     let now = Instant::now();
     let cases: Vec<(u32, u32, bool, usize)> = (0..=3_u32)
         .flat_map(|threshold| {
@@ -267,21 +264,22 @@ fn policy_totality() {
             decide(now, &policy, &cfg)
         })
         .collect();
-    let counts = [
-        Decision::None,
-        Decision::Reboot,
-        Decision::SkipCooldown,
-        Decision::SkipCap,
-    ]
-    .map(|decision| {
-        decisions
-            .iter()
-            .filter(|observed| **observed == decision)
-            .count()
-    });
 
-    // Assert — every case yields exactly one of the four decisions, and each
-    // decision occurs at least once.
-    assert_eq!((decisions.len(), counts.iter().sum::<usize>()), (96, 96));
-    assert!(counts.iter().all(|count| *count > 0));
+    // Assert — the order is threshold, then cap, then cooldown, then reboot, so
+    // a state that is both cooling and at the cap reports `SkipCap`.
+    for (&(threshold, failures, cooling, reboots), observed) in cases.iter().zip(&decisions) {
+        let expected = if failures < threshold {
+            Decision::None
+        } else if reboots >= 2 {
+            Decision::SkipCap
+        } else if cooling {
+            Decision::SkipCooldown
+        } else {
+            Decision::Reboot
+        };
+        assert_eq!(
+            *observed, expected,
+            "threshold {threshold}, failures {failures}, cooling {cooling}, reboots {reboots}"
+        );
+    }
 }

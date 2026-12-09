@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config::{ControlSection, DaemonConfig, DaemonSection, ModemSection, ProbesSection};
-use crate::policy::{Decision, PolicyConfig, decide_secs};
+use crate::policy::{Decision, PolicyConfig, cap_count, decide_secs, recent_secs};
 
 /// Set the interface that skips the system lookup.
 const AUTO_INTERFACE: &str = "auto";
@@ -136,25 +136,33 @@ fn kani_policy_decide_total() {
     // Arrange — every whole-second request the policy can see.
     let now: u64 = kani::any();
     let failures: u32 = kani::any();
+    let threshold: u32 = kani::any();
+    let max_reboots: u32 = kani::any();
     let cooling: bool = kani::any();
-    let cooldown_until: Option<u64> = if cooling { Some(kani::any()) } else { None };
+    let cooldown_until: Option<u64> = cooling.then_some(kani::any());
     let reboot_secs: [u64; HARNESS_REBOOTS] = kani::any();
     let cfg = PolicyConfig {
-        failure_threshold: kani::any(),
+        failure_threshold: threshold,
         cooldown: Duration::ZERO,
-        max_reboots: kani::any(),
+        max_reboots,
     };
 
     // Act
     let decision = decide_secs(now, failures, cooldown_until, &reboot_secs, &cfg);
 
-    // Assert — the function is total and yields one of the four decisions.
+    // Assert — the decision respects the cap, the cooldown and the threshold.
+    let recent_reboots = recent_secs(now, &reboot_secs);
     kani::assert(
-        matches!(
-            decision,
-            Decision::None | Decision::Reboot | Decision::SkipCooldown | Decision::SkipCap
-        ),
-        "decide returns one of the four decisions",
+        recent_reboots < cap_count(&cfg) || decision != Decision::Reboot,
+        "a reboot is never returned at the cap",
+    );
+    kani::assert(
+        !cooldown_until.is_some_and(|until| now < until) || decision != Decision::Reboot,
+        "a reboot is never returned while cooling",
+    );
+    kani::assert(
+        decision != Decision::Reboot || failures >= threshold,
+        "a reboot needs the failure threshold",
     );
 }
 

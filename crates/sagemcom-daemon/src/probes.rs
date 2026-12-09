@@ -97,6 +97,12 @@ pub enum ProbeError {
         /// Set the builder message.
         message: String,
     },
+    /// Report that every site probe task died before returning a result.
+    #[error("no site probe returned a result: {message}")]
+    Task {
+        /// Set the join-error summary.
+        message: String,
+    },
 }
 
 /// Return whether any record satisfies the link predicate.
@@ -233,7 +239,8 @@ pub trait Probes: Send {
     /// # Errors
     ///
     /// Return [`ProbeError::Client`] when the shared HTTP client cannot be
-    /// built, or [`ProbeError::Enumeration`] when a probe cannot run.
+    /// built, or [`ProbeError::Task`] when no site probe task returned a
+    /// result. The caller counts neither as a site failure.
     fn sites<'a>(
         &'a self,
         sites: &'a [String],
@@ -293,9 +300,10 @@ const fn response_ok(status: u16) -> bool {
 ///
 /// # Errors
 ///
-/// Return [`ProbeError::Client`] when the shared HTTP client cannot be built.
-/// That is a probe failure, not a site result, so the caller must not count it
-/// as an unreachable site.
+/// Return [`ProbeError::Client`] when the shared HTTP client cannot be built,
+/// or [`ProbeError::Task`] when every site probe task died without returning a
+/// result. Both are probe failures, not site results, so the caller must not
+/// count them as unreachable sites.
 pub async fn sites_ok(sites: &[String], timeout: Duration) -> Result<bool, ProbeError> {
     if sites.is_empty() {
         return Ok(false);
@@ -305,17 +313,36 @@ pub async fn sites_ok(sites: &[String], timeout: Duration) -> Result<bool, Probe
     for site in sites {
         probes.spawn(probe_site(client.clone(), site.clone(), timeout));
     }
+    drain_sites(probes).await
+}
+
+/// Return the site-step result from the drained probe tasks.
+///
+/// A task that returns `true` ends the step. A task that returns `false` is a
+/// site result; a task that dies without a result is logged and is not folded
+/// into a failed-site count. When no task returned a result every task died,
+/// which is a probe failure ([`ProbeError::Task`]), not "all sites failed".
+async fn drain_sites(mut probes: JoinSet<bool>) -> Result<bool, ProbeError> {
+    let mut results = 0_usize;
+    let mut failures = 0_usize;
     while let Some(joined) = probes.join_next().await {
         match joined {
             Ok(true) => return Ok(true),
             // The site answered with a failing status or a transport error;
             // another site may still succeed, so keep draining the set.
-            Ok(false) => {}
+            Ok(false) => results = results.saturating_add(1),
             // A JoinError means the probe task panicked or was aborted. That is
-            // a task death, not a site result, so it must not be folded into a
-            // failed-site count (there is no logging framework yet).
-            Err(_error) => {}
+            // a task death, not a site result.
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(%error, "a site probe task failed");
+            }
         }
+    }
+    if results == 0 {
+        return Err(ProbeError::Task {
+            message: format!("{failures} site probe tasks failed"),
+        });
     }
     Ok(false)
 }
