@@ -58,7 +58,7 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE6` | `merged` | [#22](https://github.com/mbuckaway/sagemcom-cli-rs/pull/22) (squash `47acebf`, branch deleted) | `yes` (`RE0`) |
 | `RE7` | `merged` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) (squash `66007db`, branch deleted) | `yes` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `merged` | [#24](https://github.com/mbuckaway/sagemcom-cli-rs/pull/24) (squash `07a8cdf`, branch deleted) | `yes` (`RE7`) |
-| `RE9` | `in-progress` | `topic/re9-daemon-cli` | `yes` (`RE6`, `RE12`) |
+| `RE9` | `in-progress` | [#29](https://github.com/mbuckaway/sagemcom-cli-rs/pull/29) (`topic/re9-daemon-cli`) | `yes` (`RE6`, `RE12`) |
 | `RE10` | `merged` | [#26](https://github.com/mbuckaway/sagemcom-cli-rs/pull/26) (squash `3613238`, branch deleted) | `yes` (`RE0`) |
 | `RE11` | `merged` | [#27](https://github.com/mbuckaway/sagemcom-cli-rs/pull/27) (squash `e0c7bfd`, branch deleted) | `yes` (`RE3`, `RE4`, `RE10`) |
 | `RE12` | `merged` | [#28](https://github.com/mbuckaway/sagemcom-cli-rs/pull/28) (squash `c3de00b`, branch deleted) | `yes` (`RE11`) |
