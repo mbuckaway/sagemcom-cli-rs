@@ -54,6 +54,16 @@ pub const DEFAULT_SITES: [&str; 3] = [
 const MAX_SITES: usize = 16;
 /// Set the maximum length of one probe site URL.
 const MAX_SITE_URL_LEN: usize = 2_048;
+/// Set the longest check interval in seconds; a longer wait cannot overflow.
+const MAX_INTERVAL_SECS: i64 = 86_400;
+
+/// Set the longest socket path that a Unix-domain address can hold on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) const MAX_SOCKET_PATH: usize = 107;
+
+/// Set the longest socket path that a Unix-domain address can hold on macOS.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const MAX_SOCKET_PATH: usize = 103;
 
 /// Set the socket path used when the platform gives no private directory.
 ///
@@ -486,7 +496,7 @@ impl DaemonConfig {
 
 impl DaemonSection {
     fn validate(&self) -> Result<(), ConfigError> {
-        require_positive(FIELD_INTERVAL, self.interval_secs)?;
+        require_interval(FIELD_INTERVAL, self.interval_secs)?;
         require_positive(FIELD_PROBE_TIMEOUT, self.probe_timeout_secs)?;
         require_positive(FIELD_THRESHOLD, self.failure_threshold)?;
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
@@ -565,6 +575,21 @@ fn require_positive(field: &'static str, value: i64) -> Result<(), ConfigError> 
     Err(invalid(field, "must be greater than 0"))
 }
 
+/// Require the check interval to stay inside the bounded range.
+///
+/// The upper bound keeps the loop's `Instant::now() + interval` arithmetic in
+/// range, so a large `PUT /v1/config` value cannot make the next deadline
+/// panic.
+fn require_interval(field: &'static str, value: i64) -> Result<(), ConfigError> {
+    if (1..=MAX_INTERVAL_SECS).contains(&value) {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        format!("must be in 1..={MAX_INTERVAL_SECS}"),
+    ))
+}
+
 fn require_non_negative(field: &'static str, value: i64) -> Result<(), ConfigError> {
     if value >= 0 {
         return Ok(());
@@ -607,8 +632,18 @@ fn is_probe_url(value: &str) -> bool {
 /// Return an error unless the socket parent is absent or private.
 ///
 /// The parent is created 0700 at bind time, so a missing parent is accepted.
-/// The owner check runs at bind time too (`DESIGN.md` §11.1).
+/// The owner check runs at bind time too (`DESIGN.md` §11.1). The path length is
+/// checked here, so `PUT /v1/config` cannot persist a path that the next start
+/// would refuse with exit 2; [`crate::control::bind`] keeps its own check as
+/// defence.
 fn validate_socket_path(path: &Path) -> Result<(), ConfigError> {
+    let length = path.as_os_str().len();
+    if length > MAX_SOCKET_PATH {
+        return Err(invalid(
+            FIELD_SOCKET,
+            format!("must be at most {MAX_SOCKET_PATH} bytes; this path is {length}"),
+        ));
+    }
     let Some(parent) = path.parent() else {
         return Ok(());
     };

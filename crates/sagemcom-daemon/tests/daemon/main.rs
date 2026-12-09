@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
@@ -154,9 +154,10 @@ async fn resolve<T>(script: Option<Script<T>>, fallback: T) -> T {
     }
 }
 
-/// Lock one shared counter set, recovering a poisoned lock.
+/// Lock one shared counter set, aborting on a poisoned lock.
+#[expect(clippy::expect_used, reason = "a poisoned test lock is a bug")]
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock().expect("the test counter lock is not poisoned")
 }
 
 /// Apply one counter update under the shared lock.

@@ -279,7 +279,7 @@ config, check, reboot (mock), stop/error body, the integration suite.
 - [x] The reboot endpoint is mock-only (the fake records zero calls on 400/409, one on 202).
 - [x] The status body is UTC RFC 3339 without `chrono` (pure formatter, five boundary tests).
 
-Status line: `2026-12-09 — RE12 green; 1273 unit / 283 functional; eight §6.4 rows and the §6.3 manual-reboot row match; every /v1/reboot test is a mock; the live exercise is operator-only.`
+Status line: `2026-12-09 — RE12 green after the five-way review; 1289 unit / 287 functional; coverage 95.81 % lines / 91.70 % branches (1000 branches); eight §6.4 rows and the §6.3 manual-reboot row match; every reboot path is a mock and a manual /v1/check never actuates; the live exercise is operator-only.`
 
 ## 12 Open questions & risks
 

@@ -499,3 +499,84 @@ epic is complete and the operator is onsite.
 | `cargo deny` / `cargo audit --db` / `cargo machete` / `cargo hack` | PASS |
 | `gitleaks git --all` | PASS (the fake test password is marked `gitleaks:allow` and fingerprinted in `.gitleaksignore`) |
 | `./scripts/fixtures-verify.sh` | PASS — 90 fixtures |
+
+# Rust review — RE12 (topic/re12-control-plane)
+
+Date: 2026-12-09 · Branch: `topic/re12-control-plane` · Project: `cargo-workspace`, async
+Reviewers: standards+ownership, security (reboot/socket boundary), performance/async,
+simplification, test-quality. Read-only review of `git diff main...HEAD`, then a fix pass on the
+branch.
+
+## Totals
+
+| Lens | critical | high | medium | low |
+|---|---:|---:|---:|---:|
+| Standards / ownership | 0 | 2 | 5 | 10 |
+| Security / reboot boundary | 1 | 0 | 0 | 4 |
+| Performance / async | 0 | 0 | 1 | 4 |
+| Simplification | 0 | 0 | 7 | 5 |
+| Test quality | 0 | 5 | 6 | 4 |
+
+After de-duplication: **1 critical, 4 high, 15 medium, 22 low**. The critical and every high and
+medium are fixed in this PR; the lows are fixed where cheap and carried with a reason below.
+
+## Fixes applied
+
+| Severity | Where | Defect | Resolution |
+|---|---|---|---|
+| critical | `control.rs::post_check` → `state.rs::run_steps` | `POST /v1/check` ran the scheduled cycle and could actuate a real reboot, so a stray `curl` could reboot without `confirm` | `CycleOrigin { Scheduled, Manual }`; a manual check records failures but never actuates; the scheduled loop decides. Tests: `control_check_manual_does_not_reboot`, `control_check_next_cycle_reboots_after_manual_threshold`; DESIGN §11.2 records it |
+| high | `state.rs` lock helpers | `PoisonError::into_inner` served half-applied state, against the standard | one `lock`/`read`/`write` helper with `#[expect(clippy::expect_used, reason = "a poisoned lock is a bug")]`; a poison aborts |
+| high | `daemon.rs::next_deadline` | `Instant + interval` could panic for a huge live-settable `interval_secs` | config validates `1..=86_400`; `checked_add` with an 86 400 s clamp |
+| high | `config.rs::validate_socket_path` | an over-long `control.socket_path` passed validation and PUT, then exited 2 at the next start | the 103/107-byte ceiling moved into `config` and is rejected with a 400 naming the field |
+| high | `control.rs::put_config` | concurrent PUTs could lose an update and leave memory/file divergent | `Shared::config_lock` held across read → merge/validate/persist → swap |
+| high | tests | `/v1/check` reboot accounting, the loop's lock-skip arm, the production bind/unlink glue, per-field patch merges and the §6.4 parity guard were untested | added `control_check_manual_does_not_reboot`, `daemon_cycle_lock_skips_a_tick`, `test_daemon_control_bind_conflict_exits_usage`, `test_config_patch_each_field_moves_only_itself`, `CONTROL_ROWS`, atomic-inode, 502 wire and PUT-then-GET tests |
+| medium | `state.rs` | `owner_uid` used `Relaxed` | `SeqCst` |
+| medium | `control.rs`/`daemon.rs` | `let _ = shutdown.send(...)` and `let _ = write!` discarded results | `Shared::request_shutdown()` logs `SendError`; the string write uses an `expect` with a reason |
+| medium | `daemon.rs` | a shutdown set before `subscribe()` was missed | `shutdown_request` checks `borrow_and_update()` before awaiting, in the startup select and the loop |
+| medium | `control.rs::finish_bind` / stale unlink | `set_permissions`/`metadata` followed symlinks; the stale unlink was not re-checked | `symlink_metadata` + `is_socket` before chmod/capture; the stale unlink re-stats and only removes a socket; `tokio_listener` takes the std listener so no handle keeps LISTEN during the drain |
+| medium | `control.rs::post_check` | a `relogin` abort was reported as a modem/WAN failure | distinct message for the session case |
+| medium | `control.rs::put_config` | fsync ran on a runtime worker | merge/validate/persist moved into `spawn_blocking` |
+| medium | `control.rs`/`state.rs` | duplicate `control::run` lifecycle; the shipped `run_with_control_plane` was untested | `control::run` deleted; the production glue has a test |
+| medium | `config.rs::persist` | a PUT after a defaults start failed when the config parent was absent | the parent is created 0700 (`test_config_put_creates_a_missing_parent_directory`) |
+| medium | `config.rs` tests | the atomicity test could not fail on a non-atomic write | inode-change and failed-persist-keeps-the-old-file tests |
+| medium | `PARITY.md` | stale target symbols (`daemon.rs::maybe_reboot`, `control.rs::{check,reboot,stop}`) | updated to the shipped names |
+| low | `Shared` | `client()`/`policy()` handed out an unguarded reboot path publicly | narrowed to `pub(crate)`; `Status` no longer derives `Serialize` |
+
+## Carried LOWs (with reason)
+
+| Where | Finding | Reason |
+|---|---|---|
+| `control.rs` ASCII escaping | duplicates the CLI's private `escape_non_ascii` trio byte-for-byte | the CLI's helper is private and moving it to `sagemcom-api` is a cross-crate API change; the daemon copy is byte-tested, and a later consolidation can move both |
+| `state.rs::store_status` | the derived status fields are also recomputed in `status_snapshot` | write-only duplication, no observable divergence; simplifying changes the `Status` shape for RE9's CLI consumer |
+| `state.rs::{CycleDone, CycleRun}` | parallel shapes with one unreachable `report: None` branch | small and type-checked; collapsing changes the handler's 502 classification |
+| `config.rs::scan_keys` | duplicates `deny_unknown_fields` | the scan produces the path-named 400 the design asks for; serde's error has no path |
+| `state.rs::{step_literal, wan_literal, reboot_literal}` | duplicate the serde `rename_all` literals | the builders also format the wire body; removing them is a refactor with no behaviour change |
+| socket parent ownership | `HOME` unset skips the uid anchor (mode 0700 remains) | a normal user service always has `HOME`; failing closed would break unusual deployments. DESIGN names the mode as the boundary |
+| `control::bind` | fs/bind are blocking inside an async fn at startup | startup-only; a network-backed parent is rare and the runbook places the config locally |
+| `probes.rs::link` | `getifaddrs` runs on a worker each cycle | inherited from RE11; DESIGN §3.4 accepts the microsecond-scale enumeration |
+| `write_temp` | an 8-attempt collision loop | names already carry pid + a process-wide counter; the error is operator-readable |
+| `ControlError` | `{source}` and the source chain both print the cause | display-only; the chain is what the tests assert |
+| `Daemon` constructors | `#[expect(clippy::too_many_arguments)]` on two constructors and several report builders | constructors and internal report builders; bundling is cosmetic and would churn the 25 test call sites |
+| `ControlError::ParentForeignOwner`, bind `AddrInUse` | not deterministically testable without root or a racing process | pure helpers would test them, but the error mapping is small; recorded for a later pass |
+
+## Safety statement
+
+No test and no command in this PR reboots the modem. Every reboot call site is reachable only
+through the `ModemClient` seam, every test uses a recording fake, and the new manual-check origin
+prevents a control request from actuating at all. The live daemon was never started; every socket
+was a `tempfile` path; the operator acceptance stays deferred until every epic is complete and the
+operator is onsite.
+
+## Stage-2 re-validation
+
+| Step | Status |
+|---|---|
+| `cargo fmt --all --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | PASS |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | PASS |
+| `cargo nextest run -P unit` | PASS — 1289 |
+| `cargo nextest run -P functional` | PASS — 287 |
+| llvm-cov line / branch (unit+functional merged, `src/main\.rs$` excluded) | PASS — 95.81 % / 91.70 % (1000 branches) |
+| `cargo deny` / `cargo audit --db` / `cargo machete` / `cargo hack` | PASS |
+| `gitleaks git --all` | PASS |
+| `./scripts/fixtures-verify.sh` | PASS — 90 fixtures |

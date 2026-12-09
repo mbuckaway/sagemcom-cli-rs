@@ -12,13 +12,14 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
 use sagemcom_daemon::cli::ExitStatus;
 use sagemcom_daemon::client::ModemClient;
 use sagemcom_daemon::config::DaemonConfig;
+use sagemcom_daemon::control::{BoundControl, ControlError};
 use sagemcom_daemon::daemon::Daemon;
 use sagemcom_daemon::probes::{LinkStatus, ProbeError, Probes};
 use sagemcom_daemon::state::Shared;
@@ -36,6 +37,8 @@ const WAIT: Duration = Duration::from_secs(2);
 struct FakeClient {
     /// Count the reboot calls; every test asserts that this stays zero.
     reboots: Arc<Mutex<u32>>,
+    /// Report whether the reboot call fails.
+    reboot_fails: bool,
 }
 
 impl ModemClient for FakeClient {
@@ -51,11 +54,17 @@ impl ModemClient for FakeClient {
         Box::pin(async { Ok(wan_up()) })
     }
 
+    #[expect(clippy::expect_used, reason = "a poisoned test lock is a bug")]
     fn reboot(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        let reboots = Arc::clone(&self.reboots);
+        let fails = self.reboot_fails;
         Box::pin(async move {
-            let mut reboots = self.reboots.lock().unwrap_or_else(PoisonError::into_inner);
-            *reboots += 1;
-            Ok(())
+            *reboots.lock().expect("the reboot record is not poisoned") += 1;
+            if fails {
+                Err(ApiError::Connection("refused".to_owned()))
+            } else {
+                Ok(())
+            }
         })
     }
 }
@@ -71,6 +80,28 @@ impl Probes for FakeProbes {
 
     fn modem<'a>(&'a self, _host: &'a str, _port: u16, _timeout: Duration) -> BoxFuture<'a, bool> {
         Box::pin(async { true })
+    }
+
+    fn sites(
+        &self,
+        _sites: &[String],
+        _timeout: Duration,
+    ) -> BoxFuture<'_, Result<bool, ProbeError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// Report a link and a site result that pass, with a modem that does not answer.
+#[derive(Debug, Clone)]
+struct DownModemProbes;
+
+impl Probes for DownModemProbes {
+    fn link(&self, _interface: &str) -> Result<LinkStatus, ProbeError> {
+        Ok(LinkStatus::Up)
+    }
+
+    fn modem<'a>(&'a self, _host: &'a str, _port: u16, _timeout: Duration) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
     }
 
     fn sites(
@@ -119,11 +150,20 @@ fn shared(shutdown: watch::Sender<bool>) -> Arc<Shared> {
 
 /// Build one shared runtime around one recording fake client.
 fn shared_with(client: FakeClient, shutdown: watch::Sender<bool>) -> Arc<Shared> {
+    shared_with_probes(client, Box::new(FakeProbes), shutdown)
+}
+
+/// Build one shared runtime around one fake client and one probe set.
+fn shared_with_probes(
+    client: FakeClient,
+    probes: Box<dyn Probes + Send + Sync>,
+    shutdown: watch::Sender<bool>,
+) -> Arc<Shared> {
     let mut config = DaemonConfig::default();
     config.daemon.interval_secs = 1;
     Arc::new(Shared::new(
         Box::new(client),
-        Box::new(FakeProbes),
+        probes,
         config,
         PathBuf::new(),
         shutdown,
@@ -140,8 +180,9 @@ fn valid_config(dir: &TempDir) -> DaemonConfig {
 }
 
 /// Return the reboot calls that one fake client recorded.
+#[expect(clippy::expect_used, reason = "a poisoned test lock is a bug")]
 fn reboot_count(reboots: &Arc<Mutex<u32>>) -> u32 {
-    *reboots.lock().unwrap_or_else(PoisonError::into_inner)
+    *reboots.lock().expect("the reboot record is not poisoned")
 }
 
 /// Wait until one socket accepts a connection.
@@ -263,14 +304,9 @@ async fn control_socket_lifecycle() -> Result<(), Box<dyn Error>> {
     assert!(path.exists(), "the stale socket file stays behind");
     let (shutdown, receiver) = watch::channel(false);
     let shared = shared(shutdown.clone());
-    let server_path = path.clone();
-    let server =
-        tokio::spawn(
-            async move { sagemcom_daemon::control::run(shared, &server_path, receiver).await },
-        );
 
     // Act — the daemon binds over the stale socket.
-    wait_for_socket(&path).await?;
+    let server = start_control(shared, &path, receiver).await?;
 
     // Assert — the socket is a private Unix socket, and a second bind is refused.
     assert_eq!(mode_of(&path)?, 0o600, "the socket mode is 0600");
@@ -279,15 +315,20 @@ async fn control_socket_lifecycle() -> Result<(), Box<dyn Error>> {
         "the path is a Unix socket, never a TCP listener"
     );
     let second = sagemcom_daemon::control::bind(&path).await;
-    assert!(second.is_err(), "a second bind must fail");
+    let error = second.expect_err("a second bind must fail");
+    assert!(
+        matches!(error, ControlError::LiveSocket { .. }),
+        "unexpected error: {error}"
+    );
+    assert!(
+        error.to_string().contains("live socket"),
+        "unexpected message: {error}"
+    );
     assert!(path.exists(), "the live socket is never unlinked");
 
     // Act — the daemon shuts down.
     shutdown.send(true)?;
-    server.await??;
-
-    // Assert — the socket is gone.
-    assert!(!path.exists(), "the shutdown unlinks the socket");
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -303,12 +344,7 @@ async fn control_status() -> Result<(), Box<dyn Error>> {
     config.daemon.interval_secs = 1;
     let daemon = Daemon::new(client, FakeProbes, config, shutdown.clone());
     let shared = daemon.shared();
-    let server_path = path.clone();
-    let server_shared = Arc::clone(&shared);
-    let server = tokio::spawn(async move {
-        sagemcom_daemon::control::run(server_shared, &server_path, receiver).await
-    });
-    wait_for_socket(&path).await?;
+    let server = start_control(Arc::clone(&shared), &path, receiver).await?;
 
     // Act — read the status before the loop runs a cycle.
     let (code, body) = request(&path, "/v1/status").await?;
@@ -332,12 +368,11 @@ async fn control_status() -> Result<(), Box<dyn Error>> {
     // Act — stop the daemon and the server.
     shutdown.send(true)?;
     assert_eq!(run.await?, ExitStatus::Success);
-    server.await??;
+    server.finish(&path).await?;
 
-    // Assert — the socket is gone and no reboot call reached the fake.
-    assert!(!path.exists(), "the shutdown unlinks the socket");
+    // Assert — no reboot call reached the fake.
     assert_eq!(
-        *reboots.lock().unwrap_or_else(PoisonError::into_inner),
+        reboot_count(&reboots),
         0,
         "the status path must never reboot the modem"
     );
@@ -379,8 +414,11 @@ async fn control_peer_mismatch_returns_forbidden() -> Result<(), Box<dyn Error>>
     let own_uid = fs::metadata(dir.path())?.uid();
     shared.set_owner_uid(own_uid.wrapping_add(1));
     let bound = sagemcom_daemon::control::bind(&path).await?;
+    let listener = bound.clone();
     let server =
-        tokio::spawn(async move { sagemcom_daemon::control::serve(bound, shared, receiver).await });
+        tokio::spawn(
+            async move { sagemcom_daemon::control::serve(listener, shared, receiver).await },
+        );
     wait_for_socket(&path).await?;
 
     // Act
@@ -393,10 +431,32 @@ async fn control_peer_mismatch_returns_forbidden() -> Result<(), Box<dyn Error>>
         br#"{"error":{"type":"forbidden","message":"the control socket rejects a foreign uid"}}"#
     );
 
-    // Act — stop the server.
+    // Act — stop the server and unlink the socket.
     shutdown.send(true)?;
     server.await??;
+    bound.unlink_if_ours()?;
     Ok(())
+}
+
+/// Hold one running control server and the bound identity that unlinks it.
+struct Server {
+    /// Hold the serving task.
+    handle: tokio::task::JoinHandle<io::Result<()>>,
+    /// Hold the bound socket identity.
+    bound: BoundControl,
+}
+
+impl Server {
+    /// Await the drained server, then unlink the socket and require it gone.
+    async fn finish(self, path: &Path) -> io::Result<()> {
+        let served = self.handle.await.map_err(io::Error::other)?;
+        served?;
+        self.bound.unlink_if_ours()?;
+        if path.exists() {
+            return Err(io::Error::other("the shutdown did not unlink the socket"));
+        }
+        Ok(())
+    }
 }
 
 /// Start one control server over a temporary socket and wait until it accepts.
@@ -404,14 +464,18 @@ async fn start_control(
     shared: Arc<Shared>,
     path: &Path,
     receiver: watch::Receiver<bool>,
-) -> io::Result<tokio::task::JoinHandle<io::Result<()>>> {
-    let server_path = path.to_path_buf();
-    let server =
+) -> io::Result<Server> {
+    let bound = sagemcom_daemon::control::bind(path)
+        .await
+        .map_err(io::Error::other)?;
+    shared.set_owner_uid(bound.owner_uid());
+    let served = bound.clone();
+    let handle =
         tokio::spawn(
-            async move { sagemcom_daemon::control::run(shared, &server_path, receiver).await },
+            async move { sagemcom_daemon::control::serve(served, shared, receiver).await },
         );
     wait_for_socket(path).await?;
-    Ok(server)
+    Ok(Server { handle, bound })
 }
 
 #[tokio::test]
@@ -441,8 +505,7 @@ async fn control_config_get() -> Result<(), Box<dyn Error>> {
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
-    assert!(!path.exists(), "the shutdown unlinks the socket");
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -542,8 +605,7 @@ async fn control_config_put() -> Result<(), Box<dyn Error>> {
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
-    assert!(!path.exists(), "the shutdown unlinks the socket");
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -553,7 +615,9 @@ async fn control_check_busy() -> Result<(), Box<dyn Error>> {
     let dir = private_dir()?;
     let path = socket_path(&dir);
     let (shutdown, receiver) = watch::channel(false);
-    let shared = shared(shutdown.clone());
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
     let server = start_control(Arc::clone(&shared), &path, receiver).await?;
     let guard = shared.cycle_lock().lock().await;
 
@@ -564,11 +628,12 @@ async fn control_check_busy() -> Result<(), Box<dyn Error>> {
     assert_eq!(code, 409);
     let value: Value = serde_json::from_str(&body)?;
     assert_eq!(value["error"]["type"], Value::from("busy"));
+    assert_eq!(reboot_count(&reboots), 0);
 
     // Act — stop the server.
     drop(guard);
     shutdown.send(true)?;
-    server.await??;
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -578,7 +643,9 @@ async fn control_check_success_snapshot() -> Result<(), Box<dyn Error>> {
     let dir = private_dir()?;
     let path = socket_path(&dir);
     let (shutdown, receiver) = watch::channel(false);
-    let shared = shared(shutdown.clone());
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
     let server = start_control(Arc::clone(&shared), &path, receiver).await?;
 
     // Act
@@ -596,10 +663,11 @@ async fn control_check_success_snapshot() -> Result<(), Box<dyn Error>> {
     assert_eq!(code, 200);
     let status: Value = serde_json::from_str(&body)?;
     assert_eq!(status["last_check"], check);
+    assert_eq!(reboot_count(&reboots), 0);
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -627,7 +695,7 @@ async fn control_reboot_requires_confirm() -> Result<(), Box<dyn Error>> {
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -658,7 +726,7 @@ async fn control_reboot_cap() -> Result<(), Box<dyn Error>> {
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -686,7 +754,7 @@ async fn control_reboot_one_call() -> Result<(), Box<dyn Error>> {
 
     // Act — stop the server.
     shutdown.send(true)?;
-    server.await??;
+    server.finish(&path).await?;
     Ok(())
 }
 
@@ -704,12 +772,7 @@ async fn control_stop() -> Result<(), Box<dyn Error>> {
     let daemon = Daemon::new(client, FakeProbes, config, shutdown.clone());
     let shared = daemon.shared();
     let run = tokio::spawn(daemon.run());
-    let server_path = path.clone();
-    let server =
-        tokio::spawn(
-            async move { sagemcom_daemon::control::run(shared, &server_path, receiver).await },
-        );
-    wait_for_socket(&path).await?;
+    let server = start_control(Arc::clone(&shared), &path, receiver).await?;
 
     // Act — read the whole 200 body to end of stream.
     let (code, body) = send(&path, "POST", "/v1/stop", None).await?;
@@ -723,8 +786,149 @@ async fn control_stop() -> Result<(), Box<dyn Error>> {
 
     // Assert — the loop stops, the server unlinks and the socket is gone.
     assert_eq!(run.await?, ExitStatus::Success);
-    server.await??;
-    assert!(!path.exists(), "the shutdown unlinks the socket");
+    server.finish(&path).await?;
     assert_eq!(reboot_count(&reboots), 0, "stop never reboots the modem");
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_check_modem_failure_502() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server whose modem probe does not answer.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with_probes(client, Box::new(DownModemProbes), shutdown.clone());
+    let server = start_control(shared, &path, receiver).await?;
+
+    // Act
+    let (code, body) = send(&path, "POST", "/v1/check", None).await?;
+
+    // Assert — a 502 modem envelope and no reboot from the manual check.
+    assert_eq!(code, 502);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("modem"));
+    assert_eq!(reboot_count(&reboots), 0);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.finish(&path).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_reboot_modem_failure_502() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server whose reboot call fails.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient {
+        reboot_fails: true,
+        ..FakeClient::default()
+    };
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
+    let server = start_control(shared, &path, receiver).await?;
+
+    // Act
+    let (code, body) = send(&path, "POST", "/v1/reboot", Some(r#"{"confirm":true}"#)).await?;
+
+    // Assert — the failed attempt is recorded once and never retried.
+    assert_eq!(code, 502);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("modem"));
+    assert_eq!(reboot_count(&reboots), 1);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.finish(&path).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_config_put_then_get_shows_value() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server that persists to a temporary file.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let config_path = dir.path().join("daemon.toml");
+    let (shutdown, receiver) = watch::channel(false);
+    let config = valid_config(&dir);
+    let daemon = Daemon::with_config_path(
+        FakeClient::default(),
+        FakeProbes,
+        config,
+        config_path.clone(),
+        shutdown.clone(),
+    );
+    let server = start_control(daemon.shared(), &path, receiver).await?;
+
+    // Act — PUT one field, then GET the effective configuration.
+    let (code, _) = send(
+        &path,
+        "PUT",
+        "/v1/config",
+        Some(r#"{"daemon":{"interval_secs":30}}"#),
+    )
+    .await?;
+    assert_eq!(code, 200);
+    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
+
+    // Assert — the live value and the persisted file both moved.
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["daemon"]["interval_secs"], Value::from(30));
+    let text = fs::read_to_string(&config_path)?;
+    let parsed: DaemonConfig = toml::from_str(&text)?;
+    assert_eq!(parsed.daemon.interval_secs, 30);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.finish(&path).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_config_put_rejected_leaves_file_unchanged() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server that has not written a configuration file yet.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let config_path = dir.path().join("daemon.toml");
+    let (shutdown, receiver) = watch::channel(false);
+    let config = valid_config(&dir);
+    let daemon = Daemon::with_config_path(
+        FakeClient::default(),
+        FakeProbes,
+        config.clone(),
+        config_path.clone(),
+        shutdown.clone(),
+    );
+    let server = start_control(daemon.shared(), &path, receiver).await?;
+
+    // Act — an invalid interval is rejected before any write.
+    let (code, body) = send(
+        &path,
+        "PUT",
+        "/v1/config",
+        Some(r#"{"daemon":{"interval_secs":0}}"#),
+    )
+    .await?;
+    assert_eq!(code, 400);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["field"], Value::from("daemon.interval_secs"));
+
+    // Assert — neither the file nor the live configuration moved.
+    assert!(
+        !config_path.exists(),
+        "a rejected PUT must not create the file"
+    );
+    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value, serde_json::to_value(&config)?);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.finish(&path).await?;
     Ok(())
 }

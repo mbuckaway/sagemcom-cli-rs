@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{
-    CheckReport, RebootReason, RebootRecord, Shared, Status, StepError, StepState, Steps, WanState,
-    policy_config, rfc3339, status_body, wan_outcome,
+    CheckReport, CycleOrigin, RebootReason, RebootRecord, Shared, Status, StepError, StepState,
+    Steps, WanState, policy_config, rfc3339, status_body, wan_outcome,
 };
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
@@ -186,7 +186,7 @@ async fn test_shared_cycle_publishes_status() {
     let shared = shared(FakeClient::default(), FakeProbes::up(), config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
     let status = shared.status_snapshot();
 
     // Assert — the run and the snapshot agree, and the first check is stored.
@@ -235,14 +235,26 @@ async fn test_shared_cycle_reads_the_config_each_iteration() {
     let shared = shared(FakeClient::default(), probes, config());
 
     // Act — change the configured host between two cycles.
-    assert!(shared.run_cycle().await.report.is_some());
+    assert!(
+        shared
+            .run_cycle(CycleOrigin::Scheduled)
+            .await
+            .report
+            .is_some()
+    );
     shared
         .config
         .write()
         .expect("the config lock is not poisoned")
         .modem
         .host = "192.168.1.2".to_owned();
-    assert!(shared.run_cycle().await.report.is_some());
+    assert!(
+        shared
+            .run_cycle(CycleOrigin::Scheduled)
+            .await
+            .report
+            .is_some()
+    );
 
     // Assert — the second cycle used the changed configuration.
     let hosts = hosts.lock().expect("the host record is not poisoned");

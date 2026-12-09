@@ -5,8 +5,8 @@
 //! [`bind`] validates the parent directory, clears a stale socket, binds,
 //! restricts the socket to mode 0600 and records its `(uid, dev, ino)` identity.
 //! [`serve`] answers the router over the bound listener and drains inside
-//! [`SERVE_DRAIN`] after the shutdown signal. [`run`] combines both and unlinks
-//! the socket when it stops.
+//! [`SERVE_DRAIN`] after the shutdown signal. The caller unlinks the socket with
+//! [`BoundControl::unlink_if_ours`] when it stops.
 //!
 //! The transport is a Unix-domain socket only: this module never listens on
 //! TCP, and a peer whose uid differs from the daemon's own uid receives a 403.
@@ -19,7 +19,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::extract::connect_info::Connected;
@@ -38,21 +38,13 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::config;
-use crate::state::{RebootReason, Shared, check_body, policy_config, status_body};
+use crate::state::{CycleOrigin, RebootReason, Shared, check_body, policy_config, status_body};
 
 /// Set the seconds that a graceful shutdown may drain before the server stops.
 pub const SERVE_DRAIN: Duration = Duration::from_secs(2);
 
 /// Set the seconds that the live-socket probe may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// Set the longest socket path that `bind` accepts on Linux.
-#[cfg(target_os = "linux")]
-const MAX_SOCKET_PATH: usize = 107;
-
-/// Set the longest socket path that `bind` accepts on macOS.
-#[cfg(not(target_os = "linux"))]
-const MAX_SOCKET_PATH: usize = 103;
 
 /// Report why the control socket could not be bound, or served.
 #[derive(Debug, thiserror::Error)]
@@ -178,8 +170,8 @@ pub enum ControlError {
 /// Hold one bound control socket and the identity that unlink compares.
 #[derive(Debug, Clone)]
 pub struct BoundControl {
-    /// Hold the bound listener behind a shared handle.
-    listener: Arc<UnixListener>,
+    /// Hold the bound listener in a slot that serving takes once.
+    listener: Arc<Mutex<Option<UnixListener>>>,
     /// Hold the socket path.
     path: PathBuf,
     /// Hold the uid that owns the socket.
@@ -221,11 +213,24 @@ impl BoundControl {
     }
 
     /// Return the listener as a Tokio listener, ready to serve.
-    fn into_tokio_listener(self) -> io::Result<TokioUnixListener> {
-        let listener = self.listener.try_clone()?;
+    ///
+    /// The std listener is taken out of its slot, so no other handle keeps the
+    /// socket in `LISTEN` while the server drains.
+    fn tokio_listener(&self) -> io::Result<TokioUnixListener> {
+        let listener = take_listener(&self.listener)?;
         listener.set_nonblocking(true)?;
         TokioUnixListener::from_std(listener)
     }
+}
+
+/// Take the bound std listener out of its shared slot.
+#[expect(clippy::expect_used, reason = "a poisoned lock is a bug")]
+fn take_listener(listener: &Mutex<Option<UnixListener>>) -> io::Result<UnixListener> {
+    listener
+        .lock()
+        .expect("the control listener lock is not poisoned")
+        .take()
+        .ok_or_else(|| io::Error::other("the control listener was already taken"))
 }
 
 /// Bind the control socket at `path` after it validates the parent directory.
@@ -254,10 +259,10 @@ pub async fn bind(path: &Path) -> Result<BoundControl, ControlError> {
 /// `$HOME` from [`config::process_env`].
 async fn bind_with_home(path: &Path, home: Option<&Path>) -> Result<BoundControl, ControlError> {
     let length = path.as_os_str().len();
-    if length > MAX_SOCKET_PATH {
+    if length > config::MAX_SOCKET_PATH {
         return Err(ControlError::PathTooLong {
             length,
-            max: MAX_SOCKET_PATH,
+            max: config::MAX_SOCKET_PATH,
         });
     }
     ensure_private_parent(path, home_uid(home)?)?;
@@ -361,11 +366,9 @@ async fn probe_socket(path: &Path) -> Result<(), ControlError> {
         Ok(Ok(_stream)) => Err(ControlError::LiveSocket {
             path: path.to_path_buf(),
         }),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path)
-            .map_err(|source| ControlError::Unlink {
-                path: path.to_path_buf(),
-                source,
-            }),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            remove_stale_socket(path)
+        }
         Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Ok(Err(source)) => Err(ControlError::Probe {
             path: path.to_path_buf(),
@@ -375,6 +378,31 @@ async fn probe_socket(path: &Path) -> Result<(), ControlError> {
             path: path.to_path_buf(),
         }),
     }
+}
+
+/// Unlink one path only when a fresh look still shows a socket.
+///
+/// The probe and the unlink are separate system calls, so another process may
+/// have replaced the stale socket in between; a fresh `symlink_metadata` keeps
+/// the unlink from following a path that changed under it.
+fn remove_stale_socket(path: &Path) -> Result<(), ControlError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(ControlError::Probe {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !metadata.file_type().is_socket() {
+        return Ok(());
+    }
+    fs::remove_file(path).map_err(|source| ControlError::Unlink {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// Bind the listener, mapping an address conflict to its own error.
@@ -391,7 +419,12 @@ fn bind_listener(path: &Path) -> Result<UnixListener, ControlError> {
 }
 
 /// Restrict the socket mode, capture its identity, and build the handle.
+///
+/// The path is checked with `symlink_metadata` before the mode change and again
+/// before the identity is captured, so a path that stopped naming our socket is
+/// refused rather than chmodded or recorded.
 fn finish_bind(listener: UnixListener, path: &Path) -> Result<BoundControl, ControlError> {
+    require_socket(path)?;
     let restrict = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     if let Err(source) = restrict {
         remove_best_effort(path);
@@ -400,8 +433,13 @@ fn finish_bind(listener: UnixListener, path: &Path) -> Result<BoundControl, Cont
             source,
         });
     }
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => metadata,
+        Ok(_) => {
+            return Err(ControlError::NotASocket {
+                path: path.to_path_buf(),
+            });
+        }
         Err(source) => {
             remove_best_effort(path);
             return Err(ControlError::Metadata {
@@ -411,12 +449,26 @@ fn finish_bind(listener: UnixListener, path: &Path) -> Result<BoundControl, Cont
         }
     };
     Ok(BoundControl {
-        listener: Arc::new(listener),
+        listener: Arc::new(Mutex::new(Some(listener))),
         path: path.to_path_buf(),
         uid: metadata.uid(),
         dev: metadata.dev(),
         ino: metadata.ino(),
     })
+}
+
+/// Require one path to name a Unix socket without following a symlink.
+fn require_socket(path: &Path) -> Result<(), ControlError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => Ok(()),
+        Ok(_) => Err(ControlError::NotASocket {
+            path: path.to_path_buf(),
+        }),
+        Err(source) => Err(ControlError::Metadata {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Remove one path and ignore a failure, because the caller reports another error.
@@ -440,7 +492,7 @@ pub async fn serve(
     shared: Arc<Shared>,
     shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let listener = bound.into_tokio_listener()?;
+    let listener = bound.tokio_listener()?;
     let service =
         router(shared.owner_uid(), shared).into_make_service_with_connect_info::<PeerCred>();
     let mut graceful = shutdown.clone();
@@ -464,25 +516,6 @@ pub async fn serve(
             }
         }
     }
-}
-
-/// Bind, serve and unlink the control socket for the whole daemon run.
-///
-/// # Errors
-///
-/// Return the error of [`bind`] or [`serve`].
-pub async fn run(
-    shared: Arc<Shared>,
-    path: &Path,
-    shutdown: watch::Receiver<bool>,
-) -> io::Result<()> {
-    let bound = bind(path).await.map_err(io::Error::other)?;
-    shared.set_owner_uid(bound.owner_uid());
-    let result = serve(bound.clone(), Arc::clone(&shared), shutdown).await;
-    if let Err(error) = bound.unlink_if_ours() {
-        tracing::warn!(%error, "cannot unlink the control socket");
-    }
-    result
 }
 
 /// Build the control router for one accepted owner uid.
@@ -514,20 +547,30 @@ async fn get_config(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, Ap
 ///
 /// The merge and the whole-configuration validation happen before the write,
 /// and the live configuration changes only after the write succeeds, so a
-/// rejected patch leaves both the file and the running daemon untouched.
+/// rejected patch leaves both the file and the running daemon untouched. One
+/// `config_lock` serialises concurrent PUTs, so the second update merges onto
+/// the first one's result instead of overwriting it. The blocking merge,
+/// validation and persist run on the blocking pool.
 async fn put_config(
     State(shared): State<Arc<Shared>>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiFailure> {
     let Json(value) = body.map_err(|rejection| rejection_failure(&rejection))?;
     let patch = config::parse_patch(&value)?;
-    let update = config::update_from_patch(&shared.config(), &patch)?;
-    let config_path = shared.config_path();
-    if config_path.as_os_str().is_empty() {
-        return Err(ApiFailure::internal("the daemon has no configuration path"));
-    }
-    config::persist(config_path, &update.config)
-        .map_err(|error| ApiFailure::internal(error.to_string()))?;
+    let _guard = shared.config_lock().lock().await;
+    let current = shared.config();
+    let config_path = shared.config_path().to_path_buf();
+    let update = tokio::task::spawn_blocking(move || {
+        let update = config::update_from_patch(&current, &patch).map_err(ApiFailure::from)?;
+        if config_path.as_os_str().is_empty() {
+            return Err(ApiFailure::internal("the daemon has no configuration path"));
+        }
+        config::persist(&config_path, &update.config)
+            .map_err(|error| ApiFailure::internal(error.to_string()))?;
+        Ok(update)
+    })
+    .await
+    .map_err(|error| ApiFailure::internal(format!("the config update task failed: {error}")))??;
     shared.replace_config(update.config.clone());
     let rendered = serde_json::to_value(&update.config).map_err(|error| {
         ApiFailure::internal(format!("cannot render the effective config: {error}"))
@@ -548,7 +591,7 @@ async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, Ap
         .cycle_lock()
         .try_lock()
         .map_err(|_| ApiFailure::Busy)?;
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Manual).await;
     drop(guard);
     if run.relogin || run.aborted {
         return Err(ApiFailure::modem(
@@ -610,7 +653,7 @@ async fn post_reboot(
 /// Axum's graceful shutdown finishes the in-flight response before it drains,
 /// so the caller reads `{"stopping":true}` and the socket is unlinked after.
 async fn post_stop(State(shared): State<Arc<Shared>>) -> Json<Value> {
-    let _ = shared.shutdown().send(true);
+    shared.request_shutdown();
     Json(json!({"stopping": true}))
 }
 
@@ -859,8 +902,9 @@ fn push_escaped_character(out: &mut String, character: char) {
 }
 
 /// Append one `\uXXXX` escape in lower-case hexadecimal.
+#[expect(clippy::expect_used, reason = "a String write cannot fail")]
 fn push_hex_unit(out: &mut String, unit: u32) {
-    let _ = write!(out, "\\u{unit:04x}");
+    write!(out, "\\u{unit:04x}").expect("a String write cannot fail");
 }
 
 #[cfg(test)]

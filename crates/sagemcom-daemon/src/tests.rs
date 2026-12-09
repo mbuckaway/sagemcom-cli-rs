@@ -22,6 +22,12 @@ const PROBES_TESTS: &str = include_str!("probes/tests.rs");
 const LADDER_TESTS: &str = include_str!("ladder/tests.rs");
 /// Set the probe integration-test source, checked for the named §6.2 tests.
 const PROBE_INTEGRATION_TESTS: &str = include_str!("../tests/probes/main.rs");
+/// Set the control unit-test source, checked for every named §6.4 test.
+const CONTROL_TESTS: &str = include_str!("control/tests.rs");
+/// Set the state unit-test source, checked for every named §6.4 test.
+const STATE_TESTS: &str = include_str!("state/tests.rs");
+/// Set the control integration-test source, checked for the named §6.4 tests.
+const CONTROL_INTEGRATION_TESTS: &str = include_str!("../tests/control/main.rs");
 
 /// Hold one parity row and the tests that prove it.
 struct ParityRow {
@@ -152,6 +158,66 @@ const POLICY_ROWS: [ParityRow; 3] = [
     },
 ];
 
+/// Set the eight `PARITY.md` §6.4 control-plane rows.
+const CONTROL_ROWS: [ParityRow; 8] = [
+    ParityRow {
+        area: "uds lifecycle",
+        tests: &[
+            "control_socket_lifecycle",
+            "test_control_stale_socket_is_unlinked",
+            "test_control_parent_mode_rejects_group_access",
+            "control_peer_mismatch_returns_forbidden",
+        ],
+    },
+    ParityRow {
+        area: "GET /v1/status",
+        tests: &[
+            "control_status",
+            "test_status_body_has_every_field",
+            "test_status_body_before_a_check_has_null_check_and_reboot",
+        ],
+    },
+    ParityRow {
+        area: "GET /v1/config",
+        tests: &["control_config_get"],
+    },
+    ParityRow {
+        area: "PUT /v1/config",
+        tests: &[
+            "control_config_put",
+            "control_config_put_then_get_shows_value",
+            "control_config_put_rejected_leaves_file_unchanged",
+        ],
+    },
+    ParityRow {
+        area: "POST /v1/check",
+        tests: &[
+            "control_check_busy",
+            "control_check_success_snapshot",
+            "control_check_manual_does_not_reboot",
+            "control_check_next_cycle_reboots_after_manual_threshold",
+            "control_check_modem_failure_502",
+        ],
+    },
+    ParityRow {
+        area: "POST /v1/reboot",
+        tests: &[
+            "control_reboot_requires_confirm",
+            "control_reboot_cap",
+            "control_reboot_one_call",
+            "control_reboot_modem_failure_502",
+        ],
+    },
+    ParityRow {
+        area: "POST /v1/stop",
+        tests: &["control_stop"],
+    },
+    ParityRow {
+        area: "error envelope",
+        tests: &["control_error_body", "test_error_body_escapes_non_ascii"],
+    },
+];
+
 /// Return whether `source` declares a function named `name`.
 fn declares(source: &str, name: &str) -> bool {
     source.contains(&format!("fn {name}("))
@@ -206,12 +272,30 @@ fn test_parity_policy_rows_have_named_tests() {
 }
 
 #[test]
+fn test_parity_control_rows_have_named_tests() {
+    // Arrange
+    let sources = [
+        CONTROL_TESTS,
+        STATE_TESTS,
+        CONTROL_INTEGRATION_TESTS,
+        CONFIG_TESTS,
+    ];
+
+    // Act
+    let missing = rows_missing_tests(&CONTROL_ROWS, &sources);
+
+    // Assert
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
 fn test_parity_rows_each_name_a_test() {
     // Arrange
     let unnamed: Vec<&str> = CONFIG_ROWS
         .iter()
         .chain(LADDER_ROWS.iter())
         .chain(POLICY_ROWS.iter())
+        .chain(CONTROL_ROWS.iter())
         .filter(|row| row.tests.is_empty())
         .map(|row| row.area)
         .collect();

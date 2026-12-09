@@ -886,6 +886,10 @@ firmware.
 failure; 502 is reserved for a cycle that could not complete (the modem TCP probe failed, the WAN
 call hit a transport error, or a session error needs a re-login).
 
+A control-initiated check records a failure and can move the counter to the threshold, but it never
+actuates a reboot: the actuator is reserved for the scheduled loop, so a stray `curl POST /v1/check`
+cannot reboot the modem. The next scheduled cycle makes the decision with the recorded counter.
+
 `PUT /v1/config` takes a partial object of `daemon.toml` keys; a key that is absent is unchanged:
 
 ```json

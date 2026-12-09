@@ -26,7 +26,7 @@ use crate::client::{LoginFailure, ModemClient, classify_login_error};
 use crate::config::{self, DaemonConfig};
 use crate::control;
 use crate::probes::{Probes, RealProbes};
-use crate::state::Shared;
+use crate::state::{CycleOrigin, Shared};
 
 /// Set the cap on the logout request at shutdown (`DESIGN.md` §10.7).
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -38,6 +38,10 @@ const SHORT_INTERVAL_FLOOR: Duration = Duration::from_secs(30);
 const MAX_LOGIN_FAILURES: u32 = 3;
 /// Set the smallest interval that the loop accepts.
 const MIN_INTERVAL_SECS: u64 = 1;
+/// Set the largest interval that the loop waits, matching the schema bound.
+const MAX_INTERVAL_SECS: u64 = 86_400;
+/// Hold the clamped fallback interval of [`next_deadline`].
+const MAX_INTERVAL: Duration = Duration::from_secs(MAX_INTERVAL_SECS);
 
 /// Hold the loaded startup inputs.
 struct Prepared {
@@ -223,8 +227,15 @@ fn interval_from(config: &DaemonConfig) -> Duration {
 }
 
 /// Return the deadline that follows one loop iteration.
+///
+/// `interval_from` accepts any `i64`, so a directly built daemon may hold a
+/// value that `Instant + Duration` cannot represent. `checked_add` keeps the
+/// arithmetic total and falls back to the schema's maximum wait.
 fn next_deadline(shared: &Shared) -> Instant {
-    Instant::now() + interval_from(&shared.config())
+    let now = Instant::now();
+    now.checked_add(interval_from(&shared.config()))
+        .or_else(|| now.checked_add(MAX_INTERVAL))
+        .unwrap_or(now)
 }
 
 /// Map one startup login failure to its exit status.
@@ -260,7 +271,7 @@ async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> Exit
     loop {
         tokio::select! {
             biased;
-            _ = shutdown.changed() => return ExitStatus::Success,
+            () = shutdown_request(shutdown) => return ExitStatus::Success,
             () = sleep_until(deadline) => {}
         }
         let Ok(guard) = shared.cycle_lock().try_lock() else {
@@ -270,8 +281,8 @@ async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> Exit
         };
         let run = tokio::select! {
             biased;
-            _ = shutdown.changed() => return ExitStatus::Success,
-            run = shared.run_cycle() => run,
+            () = shutdown_request(shutdown) => return ExitStatus::Success,
+            run = shared.run_cycle(CycleOrigin::Scheduled) => run,
         };
         drop(guard);
         tracing::debug!(
@@ -284,7 +295,7 @@ async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> Exit
         }
         let limit = tokio::select! {
             biased;
-            _ = shutdown.changed() => return ExitStatus::Success,
+            () = shutdown_request(shutdown) => return ExitStatus::Success,
             limit = relogin(shared, &mut login_failures) => limit,
         };
         if limit {
@@ -311,13 +322,19 @@ async fn relogin(shared: &Shared, failures: &mut u32) -> bool {
 
 /// Wait until the daemon receives a shutdown request.
 ///
-/// A receiver whose sender is already gone reports the error on every poll, so
+/// A fresh subscription misses a `true` that was set before it subscribed, so
+/// the value is checked first, mirroring `control::wait_for_shutdown`. A
+/// receiver whose sender is already gone reports the error on every poll, so
 /// waiting would spin; pend instead, because no further request can arrive.
 async fn shutdown_request(shutdown: &mut watch::Receiver<bool>) {
-    if shutdown.changed().await.is_ok() {
-        return;
+    loop {
+        if *shutdown.borrow_and_update() {
+            return;
+        }
+        if shutdown.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
-    std::future::pending::<()>().await;
 }
 
 /// Log out inside the shutdown deadline.
@@ -454,7 +471,7 @@ async fn run_with_control_plane(
     let status = daemon.run().await;
     // The loop also stops without a signal, after a failed startup login or at
     // the re-login limit, so tell the server to drain on every path.
-    let _ = shared.shutdown().send(true);
+    shared.request_shutdown();
     stop_server(server).await;
     if let Err(error) = bound.unlink_if_ours() {
         tracing::warn!(%error, "cannot unlink the control socket");

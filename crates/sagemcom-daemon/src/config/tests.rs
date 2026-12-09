@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use secrecy::ExposeSecret;
@@ -122,7 +122,7 @@ fn test_config_validate_reports_the_daemon_section_first() -> Result<(), Box<dyn
     // Assert
     assert_eq!(
         result,
-        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+        Err(invalid("daemon.interval_secs", "must be in 1..=86400"))
     );
     Ok(())
 }
@@ -140,7 +140,7 @@ fn test_config_interval_positive_rejects_zero() -> Result<(), Box<dyn Error>> {
     // Assert
     assert_eq!(
         result,
-        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+        Err(invalid("daemon.interval_secs", "must be in 1..=86400"))
     );
     Ok(())
 }
@@ -158,8 +158,41 @@ fn test_config_interval_positive_rejects_negative() -> Result<(), Box<dyn Error>
     // Assert
     assert_eq!(
         result,
-        Err(invalid("daemon.interval_secs", "must be greater than 0"))
+        Err(invalid("daemon.interval_secs", "must be in 1..=86400"))
     );
+    Ok(())
+}
+
+#[test]
+fn test_config_interval_rejects_above_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — one second past the bounded interval.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = 86_401;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid("daemon.interval_secs", "must be in 1..=86400"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_interval_accepts_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — the longest interval that cannot overflow a deadline.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = 86_400;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
     Ok(())
 }
 
@@ -778,6 +811,25 @@ fn test_config_socket_relative_path_is_accepted() -> Result<(), Box<dyn Error>> 
 
     // Assert
     assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_socket_path_rejects_overlong() -> Result<(), Box<dyn Error>> {
+    // Arrange — a file name that pushes the path past the platform ceiling.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.control.socket_path = config.control.socket_path.with_file_name("a".repeat(200));
+
+    // Act
+    let result = config.validate();
+
+    // Assert — the field is named, so a PUT returns a 400 for it.
+    let Err(ConfigError::Invalid { field, message }) = result else {
+        panic!("an over-long socket path must be refused");
+    };
+    assert_eq!(field, "control.socket_path");
+    assert!(message.contains("at most"), "message: {message}");
     Ok(())
 }
 
@@ -1590,7 +1642,7 @@ fn test_config_patch_invalid_value_names_the_field() -> Result<(), Box<dyn Error
 
     // Assert — the whole-config validation names the field.
     assert_eq!(error.field.as_deref(), Some("daemon.interval_secs"));
-    assert_eq!(error.message, "must be greater than 0");
+    assert_eq!(error.message, "must be in 1..=86400");
     Ok(())
 }
 
@@ -1711,5 +1763,104 @@ fn test_config_put_output_reparses() -> Result<(), Box<dyn Error>> {
     // Assert — the written template parses back to the same configuration.
     assert!(!loaded.used_defaults);
     assert_eq!(loaded.config, config);
+    Ok(())
+}
+
+#[test]
+fn test_config_patch_each_field_moves_only_itself() -> Result<(), Box<dyn Error>> {
+    // Arrange — one expected configuration per patchable field.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let interface = if cfg!(target_os = "macos") {
+        "lo0"
+    } else {
+        "lo"
+    };
+
+    let mut interval = current.clone();
+    interval.daemon.interval_secs = 30;
+    let mut timeout = current.clone();
+    timeout.daemon.probe_timeout_secs = 7;
+    let mut threshold = current.clone();
+    threshold.daemon.failure_threshold = 3;
+    let mut cooldown = current.clone();
+    cooldown.daemon.reboot_cooldown_secs = 60;
+    let mut cap = current.clone();
+    cap.daemon.max_reboots_per_day = 4;
+    let mut named_interface = current.clone();
+    interface.clone_into(&mut named_interface.daemon.interface);
+    let mut host = current.clone();
+    "192.168.1.2".clone_into(&mut host.modem.host);
+    let mut port = current.clone();
+    port.modem.port = 8080;
+    let mut user = current.clone();
+    "operator".clone_into(&mut user.modem.user);
+    let mut sites = current.clone();
+    sites.probes.sites = vec!["https://example.com".to_owned()];
+
+    let cases = [
+        (json!({"daemon": {"interval_secs": 30}}), interval),
+        (json!({"daemon": {"probe_timeout_secs": 7}}), timeout),
+        (json!({"daemon": {"failure_threshold": 3}}), threshold),
+        (json!({"daemon": {"reboot_cooldown_secs": 60}}), cooldown),
+        (json!({"daemon": {"max_reboots_per_day": 4}}), cap),
+        (json!({"daemon": {"interface": interface}}), named_interface),
+        (json!({"modem": {"host": "192.168.1.2"}}), host),
+        (json!({"modem": {"port": 8080}}), port),
+        (json!({"modem": {"user": "operator"}}), user),
+        (json!({"probes": {"sites": ["https://example.com"]}}), sites),
+    ];
+
+    // Act and assert — each patch moves exactly one field.
+    for (body, expected) in cases {
+        let patch = parse_patch(&body).expect("the patch parses");
+        let update = update_from_patch(&current, &patch).expect("the patch is valid");
+        assert_eq!(update.config, expected, "body: {body}");
+        assert!(!update.restart_required, "body: {body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_config_persist_replaces_the_inode() -> Result<(), Box<dyn Error>> {
+    // Arrange — one persisted file.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    let config = DaemonConfig::default();
+    persist(&path, &config)?;
+    let before = fs::metadata(&path)?.ino();
+
+    // Act — persist again.
+    persist(&path, &config)?;
+
+    // Assert — the rename put a fresh inode in place instead of rewriting in.
+    let after = fs::metadata(&path)?.ino();
+    assert_ne!(
+        before, after,
+        "the second persist must rename a fresh inode"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_persist_failure_keeps_the_old_file() -> Result<(), Box<dyn Error>> {
+    // Arrange — a persisted file and a parent that refuses new entries.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 30;
+    persist(&path, &config)?;
+    let before = fs::read(&path)?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;
+
+    // Act — the next write fails on the temporary file.
+    let mut changed = config.clone();
+    changed.daemon.interval_secs = 45;
+    let result = persist(&path, &changed);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+
+    // Assert — the old file is untouched.
+    assert!(result.is_err(), "a read-only parent refuses the write");
+    assert_eq!(fs::read(&path)?, before);
     Ok(())
 }

@@ -14,10 +14,11 @@
 //!
 //! 1. `cycle_lock`: one cycle at a time. The loop `try_lock`s it and skips the
 //!    tick when a control request holds it.
-//! 2. `config`: a short read that clones the configuration, then releases it.
-//! 3. `policy`: a short synchronous update, never held across an `.await`.
-//! 4. `client`: a `tokio::sync::Mutex` held across the modem call.
-//! 5. `status`: the last write, after the modem call returns.
+//! 2. `config_lock`: one `PUT /v1/config` read-merge-persist-replace at a time.
+//! 3. `config`: a short read that clones the configuration, then releases it.
+//! 4. `policy`: a short synchronous update, never held across an `.await`.
+//! 5. `client`: a `tokio::sync::Mutex` held across the modem call.
+//! 6. `status`: the last write, after the modem call returns.
 //!
 //! No `std` lock is held across an `.await`, and `policy` is never nested inside
 //! `status` or `config`. [`Shared::status_snapshot`] reads `status`, releases
@@ -26,7 +27,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sagemcom_api::{ApiError, WanStatus};
@@ -82,6 +83,15 @@ pub enum RebootReason {
     Manual,
 }
 
+/// Report why a cycle ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CycleOrigin {
+    /// Report a cycle that the monitor loop started on its interval.
+    Scheduled,
+    /// Report a cycle that `POST /v1/check` started.
+    Manual,
+}
+
 /// Hold one reboot and the reason it happened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebootRecord {
@@ -116,7 +126,10 @@ pub struct CheckReport {
 }
 
 /// Hold the state that a control request reports.
-#[derive(Debug, Clone, Serialize)]
+///
+/// This type is not the wire format: [`status_body`] renders the documented
+/// `GET /v1/status` body, because it formats each timestamp at the edge.
+#[derive(Debug, Clone)]
 pub struct Status {
     /// Report the seconds since the daemon started.
     pub uptime_secs: u64,
@@ -271,6 +284,27 @@ const fn reboot_literal(reason: RebootReason) -> &'static str {
     }
 }
 
+/// Take one state mutex, aborting on a poisoned lock.
+///
+/// Recovering a poison would serve state from a thread that panicked halfway
+/// through an update, so the daemon refuses to continue instead.
+#[expect(clippy::expect_used, reason = "a poisoned lock is a bug")]
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().expect("the state lock is not poisoned")
+}
+
+/// Take one state read lock, aborting on a poisoned lock.
+#[expect(clippy::expect_used, reason = "a poisoned lock is a bug")]
+fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().expect("the state lock is not poisoned")
+}
+
+/// Take one state write lock, aborting on a poisoned lock.
+#[expect(clippy::expect_used, reason = "a poisoned lock is a bug")]
+fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().expect("the state lock is not poisoned")
+}
+
 /// Hold the runtime that the loop and the control plane share.
 ///
 /// The daemon builds one instance from the logged-in client and owns it for the
@@ -289,6 +323,8 @@ pub struct Shared {
     status: RwLock<Status>,
     /// Serialise the scheduled cycle and a control check.
     cycle_lock: AsyncMutex<()>,
+    /// Serialise a configuration read-merge-persist-replace.
+    config_lock: AsyncMutex<()>,
     /// Trigger the daemon shutdown.
     shutdown: watch::Sender<bool>,
     /// Hold the configuration path that the daemon loaded.
@@ -320,6 +356,7 @@ impl Shared {
             policy: Mutex::new(Policy::new()),
             status: RwLock::new(Status::default()),
             cycle_lock: AsyncMutex::new(()),
+            config_lock: AsyncMutex::new(()),
             shutdown,
             config_path,
             started: Instant::now(),
@@ -330,25 +367,18 @@ impl Shared {
     /// Return a clone of the live configuration.
     #[must_use]
     pub fn config(&self) -> DaemonConfig {
-        self.config
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        read(&self.config).clone()
     }
 
     /// Replace the live configuration after a successful persist.
     pub(crate) fn replace_config(&self, config: DaemonConfig) {
-        *self.config.write().unwrap_or_else(PoisonError::into_inner) = config;
+        *write(&self.config) = config;
     }
 
     /// Return the status with the current uptime and policy values.
     #[must_use]
     pub fn status_snapshot(&self) -> Status {
-        let mut status = self
-            .status
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let mut status = read(&self.status).clone();
         status.uptime_secs = self.uptime_secs();
         let now = Instant::now();
         let policy = self.policy();
@@ -364,21 +394,33 @@ impl Shared {
         self.shutdown.clone()
     }
 
+    /// Send the shutdown request, logging a channel whose receiver is gone.
+    pub(crate) fn request_shutdown(&self) {
+        if let Err(error) = self.shutdown.send(true) {
+            tracing::warn!(%error, "the shutdown receiver is gone");
+        }
+    }
+
     /// Return the lock that serialises one cycle.
     #[must_use]
     pub fn cycle_lock(&self) -> &AsyncMutex<()> {
         &self.cycle_lock
     }
 
+    /// Return the lock that serialises one configuration replacement.
+    pub(crate) fn config_lock(&self) -> &AsyncMutex<()> {
+        &self.config_lock
+    }
+
     /// Return the modem client lock.
     #[must_use]
-    pub fn client(&self) -> &AsyncMutex<Box<dyn ModemClient + Send>> {
+    pub(crate) fn client(&self) -> &AsyncMutex<Box<dyn ModemClient + Send>> {
         &self.client
     }
 
-    /// Return the policy lock, with poison recovered.
+    /// Return the policy lock, with poison refused.
     pub(crate) fn policy(&self) -> MutexGuard<'_, Policy> {
-        self.policy.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.policy)
     }
 
     /// Return the configuration path that the daemon loaded.
@@ -390,12 +432,12 @@ impl Shared {
     /// Return the uid that the control plane accepts, or `0` before bind.
     #[must_use]
     pub fn owner_uid(&self) -> u32 {
-        self.owner_uid.load(Ordering::Relaxed)
+        self.owner_uid.load(Ordering::SeqCst)
     }
 
     /// Set the uid that the control plane accepts after it binds.
     pub fn set_owner_uid(&self, uid: u32) {
-        self.owner_uid.store(uid, Ordering::Relaxed);
+        self.owner_uid.store(uid, Ordering::SeqCst);
     }
 
     /// Run one cycle and publish its report and policy state.
@@ -405,13 +447,15 @@ impl Shared {
     /// decision. The cycle reads one configuration snapshot at the top, counts
     /// at most one failure, and never counts a probe that cannot run. An auth
     /// or session error on the WAN call returns `relogin` with no report and no
-    /// count, because the loop owns the re-login.
+    /// count, because the loop owns the re-login. A [`CycleOrigin::Manual`]
+    /// cycle records a failure but never actuates the reboot; the next scheduled
+    /// cycle decides.
     #[must_use]
-    pub(crate) async fn run_cycle(&self) -> CycleRun {
+    pub(crate) async fn run_cycle(&self, origin: CycleOrigin) -> CycleRun {
         let config = self.config();
         let at = SystemTime::now();
         let now = Instant::now();
-        match self.run_steps(&config, at, now).await {
+        match self.run_steps(&config, at, now, origin).await {
             CycleDone::Report {
                 report,
                 wan_state,
@@ -428,9 +472,15 @@ impl Shared {
     /// Run the steps of one cycle and report how it ended.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the snapshot and the two clock reads are the whole cycle input"
+        reason = "the snapshot, the two clock reads and the origin are the whole cycle input"
     )]
-    async fn run_steps(&self, config: &DaemonConfig, at: SystemTime, now: Instant) -> CycleDone {
+    async fn run_steps(
+        &self,
+        config: &DaemonConfig,
+        at: SystemTime,
+        now: Instant,
+        origin: CycleOrigin,
+    ) -> CycleDone {
         let Some(link) = self.link_state(config) else {
             return CycleDone::report(skipped_report(at), None);
         };
@@ -441,7 +491,7 @@ impl Shared {
         let policy_values = policy_config(config);
         if !self.modem_reachable(config).await {
             tracing::warn!("the modem does not answer; the cycle counts one failure");
-            self.count_failure(now, &policy_values).await;
+            self.count_failure(now, &policy_values, origin).await;
             return CycleDone::abort(modem_report(at), None);
         }
         let wan = match self.wan_step().await {
@@ -449,7 +499,7 @@ impl Shared {
             Err(StepError::Relogin) => return CycleDone::Relogin,
             Err(StepError::Transport) => {
                 tracing::warn!("the WAN status call failed; the cycle counts one failure");
-                self.count_failure(now, &policy_values).await;
+                self.count_failure(now, &policy_values, origin).await;
                 return CycleDone::abort(wan_report(at), Some(WanState::Unknown));
             }
         };
@@ -463,7 +513,7 @@ impl Shared {
             sites,
         });
         match outcome {
-            LadderOutcome::Failure => self.count_failure(now, &policy_values).await,
+            LadderOutcome::Failure => self.count_failure(now, &policy_values, origin).await,
             LadderOutcome::Success => self.record_success(),
             LadderOutcome::Skip => {}
         }
@@ -520,7 +570,20 @@ impl Shared {
     }
 
     /// Record one failure, then let the policy decide whether to reboot.
-    pub(crate) async fn count_failure(&self, now: Instant, config: &PolicyConfig) {
+    ///
+    /// A manual cycle records the failure and can reach the threshold, but it
+    /// never actuates: only the scheduled loop calls the modem, so a stray
+    /// `POST /v1/check` cannot reboot without `confirm`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the clock read, the policy values and the origin are the whole input"
+    )]
+    pub(crate) async fn count_failure(
+        &self,
+        now: Instant,
+        config: &PolicyConfig,
+        origin: CycleOrigin,
+    ) {
         let decision = {
             let mut policy = self.policy();
             policy.record_failure(now);
@@ -531,6 +594,10 @@ impl Shared {
             );
             policy::decide(now, &policy, config)
         };
+        if origin == CycleOrigin::Manual {
+            tracing::debug!("a manual check recorded a failure; the scheduled cycle decides");
+            return;
+        }
         self.maybe_reboot(decision, now, config).await;
     }
 
@@ -618,7 +685,7 @@ impl Shared {
                 policy.cooldown_remaining(now).as_secs(),
             )
         };
-        let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
+        let mut status = write(&self.status);
         status.uptime_secs = self.uptime_secs();
         status.last_check = Some(report.clone());
         status.consecutive_failures = failures;
@@ -631,7 +698,7 @@ impl Shared {
 
     /// Store the last reboot attempt.
     pub(crate) fn record_last_reboot(&self, at: SystemTime, reason: RebootReason) {
-        let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
+        let mut status = write(&self.status);
         status.last_reboot = Some(RebootRecord { at, reason });
     }
 

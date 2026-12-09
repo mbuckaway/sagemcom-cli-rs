@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,14 +20,14 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
     Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, client_config, interval_from,
-    log_startup, prepare,
+    log_startup, next_deadline, prepare, run_with_control_plane, shutdown_request,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::policy::{Decision, decide};
 use crate::probes::{LinkStatus, ProbeError, Probes};
-use crate::state::{Shared, StepState, policy_config};
+use crate::state::{CycleOrigin, Shared, StepState, policy_config};
 
 /// Hold the calls that one recording client saw.
 #[derive(Debug, Default)]
@@ -1143,7 +1144,7 @@ async fn daemon_site_client_build_error_counts_nothing() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the cycle publishes a failed report and counts nothing.
     assert!(!run.relogin);
@@ -1164,7 +1165,7 @@ async fn daemon_unknown_wan_runs_the_site_step() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — one modem and one site call, and a passing site keeps the cycle clean.
     let report = run.report.expect("a completed cycle publishes a report");
@@ -1187,7 +1188,7 @@ async fn daemon_unknown_path_runs_the_site_step() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the unknown WAN counts nothing and the site result decides.
     let report = run.report.expect("a completed cycle publishes a report");
@@ -1206,7 +1207,7 @@ async fn daemon_site_failure_counts_one_failure() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the ladder failure counts exactly one failure.
     let report = run.report.expect("a completed cycle publishes a report");
@@ -1230,7 +1231,7 @@ async fn test_daemon_relogin_at_threshold_one_counts_nothing() {
     let shared = shared_with(client, probes, cfg);
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — a re-login is not a failure, so nothing counts and no reboot fires.
     assert!(run.relogin);
@@ -1253,7 +1254,7 @@ async fn daemon_link_down_changes_nothing() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — no modem, WAN or site call, and no counter moves.
     let report = run.report.expect("a skipped cycle publishes a report");
@@ -1277,7 +1278,7 @@ async fn daemon_link_probe_error_counts_nothing() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — the cycle publishes a skipped report and holds the counter.
     assert!(!run.relogin);
@@ -1294,7 +1295,7 @@ async fn daemon_modem_down_short_circuits() {
     let shared = shared_with(client, probes, config());
 
     // Act
-    let run = shared.run_cycle().await;
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
 
     // Assert — no WAN and no site call; the cycle counts exactly one failure.
     let report = run.report.expect("a failed cycle publishes a report");
@@ -1485,9 +1486,13 @@ async fn test_actuator_reboot_failure_starts_cooldown() {
     let policy_config = policy_config(&cfg);
 
     // Act — two failing cycles one second apart.
-    shared.count_failure(now, &policy_config).await;
+    shared
+        .count_failure(now, &policy_config, CycleOrigin::Scheduled)
+        .await;
     let later = now + Duration::from_secs(1);
-    shared.count_failure(later, &policy_config).await;
+    shared
+        .count_failure(later, &policy_config, CycleOrigin::Scheduled)
+        .await;
 
     // Assert — the recorded attempt suppresses the second cycle, so exactly
     // one call was made over the two failures.
@@ -1500,4 +1505,105 @@ async fn test_actuator_reboot_failure_starts_cooldown() {
         ),
         (1, 0, true)
     );
+}
+
+#[tokio::test]
+async fn test_daemon_shutdown_request_sees_an_earlier_true() {
+    // Arrange — a shutdown that fired before the receiver subscribed.
+    let (sender, mut receiver) = watch::channel(false);
+    sender.send(true).expect("the test receiver is still alive");
+
+    // Act — the wait must observe the stored value, not only a later change.
+    tokio::time::timeout(Duration::from_millis(10), shutdown_request(&mut receiver))
+        .await
+        .expect("an earlier true returns at once");
+}
+
+#[test]
+fn test_daemon_next_deadline_clamps_a_large_interval() {
+    // Arrange — a directly built daemon may hold an interval that no instant
+    // can represent; validation bounds a loaded file, but this path does not.
+    let (client, _record) = recording();
+    let (probes, _probe_record) = fake_probes();
+    let mut cfg = config();
+    cfg.daemon.interval_secs = i64::MAX;
+    let shared = shared_with(client, probes, cfg);
+
+    // Act
+    let deadline = next_deadline(&shared);
+
+    // Assert — the checked add falls back to the schema's maximum wait.
+    assert!(
+        deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(86_401),
+        "the fallback deadline must stay bounded"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_cycle_lock_skips_a_tick() {
+    // Arrange — the control plane holds the cycle lock.
+    let (client, _record) = recording();
+    let (probes, probe_record) = fake_probes();
+    let (shutdown, daemon_sender) = shutdown_pair();
+    let daemon = Daemon::new(client, probes, config(), daemon_sender);
+    let shared = daemon.shared();
+    let guard = shared.cycle_lock().lock().await;
+    let run = tokio::spawn(daemon.run());
+
+    // Act — let more than one interval elapse while the lock is held.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Assert — no tick ran a probe.
+    assert_eq!(
+        probe_counts(&probe_record),
+        (0, 0, 0),
+        "a held cycle lock must skip the tick"
+    );
+
+    // Act — release the lock and let the next tick run.
+    drop(guard);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Assert — exactly the released cycle ran.
+    assert!(
+        probe_counts(&probe_record).0 >= 1,
+        "the next tick must run one cycle"
+    );
+
+    // Act — stop the loop.
+    shutdown
+        .send(true)
+        .expect("the daemon receives the trigger");
+    assert_eq!(
+        run.await.expect("the daemon task joins"),
+        ExitStatus::Success
+    );
+}
+
+#[tokio::test]
+async fn test_daemon_control_bind_conflict_exits_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange — a live socket at the path that the daemon will bind.
+    let dir = TempDir::new()?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let path = dir.path().join("control.sock");
+    let live = UnixListener::bind(&path)?;
+    let (client, record) = recording();
+    let (shutdown, _receiver) = watch::channel(false);
+    let daemon =
+        Daemon::with_config_path(client, FakeProbes::up(), config(), PathBuf::new(), shutdown);
+    let mut stderr = Vec::new();
+
+    // Act — the production glue refuses the occupied socket before login.
+    let status = run_with_control_plane(daemon, &path, &mut stderr).await?;
+
+    // Assert — exit 2 names the socket, and no login reached the fake.
+    assert_eq!(status, ExitStatus::Usage);
+    let stderr = String::from_utf8(stderr)?;
+    assert!(
+        stderr.contains("cannot open the control socket"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(counts(&record), (0, 0, 0, 0));
+    drop(live);
+    Ok(())
 }
