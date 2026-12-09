@@ -25,6 +25,7 @@
 //! | `Api` | see below | see below |
 //! | `Confirmation` | `confirmation_required` | 6 |
 //! | `NotFound` | `not_found` | 7 |
+//! | `Daemon` | see below | see below |
 //!
 //! | `ApiError` | type | code |
 //! |---|---|---:|

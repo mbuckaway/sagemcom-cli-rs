@@ -995,9 +995,10 @@ target-only surface (the oracle exposes only `verify_ssl`), and neither changes 
 
 `daemon config set KEY VALUE` sends a one-key `PUT /v1/config` built from a dotted key: `KEY` is
 `section.key` (for example `daemon.interval_secs` or `modem.host`), and `VALUE` is coerced to the
-target type — int, float, bool (`true`/`false`), string, or a comma-separated list for
-`probes.sites`. A key outside the `daemon.toml` schema or a value that fails coercion is a usage
-error (exit 2) and sends nothing; a valid value prints the returned config and `restart_required`.
+key's actual schema type: an integer, a string taken verbatim, or a comma-separated list for
+`probes.sites`. The schema has no float or bool key, so no such coercion exists. A key outside the
+`daemon.toml` schema or a value that fails its coercion is a usage error (exit 2) and sends nothing;
+a valid value prints the returned config and `restart_required`.
 
 ### 12.2 Output pipeline
 
@@ -1050,7 +1051,8 @@ Mapping from `ApiError`:
 - The `sagemcom daemon` group: a 400 from the daemon is `usage` (2) with type `validation`; every
   other status (403/409/500/502) is `router` (4) with the daemon's own error type
   (`forbidden`/`busy`/`cap`/`internal`/`modem`); an unreachable or missing socket is `network` (5).
-  A 409 from `check-now` is not retried.
+  An unusable `daemon.toml` (unreadable, malformed, an unknown `[control]` key, or a non-string
+  `control.socket_path`) is `usage` (2) and names the file. A 409 from `check-now` is not retried.
 
 Errors go to stderr as compact JSON `{"error":{"type":"…","message":"…"}}` (`output.py:141-142`),
 with ASCII escaping.

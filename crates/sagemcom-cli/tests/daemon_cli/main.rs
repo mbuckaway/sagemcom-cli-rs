@@ -583,7 +583,7 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
-    let body = r#"{"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_day":5,"interface":"wan0"},"probes":{"sites":["https://example.com"]},"modem":{"host":"192.168.1.1","user":"admin","port":80},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"}}"#;
+    let body = r#"{"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_day":5,"interface":"wan0"},"probes":{"sites":["https://example.com"]},"modem":{"host":"192.168.1.1","user":"admin","port":80,"password":"supersecret"},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"}}"#;
     let state = serve_recording(&socket, 200, body)?;
     let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
@@ -609,14 +609,16 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
                 "interface": "wan0"
             },
             "probes": {"sites": ["https://example.com"]},
-            "modem": {"host": "192.168.1.1", "user": "admin", "port": 80},
+            "modem": {"host": "192.168.1.1", "user": "admin", "port": 80, "password": "***"},
             "control": {"socket_path": "/tmp/sagemcom-daemon.sock"}
         })
     );
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(!text.contains("password"));
-    assert!(!text.contains("SAGEMCOM_PASSWORD"));
+    // The served body carries a password so the assertions prove the output
+    // pipeline redacts it, rather than merely proving the fake never sent one.
+    assert!(text.contains("\"password\":\"***\""));
     assert!(!text.contains("supersecret"));
+    assert!(!text.contains("SAGEMCOM_PASSWORD"));
     assert_eq!(
         state.requests(),
         vec![RecordedRequest {
@@ -1339,7 +1341,7 @@ fn cli_daemon_stop_socket_still_present_warns() -> Result<(), Box<dyn std::error
     assert_eq!(value, json!({"stopping": true}));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "warning: the daemon socket is still present after the stop; the daemon may still be draining\n"
+        "the daemon socket is still present after the stop; the daemon may still be draining\n"
     );
     assert_eq!(state.requests().len(), 1);
     assert!(socket.exists());

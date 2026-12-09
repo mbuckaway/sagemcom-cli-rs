@@ -237,8 +237,8 @@ fn stop_socket_path(name: &str) -> PathBuf {
     ))
 }
 
-#[test]
-fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — a thread removes the path while the waiter polls.
     let path = stop_socket_path("removed");
     std::fs::write(&path, b"socket")?;
@@ -246,7 +246,7 @@ fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::erro
     let handle = std::thread::spawn(move || std::fs::remove_file(remover));
 
     // Act
-    let gone = wait_for_socket_gone(&path, Duration::from_secs(1));
+    let gone = wait_for_socket_gone(&path, Duration::from_secs(1)).await;
     handle.join().map_err(|_| "the remover thread panicked")??;
 
     // Assert
@@ -255,14 +255,14 @@ fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-#[test]
-fn test_wait_for_socket_gone_false_at_cap() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn test_wait_for_socket_gone_false_at_cap() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — a path that stays present reaches the cap.
     let path = stop_socket_path("stays");
     std::fs::write(&path, b"socket")?;
 
     // Act
-    let gone = wait_for_socket_gone(&path, Duration::from_millis(30));
+    let gone = wait_for_socket_gone(&path, Duration::from_millis(30)).await;
 
     // Assert
     assert!(!gone);

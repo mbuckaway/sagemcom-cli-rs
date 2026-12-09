@@ -248,7 +248,7 @@ suite. The daemon itself deploys via RE13.
 
 Status line: `2026-12-06 — RE9 pending; starts only after RE12.P2.`
 Status line: `2026-12-09 — RE9 started on topic/re9-daemon-cli; RE12 is merged (c3de00b), so the entry condition holds. The 409 exit-code OPEN item is decided in this epic's PR (4, type busy/cap).`
-Status line: `2026-12-09 — RE9 green after the full gate: 1340 unit / 322 functional; coverage 95.91 % lines / 91.94 % branches (1030 branches); the six §6.5 rows match; no TCP; every reboot test uses the fake UDS daemon; the live reboot stays operator-only and unexecuted.`
+Status line: `2026-12-09 — RE9 green after the full gate: 1342 unit / 322 functional; coverage 95.85 % lines / 91.92 % branches (1040 branches); the six §6.5 rows match; no TCP; every reboot test uses the fake UDS daemon; the live reboot stays operator-only and unexecuted. The five-way review moved the stop poll to tokio::time::sleep, made discovery reject an unknown [control] key instead of falling back, and made the config-show test prove redaction.`
 
 ## 12 Open questions & risks
 

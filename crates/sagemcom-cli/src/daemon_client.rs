@@ -45,12 +45,20 @@ impl DaemonClient {
     pub fn new(socket: PathBuf, timeout: Duration) -> Result<Self, DaemonError> {
         let client = ClientBuilder::new()
             .unix_socket(socket.as_path())
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
             .timeout(timeout)
             .build()
             .map_err(|error| {
                 DaemonError::Transport(format!("cannot build the daemon client: {error}"))
             })?;
         Ok(Self { socket, client })
+    }
+
+    /// Return the socket path this client is bound to.
+    #[must_use]
+    pub fn socket_path(&self) -> &Path {
+        &self.socket
     }
 
     /// Read one resource.
@@ -103,7 +111,12 @@ impl DaemonClient {
     async fn send(&self, request: RequestBuilder) -> Result<Value, DaemonError> {
         let response = request.send().await.map_err(|_| self.transport_error())?;
         let status = response.status().as_u16();
-        let body = response.bytes().await.map_err(|_| self.transport_error())?;
+        let body = response.bytes().await.map_err(|_| {
+            DaemonError::Transport(format!(
+                "the daemon connection failed while reading the response: {}",
+                self.socket.display()
+            ))
+        })?;
         decode_response(status, &body)
     }
 
@@ -250,24 +263,10 @@ struct ErrorBody {
     field: Option<String>,
 }
 
-/// Hold only the `[control]` table of `daemon.toml`.
-///
-/// The daemon owns the whole file, so the other tables are ignored rather than
-/// rejected.
-#[derive(Deserialize)]
-struct DaemonFile {
-    /// Hold the control table, when the file has one.
-    control: Option<ControlSection>,
-}
-
-/// Hold the `[control]` table of `daemon.toml`.
-#[derive(Deserialize)]
-struct ControlSection {
-    /// Set the configured socket path, when the table has one.
-    socket_path: Option<PathBuf>,
-}
-
 /// Select the operating system that fixes the platform paths.
+///
+/// Public so the integration suite can pin both platform branches; the
+/// production entry point is [`resolve_socket_path`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     /// Use the macOS home-directory path.
@@ -312,7 +311,7 @@ fn daemon_toml_socket(
             });
         }
     };
-    let file: DaemonFile = match toml::from_str(&text) {
+    let file: toml::Value = match toml::from_str(&text) {
         Ok(file) => file,
         Err(error) => {
             return Err(DaemonError::Discovery {
@@ -321,7 +320,41 @@ fn daemon_toml_socket(
             });
         }
     };
-    Ok(file.control.and_then(|control| control.socket_path))
+    control_socket_path(&file, &path)
+}
+
+/// Read `[control].socket_path` from one parsed `daemon.toml`.
+///
+/// The daemon owns the whole file, so the other tables are ignored. The
+/// `[control]` table itself is strict: an unknown key is an error rather than a
+/// silent fallback to a different socket than the daemon bound.
+fn control_socket_path(file: &toml::Value, path: &Path) -> Result<Option<PathBuf>, DaemonError> {
+    let Some(control) = file.get("control") else {
+        return Ok(None);
+    };
+    let Some(table) = control.as_table() else {
+        return Err(discovery(path, "control must be a table"));
+    };
+    for key in table.keys() {
+        if key != "socket_path" {
+            return Err(discovery(path, &format!("unknown key control.{key}")));
+        }
+    }
+    let Some(value) = table.get("socket_path") else {
+        return Ok(None);
+    };
+    let Some(text) = value.as_str() else {
+        return Err(discovery(path, "control.socket_path must be a string"));
+    };
+    Ok(Some(PathBuf::from(text)))
+}
+
+/// Build one discovery error for a `daemon.toml` that cannot be used.
+fn discovery(path: &Path, message: &str) -> DaemonError {
+    DaemonError::Discovery {
+        path: path.to_path_buf(),
+        message: message.to_owned(),
+    }
 }
 
 /// Return the default daemon config path from the environment.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 //! Expose the daemon control-plane client to the tests and the binary.
 //!

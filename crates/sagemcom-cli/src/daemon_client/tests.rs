@@ -174,6 +174,40 @@ fn daemon_socket_toml_control_without_socket_falls_through()
 }
 
 #[test]
+fn daemon_toml_unknown_control_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a typo under [control] must not fall back to another socket.
+    let dir = TempDir::new("unknown-control")?;
+    write_daemon_toml(dir.path(), "[control]\nsocketpath = \"/tmp/wrong.sock\"\n")?;
+    let xdg = dir.path().to_string_lossy().into_owned();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
+
+    // Act
+    let result = resolve_socket_path(None, &env);
+
+    // Assert
+    assert!(matches!(result, Err(DaemonError::Discovery { .. })));
+    Ok(())
+}
+
+#[test]
+fn daemon_toml_control_not_a_table_is_usage() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a scalar control value is a malformed file.
+    let dir = TempDir::new("scalar-control")?;
+    write_daemon_toml(dir.path(), "control = \"/tmp/wrong.sock\"\n")?;
+    let xdg = dir.path().to_string_lossy().into_owned();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
+
+    // Act
+    let result = resolve_socket_path(None, &env);
+
+    // Assert
+    assert!(matches!(result, Err(DaemonError::Discovery { .. })));
+    Ok(())
+}
+
+#[test]
 fn daemon_socket_missing_toml_falls_through() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("missing-toml")?;

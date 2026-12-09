@@ -4573,9 +4573,10 @@ const STOP_SOCKET_CAP: Duration = Duration::from_secs(5);
 /// Warn when a stopped daemon still holds its socket after the cap.
 ///
 /// The stop was accepted, so the CLI exits 0; a daemon that never unlinks is
-/// the daemon's bug (`DESIGN.md` §11.2).
+/// the daemon's bug (`DESIGN.md` §11.2). The message is bare like every other
+/// run warning; `main` writes each one verbatim.
 const STOP_SOCKET_WARNING: &str =
-    "warning: the daemon socket is still present after the stop; the daemon may still be draining";
+    "the daemon socket is still present after the stop; the daemon may still be draining";
 /// Require explicit confirmation for a daemon reboot (`DESIGN.md` §11.2).
 const REBOOT_CONFIRMATION_MESSAGE: &str =
     "daemon reboot is destructive; re-run with --yes (or --dry-run to preview)";
@@ -4742,12 +4743,12 @@ pub(crate) async fn run_daemon_stop(
     context: &RunContext<'_>,
     socket: Option<&Path>,
 ) -> Result<RunOutput, CliError> {
-    let path = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
-    let client = DaemonClient::new(path.clone(), context.global.duration())?;
+    let client = daemon_client(context, socket)?;
+    let path = client.socket_path().to_path_buf();
     let response = client.post_empty(DAEMON_STOP_PATH).await?;
     let value = require_daemon_object(response)?;
     let output = finish(&value, Vec::new(), context.options)?;
-    if wait_for_socket_gone(&path, STOP_SOCKET_CAP) {
+    if wait_for_socket_gone(&path, STOP_SOCKET_CAP).await {
         return Ok(output);
     }
     Ok(RunOutput {
@@ -4759,9 +4760,9 @@ pub(crate) async fn run_daemon_stop(
 /// Wait for one daemon socket path to disappear.
 ///
 /// Poll every [`STOP_POLL_INTERVAL`] until the path is gone or `cap` elapses.
-/// Return `true` when the path is gone and `false` at the cap.
-#[must_use]
-pub(crate) fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
+/// Return `true` when the path is gone and `false` at the cap. The sleep is
+/// async so the current-thread runtime is never blocked.
+pub(crate) async fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
     let started = Instant::now();
     loop {
         if !path.exists() {
@@ -4771,7 +4772,7 @@ pub(crate) fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
         if remaining.is_zero() {
             return false;
         }
-        std::thread::sleep(remaining.min(STOP_POLL_INTERVAL));
+        tokio::time::sleep(remaining.min(STOP_POLL_INTERVAL)).await;
     }
 }
 
