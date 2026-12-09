@@ -443,6 +443,12 @@ pub enum DaemonCommand {
         #[command(subcommand)]
         command: DaemonConfigCommand,
     },
+    /// Run one health check cycle now.
+    #[command(about = "Run one health check cycle now and return its result.")]
+    CheckNow,
+    /// Stop the daemon.
+    #[command(about = "Stop the daemon and wait for its socket to disappear.")]
+    Stop,
 }
 
 /// Select one daemon configuration command.
@@ -1501,6 +1507,12 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
                     crate::commands::run_daemon_config_set(context, socket.as_deref(), set).await
                 }
             },
+            DaemonCommand::CheckNow => {
+                crate::commands::run_daemon_check_now(context, socket.as_deref()).await
+            }
+            DaemonCommand::Stop => {
+                crate::commands::run_daemon_stop(context, socket.as_deref()).await
+            }
         },
     }
 }

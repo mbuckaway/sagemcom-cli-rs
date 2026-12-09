@@ -86,12 +86,25 @@ struct RecordedRequest {
     body: String,
 }
 
+/// Select what the fake daemon does after it accepts a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopBehavior {
+    /// Remove the socket path, as the real daemon does on exit.
+    Unlink,
+    /// Keep the socket path, as a daemon that is still draining does.
+    Keep,
+}
+
 /// Hold the fixed response and the recorded requests of one fake daemon.
 struct FakeState {
     /// Set the response status.
     status: u16,
     /// Set the response body.
     body: String,
+    /// Set the socket path that a stop may remove.
+    socket: PathBuf,
+    /// Select what a stop request does to the socket path.
+    stop: StopBehavior,
     /// Hold the recorded requests.
     requests: Mutex<Vec<RecordedRequest>>,
 }
@@ -115,20 +128,50 @@ impl FakeState {
     }
 }
 
-/// Record one request and answer with the fixed response.
-async fn record(State(state): State<Arc<FakeState>>, request: Request) -> Response {
+/// Read one request into the recorded shape.
+async fn read_request(request: Request) -> RecordedRequest {
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     let body = to_bytes(request.into_body(), FAKE_BODY_LIMIT)
         .await
         .unwrap_or_default();
-    state.push(RecordedRequest {
+    RecordedRequest {
         method,
         path,
         body: String::from_utf8_lossy(&body).into_owned(),
-    });
+    }
+}
+
+/// Build the fixed response of one fake daemon.
+fn fixed_response(state: &FakeState) -> Response {
     let status = StatusCode::from_u16(state.status).unwrap_or(StatusCode::OK);
     (status, state.body.clone()).into_response()
+}
+
+/// Record one request and answer with the fixed response.
+async fn record(State(state): State<Arc<FakeState>>, request: Request) -> Response {
+    let recorded = read_request(request).await;
+    state.push(recorded);
+    fixed_response(&state)
+}
+
+/// Record one stop request, unlink the socket when the mode says so, and answer.
+async fn record_stop(State(state): State<Arc<FakeState>>, request: Request) -> Response {
+    let recorded = read_request(request).await;
+    state.push(recorded);
+    if state.stop == StopBehavior::Unlink {
+        let _ = std::fs::remove_file(&state.socket);
+    }
+    fixed_response(&state)
+}
+
+/// Hold the fixed response of one fake daemon.
+#[derive(Debug, Clone, Copy)]
+struct FakeResponse<'a> {
+    /// Set the response status.
+    status: u16,
+    /// Set the response body.
+    body: &'a str,
 }
 
 /// Bind one Unix socket in a background thread and serve the recording daemon.
@@ -137,9 +180,20 @@ fn serve_recording(
     status: u16,
     body: &str,
 ) -> Result<Arc<FakeState>, Box<dyn std::error::Error>> {
+    serve_recording_with(socket, FakeResponse { status, body }, StopBehavior::Keep)
+}
+
+/// Bind one Unix socket and serve a recording daemon with one stop behaviour.
+fn serve_recording_with(
+    socket: &Path,
+    response: FakeResponse<'_>,
+    stop: StopBehavior,
+) -> Result<Arc<FakeState>, Box<dyn std::error::Error>> {
     let state = Arc::new(FakeState {
-        status,
-        body: body.to_owned(),
+        status: response.status,
+        body: response.body.to_owned(),
+        socket: socket.to_path_buf(),
+        stop,
         requests: Mutex::new(Vec::new()),
     });
     let served = Arc::clone(&state);
@@ -167,6 +221,8 @@ fn serve_recording(
             let app = Router::new()
                 .route("/v1/status", get(record))
                 .route("/v1/config", get(record).put(record))
+                .route("/v1/check", post(record))
+                .route("/v1/stop", post(record_stop))
                 .with_state(served);
             let _ = axum::serve(listener, app).await;
         });
@@ -784,5 +840,204 @@ fn cli_daemon_socket_not_a_socket_exits_five() -> Result<(), Box<dyn std::error:
         envelope.pointer("/error/type").and_then(Value::as_str),
         Some("network")
     );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_check_now() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a completed cycle renders its result object.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let state = serve_recording(&socket, 200, r#"{"ok":true}"#)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value, json!({"ok": true}));
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/check".to_owned(),
+            body: String::new(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_check_now_reports_false() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a failed cycle still answers 200 and renders `ok: false`.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body =
+        r#"{"ok":false,"steps":{"link":"up","modem":"failed","wan":"down","sites":"skipped"}}"#;
+    let state = serve_recording(&socket, 200, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        value,
+        json!({
+            "ok": false,
+            "steps": {"link": "up", "modem": "failed", "wan": "down", "sites": "skipped"}
+        })
+    );
+    assert_eq!(state.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_check_now_busy_exits_four_once() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a busy cycle is the daemon's typed error and is never retried.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"busy","message":"a check cycle is already running"}}"#;
+    let state = serve_recording(&socket, 409, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("busy")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("a check cycle is already running")
+    );
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/check".to_owned(),
+            body: String::new(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_check_now_modem_exits_four_once() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a 502 is the daemon's typed modem error and is never retried.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"error":{"type":"modem","message":"the modem probe failed"}}"#;
+    let state = serve_recording(&socket, 502, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(4));
+    let envelope = stderr_value(&output)?;
+    assert_eq!(
+        envelope.pointer("/error/type").and_then(Value::as_str),
+        Some("modem")
+    );
+    assert_eq!(
+        envelope.pointer("/error/message").and_then(Value::as_str),
+        Some("the modem probe failed")
+    );
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/check".to_owned(),
+            body: String::new(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_stop() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the fake daemon unlinks its socket when it accepts the stop.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let response = FakeResponse {
+        status: 200,
+        body: r#"{"stopping":true}"#,
+    };
+    let state = serve_recording_with(&socket, response, StopBehavior::Unlink)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "stop", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value, json!({"stopping": true}));
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "POST".to_owned(),
+            path: "/v1/stop".to_owned(),
+            body: String::new(),
+        }]
+    );
+    assert!(!socket.exists());
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_stop_socket_still_present_warns() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a daemon that keeps its socket still accepted the stop; the
+    // CLI waits the 5 s cap and then warns without failing.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let response = FakeResponse {
+        status: 200,
+        body: r#"{"stopping":true}"#,
+    };
+    let state = serve_recording_with(&socket, response, StopBehavior::Keep)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args(["daemon", "stop", "--socket", socket_text.as_ref()])
+        .output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value, json!({"stopping": true}));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "warning: the daemon socket is still present after the stop; the daemon may still be draining\n"
+    );
+    assert_eq!(state.requests().len(), 1);
+    assert!(socket.exists());
     Ok(())
 }

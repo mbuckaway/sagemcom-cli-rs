@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use clap::CommandFactory;
 use sagemcom_api::{
@@ -4559,6 +4560,20 @@ impl Session {
 const DAEMON_STATUS_PATH: &str = "/v1/status";
 /// Set the daemon configuration path (`DESIGN.md` §11.2).
 const DAEMON_CONFIG_PATH: &str = "/v1/config";
+/// Set the daemon check path (`DESIGN.md` §11.2).
+const DAEMON_CHECK_PATH: &str = "/v1/check";
+/// Set the daemon stop path (`DESIGN.md` §11.2).
+const DAEMON_STOP_PATH: &str = "/v1/stop";
+/// Set the interval between two stop socket polls.
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Cap the wait for a stopped daemon to unlink its socket.
+const STOP_SOCKET_CAP: Duration = Duration::from_secs(5);
+/// Warn when a stopped daemon still holds its socket after the cap.
+///
+/// The stop was accepted, so the CLI exits 0; a daemon that never unlinks is
+/// the daemon's bug (`DESIGN.md` §11.2).
+const STOP_SOCKET_WARNING: &str =
+    "warning: the daemon socket is still present after the stop; the daemon may still be draining";
 
 /// Select how one `daemon.toml` value coerces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4642,6 +4657,69 @@ pub(crate) async fn run_daemon_config_set(
     let client = daemon_client(context, socket)?;
     let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
     render_daemon_object(response, context)
+}
+
+/// Run `daemon check-now`.
+///
+/// Send exactly one request. A busy (409) or modem (502) failure is the
+/// daemon's typed error and is never retried (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_check_now(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context, socket)?;
+    let value = client.post_empty(DAEMON_CHECK_PATH).await?;
+    render_daemon_object(value, context)
+}
+
+/// Run `daemon stop`.
+///
+/// Render the accepted stop, then wait for the daemon to unlink its socket. A
+/// socket that outlives the cap adds one warning, because the stop was
+/// accepted and the CLI does not fail it (`DESIGN.md` §11.2).
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_stop(
+    context: &RunContext<'_>,
+    socket: Option<&Path>,
+) -> Result<RunOutput, CliError> {
+    let path = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
+    let client = DaemonClient::new(path.clone(), context.global.duration())?;
+    let response = client.post_empty(DAEMON_STOP_PATH).await?;
+    let value = require_daemon_object(response)?;
+    let output = finish(&value, Vec::new(), context.options)?;
+    if wait_for_socket_gone(&path, STOP_SOCKET_CAP) {
+        return Ok(output);
+    }
+    Ok(RunOutput {
+        text: output.text,
+        warnings: vec![STOP_SOCKET_WARNING.to_owned()],
+    })
+}
+
+/// Wait for one daemon socket path to disappear.
+///
+/// Poll every [`STOP_POLL_INTERVAL`] until the path is gone or `cap` elapses.
+/// Return `true` when the path is gone and `false` at the cap.
+#[must_use]
+pub(crate) fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if !path.exists() {
+            return true;
+        }
+        let remaining = cap.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(STOP_POLL_INTERVAL));
+    }
 }
 
 /// Build the one-key `/v1/config` body from one dotted key and value.

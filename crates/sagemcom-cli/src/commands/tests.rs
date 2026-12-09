@@ -7,6 +7,9 @@
 //! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
 //! the value parser and the destructive gate without any HTTP request.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use sagemcom_api::{
     Action, ActionOutcome, ApiError, Device, RouterError, WanIpv4Address, WanIpv6Address,
     WanIpv6Prefix, WanStats, WanStatus, WireError,
@@ -29,9 +32,9 @@ use super::{
     quote_predicate, radio_set_actions, raw_host_rows, reboot_action, redact_log_text,
     redact_xpath_secrets, reference_tail, require_daemon_object, reservation_xpath, reserve_action,
     resolve_host, resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize,
-    unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wan_row,
-    wifi_client_rows, wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions, wire_hosts,
-    write_gate, write_payload, write_private_file,
+    unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wait_for_socket_gone,
+    wan_row, wifi_client_rows, wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions,
+    wire_hosts, write_gate, write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 use crate::daemon_client::DaemonError;
@@ -203,6 +206,49 @@ fn test_daemon_object_array_is_malformed() {
 
     // Assert
     assert_eq!(value, Err(CliError::Daemon(DaemonError::Malformed)));
+}
+
+// --------------------------------------------------- daemon stop socket wait
+
+/// Return one unique temporary socket path for the stop wait.
+fn stop_socket_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "sagemcom-cli-stop-{name}-{}.sock",
+        std::process::id()
+    ))
+}
+
+#[test]
+fn test_wait_for_socket_gone_true_when_removed() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a thread removes the path while the waiter polls.
+    let path = stop_socket_path("removed");
+    std::fs::write(&path, b"socket")?;
+    let remover = path.clone();
+    let handle = std::thread::spawn(move || std::fs::remove_file(remover));
+
+    // Act
+    let gone = wait_for_socket_gone(&path, Duration::from_secs(1));
+    handle.join().map_err(|_| "the remover thread panicked")??;
+
+    // Assert
+    assert!(gone);
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn test_wait_for_socket_gone_false_at_cap() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a path that stays present reaches the cap.
+    let path = stop_socket_path("stays");
+    std::fs::write(&path, b"socket")?;
+
+    // Act
+    let gone = wait_for_socket_gone(&path, Duration::from_millis(30));
+
+    // Assert
+    assert!(!gone);
+    std::fs::remove_file(&path)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- hosts
@@ -3104,9 +3150,15 @@ const GROUP_NAMES: [&str; 11] = [
     "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
 ];
 
-/// Set the three daemon leaves that this epic registers first. The later
-/// daemon leaves arrive with their own tasks and extend this list.
-const DAEMON_LEAVES: [&str; 3] = ["daemon status", "daemon config show", "daemon config set"];
+/// Set the five daemon leaves that this epic registers. The `reboot` leaf
+/// arrives with its own task and extends this list.
+const DAEMON_LEAVES: [&str; 5] = [
+    "daemon status",
+    "daemon config show",
+    "daemon config set",
+    "daemon check-now",
+    "daemon stop",
+];
 
 /// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
 const READ_LEAVES: [&str; 33] = [

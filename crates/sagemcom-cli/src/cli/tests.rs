@@ -1362,7 +1362,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 83] = [
+const COMMAND_TREE_NAMES: [&str; 85] = [
     "host",
     "wifi",
     "dhcp",
@@ -1373,9 +1373,11 @@ const COMMAND_TREE_NAMES: [&str; 83] = [
     "ddns",
     "diag",
     "system",
-    // RE9 registers the daemon group, its `status` leaf and its `config` group.
+    // RE9 registers the daemon group, its top-level leaves and its `config` group.
     "daemon",
     "status",
+    "check-now",
+    "stop",
     "config",
     "get",
     "tree",
