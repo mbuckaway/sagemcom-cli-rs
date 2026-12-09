@@ -12,6 +12,7 @@
 pub mod cli;
 pub mod client;
 pub mod config;
+pub mod control;
 pub mod daemon;
 pub mod ladder;
 pub mod policy;

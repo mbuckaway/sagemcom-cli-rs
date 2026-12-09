@@ -4,12 +4,16 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::{RebootReason, Shared, StepError, StepState, WanState, policy_config, wan_outcome};
+use super::{
+    CheckReport, RebootReason, RebootRecord, Shared, Status, StepError, StepState, Steps, WanState,
+    policy_config, rfc3339, status_body, wan_outcome,
+};
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::ladder::WanOutcome;
@@ -321,6 +325,154 @@ async fn test_shared_status_reports_uptime() {
 
     // Assert
     assert_eq!(shared.status_snapshot().uptime_secs, 5);
+}
+
+#[test]
+fn test_rfc3339_epoch() {
+    // Arrange and act
+    let text = rfc3339(UNIX_EPOCH);
+
+    // Assert
+    assert_eq!(text, "1970-01-01T00:00:00Z");
+}
+
+#[test]
+fn test_rfc3339_leap_day() {
+    // Arrange — 2024-02-29T12:00:00Z, the day after the leap day of a leap year.
+    let time = UNIX_EPOCH + Duration::from_secs(1_709_208_000);
+
+    // Act
+    let text = rfc3339(time);
+
+    // Assert
+    assert_eq!(text, "2024-02-29T12:00:00Z");
+}
+
+#[test]
+fn test_rfc3339_known_instant() {
+    // Arrange — the instant that DESIGN.md §11.2 uses in its example body.
+    let time = UNIX_EPOCH + Duration::from_secs(1_796_472_000);
+
+    // Act
+    let text = rfc3339(time);
+
+    // Assert
+    assert_eq!(text, "2026-12-05T12:00:00Z");
+}
+
+#[test]
+fn test_rfc3339_clamps_before_epoch() {
+    // Arrange — one day before the Unix epoch.
+    let time = UNIX_EPOCH - Duration::from_secs(86_400);
+
+    // Act
+    let text = rfc3339(time);
+
+    // Assert — an unrepresentable instant clamps to the earliest one.
+    assert_eq!(text, "1970-01-01T00:00:00Z");
+}
+
+#[test]
+fn test_rfc3339_clamps_after_year_9999() {
+    // Arrange — the last second of year 9999 and one second after it.
+    let last = UNIX_EPOCH + Duration::from_secs(253_402_300_799);
+    let after = UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+
+    // Act and assert — both render the latest representable second.
+    assert_eq!(rfc3339(last), "9999-12-31T23:59:59Z");
+    assert_eq!(rfc3339(after), "9999-12-31T23:59:59Z");
+}
+
+#[test]
+fn test_status_body_has_every_field() {
+    // Arrange — a status with every optional field present.
+    let status = Status {
+        uptime_secs: 1_234,
+        last_check: Some(CheckReport {
+            at: UNIX_EPOCH + Duration::from_secs(1_796_472_000),
+            ok: true,
+            steps: Steps {
+                link: StepState::Up,
+                modem: StepState::Ok,
+                wan: StepState::Up,
+                sites: StepState::Ok,
+            },
+        }),
+        consecutive_failures: 2,
+        last_reboot: Some(RebootRecord {
+            at: UNIX_EPOCH + Duration::from_secs(1_796_468_400),
+            reason: RebootReason::Threshold,
+        }),
+        reboots_last_24h: 1,
+        cooldown_remaining_secs: 0,
+        wan_state: WanState::Up,
+        version: "0.1.0",
+    };
+
+    // Act
+    let body = status_body(&status);
+
+    // Assert — the whole DESIGN.md §11.2 shape, with no extra field.
+    assert_eq!(
+        body,
+        json!({
+            "uptime_secs": 1_234,
+            "last_check": {
+                "at": "2026-12-05T12:00:00Z",
+                "ok": true,
+                "steps": {"link": "up", "modem": "ok", "wan": "up", "sites": "ok"},
+            },
+            "consecutive_failures": 2,
+            "last_reboot": {"at": "2026-12-05T11:00:00Z", "reason": "threshold"},
+            "reboots_last_24h": 1,
+            "cooldown_remaining_secs": 0,
+            "wan_state": "up",
+            "version": "0.1.0",
+        })
+    );
+}
+
+#[test]
+fn test_status_body_before_a_check_has_null_check_and_reboot() {
+    // Arrange — the default status has observed nothing yet.
+    let status = Status::default();
+
+    // Act
+    let body = status_body(&status);
+
+    // Assert — an absent check and an absent reboot are JSON null, not omitted.
+    assert!(body.get("last_check").is_some_and(Value::is_null));
+    assert!(body.get("last_reboot").is_some_and(Value::is_null));
+}
+
+#[test]
+fn test_status_body_has_no_secret() {
+    // Arrange — the body of a completed cycle with a reboot.
+    let status = Status {
+        last_check: Some(CheckReport {
+            at: UNIX_EPOCH,
+            ok: false,
+            steps: Steps {
+                link: StepState::Up,
+                modem: StepState::Failed,
+                wan: StepState::Skipped,
+                sites: StepState::Skipped,
+            },
+        }),
+        last_reboot: Some(RebootRecord {
+            at: UNIX_EPOCH,
+            reason: RebootReason::Manual,
+        }),
+        ..Status::default()
+    };
+
+    // Act
+    let text = status_body(&status).to_string().to_lowercase();
+
+    // Assert — no credential or session field can appear in the body.
+    for forbidden in ["password", "passphrase", "secret", "session", "token"] {
+        assert!(!text.contains(forbidden), "the body holds {forbidden}");
+    }
 }
 
 #[test]

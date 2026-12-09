@@ -3,12 +3,14 @@
 //! Run the daemon startup and the monitor loop.
 //!
 //! [`run`] loads the strict configuration, loads the password, builds the API
-//! client and logs in once. [`Daemon`] then runs one cycle per interval through
-//! the shared runtime in [`crate::state`], re-logs in after an auth or session
-//! error, and logs out inside the shutdown deadline (`DESIGN.md` §10.6-§10.7).
+//! client, binds the control socket, starts the control server and runs one
+//! cycle per interval through the shared runtime in [`crate::state`]. The loop
+//! re-logs in after an auth or session error and logs out inside the shutdown
+//! deadline (`DESIGN.md` §10.6-§10.7). A bind failure exits 2 before the loop
+//! starts.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +24,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::{LoginFailure, ModemClient, classify_login_error};
 use crate::config::{self, DaemonConfig};
+use crate::control;
 use crate::probes::{Probes, RealProbes};
 use crate::state::Shared;
 
@@ -388,7 +391,8 @@ fn refuses_agent_context(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env("AGENT").as_deref() == Some("1") && env("SAGEMCOM_ALLOW_AGENT").as_deref() != Some("1")
 }
 
-/// Load the startup inputs, build the modem client and run the monitor loop.
+/// Load the startup inputs, build the modem client, bind the control socket
+/// and run the monitor loop.
 ///
 /// # Errors
 ///
@@ -418,6 +422,7 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
     };
     let settings = client_config(&prepared.config, prepared.password.expose_secret());
     log_startup(&settings, interval_from(&prepared.config));
+    let socket_path = prepared.config.control.socket_path.clone();
     let client = Client::new(transport, settings, RandNonceSource);
     let (shutdown, _receiver) = watch::channel(false);
     // Hold one receiver from the first moment, so a signal that arrives before
@@ -425,7 +430,63 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
     install_shutdown_signals(&shutdown);
     let daemon =
         Daemon::with_config_path(client, RealProbes, prepared.config, prepared.path, shutdown);
-    Ok(daemon.run().await)
+    run_with_control_plane(daemon, &socket_path, context.stderr).await
+}
+
+/// Bind the control socket, run the daemon, then stop and unlink both.
+///
+/// A bind failure writes the exit-2 message and stops before the loop starts.
+async fn run_with_control_plane(
+    daemon: Daemon,
+    socket_path: &Path,
+    stderr: &mut dyn io::Write,
+) -> io::Result<ExitStatus> {
+    let shared = daemon.shared();
+    let Some(bound) = open_control(socket_path, stderr).await? else {
+        return Ok(ExitStatus::Usage);
+    };
+    shared.set_owner_uid(bound.owner_uid());
+    let server = tokio::spawn(control::serve(
+        bound.clone(),
+        Arc::clone(&shared),
+        shared.shutdown().subscribe(),
+    ));
+    let status = daemon.run().await;
+    // The loop also stops without a signal, after a failed startup login or at
+    // the re-login limit, so tell the server to drain on every path.
+    let _ = shared.shutdown().send(true);
+    stop_server(server).await;
+    if let Err(error) = bound.unlink_if_ours() {
+        tracing::warn!(%error, "cannot unlink the control socket");
+    }
+    Ok(status)
+}
+
+/// Bind the control socket, or write the message of the exit-2 failure.
+async fn open_control(
+    path: &Path,
+    stderr: &mut dyn io::Write,
+) -> io::Result<Option<control::BoundControl>> {
+    match control::bind(path).await {
+        Ok(bound) => Ok(Some(bound)),
+        Err(error) => {
+            writeln!(
+                stderr,
+                "error: cannot open the control socket {}: {error}",
+                path.display()
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+/// Wait for the control server, whose drain is already capped by `serve`.
+async fn stop_server(server: tokio::task::JoinHandle<io::Result<()>>) {
+    match server.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "the control plane stopped with an error"),
+        Err(error) => tracing::warn!(%error, "the control plane task failed"),
+    }
 }
 
 #[cfg(test)]

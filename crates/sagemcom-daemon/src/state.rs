@@ -27,10 +27,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sagemcom_api::{ApiError, WanStatus};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::Instant;
 
@@ -147,6 +148,126 @@ impl Default for Status {
             wan_state: WanState::Unknown,
             version: env!("CARGO_PKG_VERSION"),
         }
+    }
+}
+
+/// Set the number of seconds in one day.
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Set the last second that year 9999 can represent in RFC 3339.
+const MAX_RFC3339_SECS: i64 = 253_402_300_799;
+
+/// Format one instant as the UTC RFC 3339 timestamp of the status body.
+///
+/// The formatter uses Howard Hinnant's `civil_from_days` calendar arithmetic,
+/// so the daemon needs no calendar crate (`DESIGN.md` §11.2). An instant before
+/// 1970 clamps to `1970-01-01T00:00:00Z`, and an instant after year 9999 clamps
+/// to `9999-12-31T23:59:59Z`. Sub-second parts are truncated.
+#[must_use]
+pub fn rfc3339(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+        })
+        .min(MAX_RFC3339_SECS);
+    let days = seconds.div_euclid(SECONDS_PER_DAY);
+    let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let hour = second_of_day / 3_600;
+    let minute = (second_of_day % 3_600) / 60;
+    let second = second_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Return the civil date of one count of days since 1970-01-01.
+///
+/// This is Hinnant's `civil_from_days`: `div_euclid` keeps the era arithmetic
+/// correct for every day of the proleptic Gregorian calendar.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month, day)
+}
+
+/// Build the `GET /v1/status` body of one published status.
+///
+/// Every timestamp is formatted at this edge (`DESIGN.md` §11.2). The body
+/// holds no configuration and no credential.
+#[must_use]
+pub(crate) fn status_body(status: &Status) -> Value {
+    json!({
+        "uptime_secs": status.uptime_secs,
+        "last_check": status.last_check.as_ref().map(check_body),
+        "consecutive_failures": status.consecutive_failures,
+        "last_reboot": status.last_reboot.as_ref().map(reboot_body),
+        "reboots_last_24h": status.reboots_last_24h,
+        "cooldown_remaining_secs": status.cooldown_remaining_secs,
+        "wan_state": wan_literal(status.wan_state),
+        "version": status.version,
+    })
+}
+
+/// Build the body of one check report.
+fn check_body(report: &CheckReport) -> Value {
+    json!({
+        "at": rfc3339(report.at),
+        "ok": report.ok,
+        "steps": {
+            "link": step_literal(report.steps.link),
+            "modem": step_literal(report.steps.modem),
+            "wan": step_literal(report.steps.wan),
+            "sites": step_literal(report.steps.sites),
+        },
+    })
+}
+
+/// Build the body of one reboot record.
+fn reboot_body(record: &RebootRecord) -> Value {
+    json!({
+        "at": rfc3339(record.at),
+        "reason": reboot_literal(record.reason),
+    })
+}
+
+/// Return the documented literal of one step state.
+const fn step_literal(state: StepState) -> &'static str {
+    match state {
+        StepState::Up => "up",
+        StepState::Down => "down",
+        StepState::Ok => "ok",
+        StepState::Failed => "failed",
+        StepState::Unknown => "unknown",
+        StepState::Skipped => "skipped",
+    }
+}
+
+/// Return the documented literal of one WAN state.
+const fn wan_literal(state: WanState) -> &'static str {
+    match state {
+        WanState::Up => "up",
+        WanState::Down => "down",
+        WanState::Unknown => "unknown",
+    }
+}
+
+/// Return the documented literal of one reboot reason.
+const fn reboot_literal(reason: RebootReason) -> &'static str {
+    match reason {
+        RebootReason::Threshold => "threshold",
+        RebootReason::Manual => "manual",
     }
 }
 
