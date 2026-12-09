@@ -221,7 +221,7 @@ pub(crate) fn status_body(status: &Status) -> Value {
 }
 
 /// Build the body of one check report.
-fn check_body(report: &CheckReport) -> Value {
+pub(crate) fn check_body(report: &CheckReport) -> Value {
     json!({
         "at": rfc3339(report.at),
         "ok": report.ok,
@@ -336,6 +336,11 @@ impl Shared {
             .clone()
     }
 
+    /// Replace the live configuration after a successful persist.
+    pub(crate) fn replace_config(&self, config: DaemonConfig) {
+        *self.config.write().unwrap_or_else(PoisonError::into_inner) = config;
+    }
+
     /// Return the status with the current uptime and policy values.
     #[must_use]
     pub fn status_snapshot(&self) -> Status {
@@ -407,10 +412,15 @@ impl Shared {
         let at = SystemTime::now();
         let now = Instant::now();
         match self.run_steps(&config, at, now).await {
-            CycleDone::Report { report, wan_state } => self.publish(report, wan_state),
+            CycleDone::Report {
+                report,
+                wan_state,
+                aborted,
+            } => self.publish(report, wan_state, aborted),
             CycleDone::Relogin => CycleRun {
                 report: None,
                 relogin: true,
+                aborted: true,
             },
         }
     }
@@ -432,7 +442,7 @@ impl Shared {
         if !self.modem_reachable(config).await {
             tracing::warn!("the modem does not answer; the cycle counts one failure");
             self.count_failure(now, &policy_values).await;
-            return CycleDone::report(modem_report(at), None);
+            return CycleDone::abort(modem_report(at), None);
         }
         let wan = match self.wan_step().await {
             Ok(wan) => wan,
@@ -440,7 +450,7 @@ impl Shared {
             Err(StepError::Transport) => {
                 tracing::warn!("the WAN status call failed; the cycle counts one failure");
                 self.count_failure(now, &policy_values).await;
-                return CycleDone::report(wan_report(at), Some(WanState::Unknown));
+                return CycleDone::abort(wan_report(at), Some(WanState::Unknown));
             }
         };
         let Some(sites) = self.sites_step(config).await else {
@@ -584,11 +594,16 @@ impl Shared {
     }
 
     /// Store one report and the policy values that follow it.
-    fn publish(&self, report: CheckReport, wan_state: Option<WanState>) -> CycleRun {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the report, the WAN state and the abort flag are the whole input"
+    )]
+    fn publish(&self, report: CheckReport, wan_state: Option<WanState>, aborted: bool) -> CycleRun {
         self.store_status(&report, wan_state);
         CycleRun {
             report: Some(report),
             relogin: false,
+            aborted,
         }
     }
 
@@ -615,7 +630,7 @@ impl Shared {
     }
 
     /// Store the last reboot attempt.
-    fn record_last_reboot(&self, at: SystemTime, reason: RebootReason) {
+    pub(crate) fn record_last_reboot(&self, at: SystemTime, reason: RebootReason) {
         let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
         status.last_reboot = Some(RebootRecord { at, reason });
     }
@@ -644,6 +659,8 @@ pub(crate) struct CycleRun {
     pub(crate) report: Option<CheckReport>,
     /// Report whether the loop must re-login before the next cycle.
     pub(crate) relogin: bool,
+    /// Report whether the cycle stopped on a modem or WAN transport failure.
+    pub(crate) aborted: bool,
 }
 
 /// Report why the WAN step stopped early.
@@ -664,15 +681,31 @@ enum CycleDone {
         report: CheckReport,
         /// Hold the WAN state, or `None` when the WAN step did not run.
         wan_state: Option<WanState>,
+        /// Report whether a modem or WAN transport failure stopped the cycle.
+        aborted: bool,
     },
     /// Report that the WAN call needs one re-login.
     Relogin,
 }
 
 impl CycleDone {
-    /// Build a completed cycle.
+    /// Build a cycle that ran to its end, or stopped at a probe that could not
+    /// run.
     fn report(report: CheckReport, wan_state: Option<WanState>) -> Self {
-        Self::Report { report, wan_state }
+        Self::Report {
+            report,
+            wan_state,
+            aborted: false,
+        }
+    }
+
+    /// Build a cycle that a modem or WAN transport failure stopped.
+    fn abort(report: CheckReport, wan_state: Option<WanState>) -> Self {
+        Self::Report {
+            report,
+            wan_state,
+            aborted: true,
+        }
     }
 }
 

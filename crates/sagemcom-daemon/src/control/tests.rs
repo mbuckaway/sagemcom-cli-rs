@@ -9,10 +9,159 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
-use super::{ControlError, ErrorType, bind_with_home, error_body, peer_allowed};
+use super::{
+    ControlError, ErrorType, RebootRequest, bind_with_home, error_body, peer_allowed, post_check,
+    post_reboot, post_stop,
+};
+use crate::client::ModemClient;
+use crate::config::DaemonConfig;
+use crate::probes::{LinkStatus, ProbeError, Probes};
+use crate::state::{RebootReason, Shared, check_body, policy_config};
+
+/// Select the WAN result that one fake client reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum WanMode {
+    /// Report a WAN status of up.
+    #[default]
+    Up,
+    /// Report a transport failure.
+    TransportError,
+}
+
+/// Record the modem calls that one fake client saw.
+#[derive(Debug, Default)]
+struct FakeClient {
+    /// Count the reboot calls.
+    reboots: Arc<Mutex<u32>>,
+    /// Select the WAN result.
+    wan: WanMode,
+    /// Report whether the reboot call fails.
+    reboot_fails: bool,
+}
+
+impl ModemClient for FakeClient {
+    fn login(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn logout(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn wan_status(&mut self) -> BoxFuture<'_, Result<WanStatus, ApiError>> {
+        let result = match self.wan {
+            WanMode::Up => Ok(wan_up()),
+            WanMode::TransportError => Err(ApiError::Connection("refused".to_owned())),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn reboot(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
+        let reboots = Arc::clone(&self.reboots);
+        let fails = self.reboot_fails;
+        Box::pin(async move {
+            *reboots.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            if fails {
+                Err(ApiError::Connection("refused".to_owned()))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+/// Report the probe results that one fake probe set returns.
+#[derive(Debug, Clone)]
+struct FakeProbes {
+    /// Report the link result.
+    link: LinkStatus,
+    /// Report the modem result.
+    modem: bool,
+    /// Report the site result.
+    sites: bool,
+}
+
+impl FakeProbes {
+    /// Build a probe set whose steps all pass.
+    fn up() -> Self {
+        Self {
+            link: LinkStatus::Up,
+            modem: true,
+            sites: true,
+        }
+    }
+}
+
+impl Probes for FakeProbes {
+    fn link(&self, _interface: &str) -> Result<LinkStatus, ProbeError> {
+        Ok(self.link)
+    }
+
+    fn modem<'a>(&'a self, _host: &'a str, _port: u16, _timeout: Duration) -> BoxFuture<'a, bool> {
+        let modem = self.modem;
+        Box::pin(async move { modem })
+    }
+
+    fn sites(
+        &self,
+        _sites: &[String],
+        _timeout: Duration,
+    ) -> BoxFuture<'_, Result<bool, ProbeError>> {
+        let sites = self.sites;
+        Box::pin(async move { Ok(sites) })
+    }
+}
+
+/// Return a WAN status with the live fixture's `UP` value.
+fn wan_up() -> WanStatus {
+    WanStatus {
+        status: "UP".to_owned(),
+        ifname: None,
+        last_change_secs: None,
+        ipv4: Vec::new(),
+        ipv6: Vec::new(),
+        ipv6_prefixes: Vec::new(),
+        stats: WanStats::default(),
+    }
+}
+
+/// Build a validated configuration with a one-second interval.
+fn config() -> DaemonConfig {
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 1;
+    config.modem.host = "192.168.1.1".to_owned();
+    config
+}
+
+/// Build one shared runtime from a fake client and a fake probe set.
+fn shared(client: FakeClient, probes: FakeProbes) -> Arc<Shared> {
+    let (shutdown, _receiver) = watch::channel(false);
+    Arc::new(Shared::new(
+        Box::new(client),
+        Box::new(probes),
+        config(),
+        PathBuf::new(),
+        shutdown,
+    ))
+}
+
+/// Return the reboot calls that one fake client recorded.
+fn reboot_count(reboots: &Arc<Mutex<u32>>) -> u32 {
+    *reboots.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Return a temporary directory that the daemon may use as a socket parent.
 ///
@@ -143,7 +292,7 @@ fn test_peer_allowed_rejects_mismatch() {
 }
 
 #[test]
-fn test_control_error_body() {
+fn control_error_body() {
     // Arrange — a validation error that names its field.
     // Act
     let body = error_body(
@@ -160,7 +309,7 @@ fn test_control_error_body() {
 }
 
 #[test]
-fn test_control_error_body_escapes_non_ascii() {
+fn test_error_body_escapes_non_ascii() {
     // Arrange — a message with a Latin-1 scalar and an astral scalar.
     // Act
     let body = error_body(ErrorType::Internal, "café 😀", None);
@@ -252,4 +401,232 @@ async fn test_control_unreadable_home_is_refused() {
         matches!(error, ControlError::Home { .. }),
         "unexpected error: {error}"
     );
+}
+
+#[tokio::test]
+async fn control_check_busy() {
+    // Arrange — a cycle already holds the shared lock.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+    let _guard = shared.cycle_lock().lock().await;
+
+    // Act
+    let failure = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect_err("a running cycle makes a check busy");
+
+    // Assert — the request is a 409 busy, never queued behind the cycle.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Busy);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"busy","message":"a cycle is already running"}}"#
+    );
+}
+
+#[tokio::test]
+async fn control_check_modem_failure_502() {
+    // Arrange — a modem that does not answer the probe.
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let shared = shared(FakeClient::default(), probes);
+
+    // Act
+    let failure = post_check(State(shared))
+        .await
+        .expect_err("a stopped modem makes the check a 502");
+
+    // Assert — the transport abort is a 502 modem.
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+    assert_eq!(failure.field(), None);
+}
+
+#[tokio::test]
+async fn control_check_wan_failure_502() {
+    // Arrange — a modem that answers but whose WAN call fails.
+    let client = FakeClient {
+        wan: WanMode::TransportError,
+        ..FakeClient::default()
+    };
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_check(State(shared))
+        .await
+        .expect_err("a WAN transport failure makes the check a 502");
+
+    // Assert
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+}
+
+#[tokio::test]
+async fn control_check_failure_200() {
+    // Arrange — every step runs, but the site step fails.
+    let probes = FakeProbes {
+        sites: false,
+        ..FakeProbes::up()
+    };
+    let shared = shared(FakeClient::default(), probes);
+
+    // Act
+    let Json(body) = post_check(State(shared))
+        .await
+        .expect("a completed failing cycle is a 200");
+
+    // Assert — the report says failed and the step literal is pinned.
+    assert_eq!(body.get("ok"), Some(&Value::from(false)));
+    assert_eq!(body["steps"]["sites"], Value::from("failed"));
+    assert_eq!(body["steps"]["link"], Value::from("up"));
+    assert_eq!(body["steps"]["modem"], Value::from("ok"));
+}
+
+#[tokio::test]
+async fn control_check_success_snapshot() {
+    // Arrange — every step passes.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let Json(body) = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect("a passing cycle is a 200");
+
+    // Assert — the response is exactly the report that the status published.
+    let report = shared
+        .status_snapshot()
+        .last_check
+        .expect("a completed cycle publishes a report");
+    assert!(report.ok);
+    assert_eq!(body, check_body(&report));
+}
+
+#[tokio::test]
+async fn control_reboot_requires_confirm() {
+    // Arrange — a patch that does not confirm.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: false })))
+        .await
+        .expect_err("a reboot without confirm is refused");
+
+    // Assert — a 400 that names confirm, and no call reached the modem.
+    assert_eq!(failure.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(failure.kind(), ErrorType::Validation);
+    assert_eq!(failure.field(), Some("confirm"));
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_reboot_cap() {
+    // Arrange — twelve reboots already fill the default rolling cap.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+    {
+        let mut policy = shared.policy();
+        for _ in 0..12 {
+            assert!(policy.request_manual(now, &values), "the cap has room");
+        }
+    }
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: true })))
+        .await
+        .expect_err("a full cap refuses the reboot");
+
+    // Assert — a 409 cap and no new modem call.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Cap);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_reboot_one_call() {
+    // Arrange — an empty policy well below the cap.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let (status, Json(body)) = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect("an allowed reboot is accepted");
+
+    // Assert — a 202, exactly one modem call, and a manual record.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({"accepted": true}));
+    assert_eq!(reboot_count(&reboots), 1);
+    let last = shared
+        .status_snapshot()
+        .last_reboot
+        .expect("the manual reboot is recorded");
+    assert_eq!(last.reason, RebootReason::Manual);
+}
+
+#[tokio::test]
+async fn control_reboot_modem_failure_502() {
+    // Arrange — a modem whose reboot call fails.
+    let client = FakeClient {
+        reboot_fails: true,
+        ..FakeClient::default()
+    };
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: true })))
+        .await
+        .expect_err("a failed reboot is a 502");
+
+    // Assert — the attempt is recorded once and never retried.
+    assert_eq!(failure.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(failure.kind(), ErrorType::Modem);
+    assert_eq!(reboot_count(&reboots), 1);
+}
+
+#[tokio::test]
+async fn control_reboot_busy_409() {
+    // Arrange — a cycle holds the shared lock.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    let _guard = shared.cycle_lock().lock().await;
+
+    // Act
+    let failure = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect_err("a running cycle makes a reboot busy");
+
+    // Assert
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Busy);
+    assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test]
+async fn control_stop() {
+    // Arrange — the shared sender is the one the loop and the server observe.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+    let mut receiver = shared.shutdown().subscribe();
+
+    // Act
+    let Json(body) = post_stop(State(Arc::clone(&shared))).await;
+
+    // Assert — the response is the documented body and the channel carries true.
+    assert_eq!(body, json!({"stopping": true}));
+    assert!(receiver.changed().await.is_ok(), "the shutdown was sent");
+    assert!(*receiver.borrow(), "the shutdown signal is true");
 }

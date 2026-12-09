@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use secrecy::ExposeSecret;
 
 use super::{
-    ConfigError, DaemonConfig, InitError, LoadedConfig, Platform, SecretError, default_config_path,
-    default_env_file, default_socket_path, init_config, load_config, load_secret,
-    resolve_config_path,
+    ConfigError, ConfigPatch, ControlPatch, DaemonConfig, InitError, LoadedConfig, Platform,
+    SecretError, default_config_path, default_env_file, default_socket_path, init_config,
+    load_config, load_secret, parse_patch, persist, resolve_config_path, template,
+    update_from_patch,
 };
+use serde_json::json;
 use tempfile::TempDir;
 
 /// Return no environment value.
@@ -1502,5 +1504,195 @@ fn test_config_init_parent_error_is_reported() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert!(matches!(result, Err(InitError::Write { .. })));
+    Ok(())
+}
+
+#[test]
+fn test_config_patch_one_field_changes_only_that_field() -> Result<(), Box<dyn Error>> {
+    // Arrange — a valid configuration and a patch that changes one interval.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"interval_secs": 30}}))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — only the interval moved; every other field is untouched.
+    assert_eq!(update.config.daemon.interval_secs, 30);
+    assert_eq!(
+        update.config.daemon.probe_timeout_secs,
+        current.daemon.probe_timeout_secs
+    );
+    assert_eq!(
+        update.config.daemon.failure_threshold,
+        current.daemon.failure_threshold
+    );
+    assert_eq!(update.config.modem, current.modem);
+    assert_eq!(update.config.probes, current.probes);
+    assert_eq!(update.config.control, current.control);
+    assert!(!update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_patch_rejects_null_naming_the_path() {
+    // Arrange — a null anywhere is rejected before the typed parse.
+    let cases = [
+        (json!({"daemon": null}), "daemon"),
+        (json!({"probes": {"sites": [null]}}), "probes.sites[0]"),
+        (
+            json!({"probes": {"sites": ["https://example.com", null]}}),
+            "probes.sites[1]",
+        ),
+    ];
+
+    for (body, path) in cases {
+        // Act
+        let error = parse_patch(&body).expect_err("a null is rejected");
+
+        // Assert — the error names the JSON path of the null.
+        assert_eq!(error.field.as_deref(), Some(path), "body: {body}");
+        assert!(
+            error.message.contains("must not be null"),
+            "unexpected message: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn test_config_patch_rejects_unknown_nested_key() {
+    // Arrange — an unknown key at the top level and inside a section.
+    let cases = [
+        (json!({"bogus": 1}), "bogus"),
+        (json!({"daemon": {"bogus": 1}}), "daemon.bogus"),
+        (json!({"control": {"bogus": 1}}), "control.bogus"),
+    ];
+
+    for (body, path) in cases {
+        // Act
+        let error = parse_patch(&body).expect_err("an unknown key is rejected");
+
+        // Assert — the error names the unknown key's path.
+        assert_eq!(error.field.as_deref(), Some(path), "body: {body}");
+    }
+}
+
+#[test]
+fn test_config_patch_invalid_value_names_the_field() -> Result<(), Box<dyn Error>> {
+    // Arrange — a value that passes the schema but fails validation.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"interval_secs": 0}}))?;
+
+    // Act
+    let error = update_from_patch(&current, &patch).expect_err("zero is invalid");
+
+    // Assert — the whole-config validation names the field.
+    assert_eq!(error.field.as_deref(), Some("daemon.interval_secs"));
+    assert_eq!(error.message, "must be greater than 0");
+    Ok(())
+}
+
+#[test]
+fn test_config_patch_rejects_non_utf8_socket_path() -> Result<(), Box<dyn Error>> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    // Arrange — a socket path that the UTF-8 TOML template cannot hold.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = ConfigPatch {
+        control: Some(ControlPatch {
+            socket_path: Some(PathBuf::from(OsString::from_vec(vec![b'/', 0xFF]))),
+        }),
+        ..ConfigPatch::default()
+    };
+
+    // Act
+    let error = update_from_patch(&current, &patch).expect_err("a non-UTF-8 path is rejected");
+
+    // Assert — the error names the socket field.
+    assert_eq!(error.field.as_deref(), Some("control.socket_path"));
+    assert_eq!(error.message, "must be valid UTF-8");
+    Ok(())
+}
+
+#[test]
+fn test_config_put_socket_path_returns_restart_required_without_rebinding()
+-> Result<(), Box<dyn Error>> {
+    // Arrange — the current binding and a patch that names a new socket path.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let bound = current.control.socket_path.clone();
+    let moved = dir.path().join("moved").join("daemon.sock");
+    let patch = parse_patch(&json!({"control": {"socket_path": moved.to_string_lossy()}}))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — the new path is requested and the current binding is unchanged.
+    assert!(update.restart_required);
+    assert_eq!(update.config.control.socket_path, moved);
+    assert_eq!(current.control.socket_path, bound);
+
+    // Act — naming the unchanged path is still a restart signal.
+    let same = parse_patch(&json!({"control": {"socket_path": bound.to_string_lossy()}}))?;
+    let update = update_from_patch(&current, &same)?;
+
+    // Assert — presence, not a value change, selects the restart.
+    assert!(update.restart_required);
+    assert_eq!(
+        update.config.control.socket_path,
+        current.control.socket_path
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_put_writes_atomically_and_keeps_the_canonical_template() -> Result<(), Box<dyn Error>>
+{
+    // Arrange — a configuration whose values differ from the defaults.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 30;
+    config.modem.host = "192.168.1.1".to_owned();
+
+    // Act
+    persist(&path, &config)?;
+    let text = fs::read_to_string(&path)?;
+
+    // Assert — the canonical commented template is the file, mode 0644.
+    assert_eq!(text, template(&config));
+    assert!(text.starts_with("# sagemcom-daemon configuration."));
+    assert!(text.contains("interval_secs = 30"));
+    assert!(text.contains("host = \"192.168.1.1\""));
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o644);
+
+    // Assert — no temporary file was left behind.
+    let leftovers = fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0, "a temporary file was left behind");
+    Ok(())
+}
+
+#[test]
+fn test_config_put_output_reparses() -> Result<(), Box<dyn Error>> {
+    // Arrange — a validated configuration and a target path.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    let mut config = valid_config(dir.path());
+    config.daemon.interval_secs = 30;
+
+    // Act
+    persist(&path, &config)?;
+    let loaded = load_config(&path)?;
+
+    // Assert — the written template parses back to the same configuration.
+    assert!(!loaded.used_defaults);
+    assert_eq!(loaded.config, config);
     Ok(())
 }

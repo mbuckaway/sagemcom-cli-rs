@@ -20,22 +20,25 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::extract::connect_info::Connected;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::{UnixListener as TokioUnixListener, UnixStream};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::config;
-use crate::state::{Shared, status_body};
+use crate::state::{RebootReason, Shared, check_body, policy_config, status_body};
 
 /// Set the seconds that a graceful shutdown may drain before the server stops.
 pub const SERVE_DRAIN: Duration = Duration::from_secs(2);
@@ -486,6 +489,10 @@ pub async fn run(
 fn router(owner: u32, shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/v1/status", get(get_status))
+        .route("/v1/config", get(get_config).put(put_config))
+        .route("/v1/check", post(post_check))
+        .route("/v1/reboot", post(post_reboot))
+        .route("/v1/stop", post(post_stop))
         .with_state(shared)
         .layer(middleware::from_fn_with_state(owner, peer_check))
 }
@@ -493,6 +500,131 @@ fn router(owner: u32, shared: Arc<Shared>) -> Router {
 /// Answer `GET /v1/status` from the published snapshot.
 async fn get_status(State(shared): State<Arc<Shared>>) -> Json<Value> {
     Json(status_body(&shared.status_snapshot()))
+}
+
+/// Answer `GET /v1/config` with the effective configuration.
+async fn get_config(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
+    let config = shared.config();
+    serde_json::to_value(&config).map(Json).map_err(|error| {
+        ApiFailure::internal(format!("cannot render the effective config: {error}"))
+    })
+}
+
+/// Apply one partial configuration patch, then persist and swap it in.
+///
+/// The merge and the whole-configuration validation happen before the write,
+/// and the live configuration changes only after the write succeeds, so a
+/// rejected patch leaves both the file and the running daemon untouched.
+async fn put_config(
+    State(shared): State<Arc<Shared>>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiFailure> {
+    let Json(value) = body.map_err(|rejection| rejection_failure(&rejection))?;
+    let patch = config::parse_patch(&value)?;
+    let update = config::update_from_patch(&shared.config(), &patch)?;
+    let config_path = shared.config_path();
+    if config_path.as_os_str().is_empty() {
+        return Err(ApiFailure::internal("the daemon has no configuration path"));
+    }
+    config::persist(config_path, &update.config)
+        .map_err(|error| ApiFailure::internal(error.to_string()))?;
+    shared.replace_config(update.config.clone());
+    let rendered = serde_json::to_value(&update.config).map_err(|error| {
+        ApiFailure::internal(format!("cannot render the effective config: {error}"))
+    })?;
+    Ok(Json(json!({
+        "config": rendered,
+        "restart_required": update.restart_required,
+    })))
+}
+
+/// Run one check cycle and return its report.
+///
+/// A cycle that another request already runs is a 409. A cycle that needs a
+/// re-login, or that a modem or WAN transport failure stopped, is a 502. A
+/// completed cycle returns 200 even when its report says the check failed.
+async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
+    let guard = shared
+        .cycle_lock()
+        .try_lock()
+        .map_err(|_| ApiFailure::Busy)?;
+    let run = shared.run_cycle().await;
+    drop(guard);
+    if run.relogin || run.aborted {
+        return Err(ApiFailure::modem(
+            "the check stopped on a modem or WAN failure",
+        ));
+    }
+    match run.report {
+        Some(report) => Ok(Json(check_body(&report))),
+        None => Err(ApiFailure::internal("the check completed without a report")),
+    }
+}
+
+/// Reboot the modem after an explicit confirmation.
+///
+/// The body must be exactly `{"confirm": true}`. A running cycle makes the
+/// request 409 `busy`, and a reached rolling cap makes it 409 `cap` before any
+/// call. On an allowed call the attempt is recorded before the modem call, so
+/// a failed request is never retried (`DESIGN.md` §10.2-§10.3, §11.2).
+async fn post_reboot(
+    State(shared): State<Arc<Shared>>,
+    body: Result<Json<RebootRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiFailure> {
+    let Json(request) = body.map_err(|rejection| rejection_failure(&rejection))?;
+    if !request.confirm {
+        return Err(ApiFailure::validation(
+            "confirm must be true",
+            Some("confirm"),
+        ));
+    }
+    let _guard = shared
+        .cycle_lock()
+        .try_lock()
+        .map_err(|_| ApiFailure::Busy)?;
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+    let allowed = shared.policy().request_manual(now, &values);
+    if !allowed {
+        return Err(ApiFailure::Cap);
+    }
+    let at = SystemTime::now();
+    let result = {
+        let mut client = shared.client().lock().await;
+        client.reboot().await
+    };
+    shared.record_last_reboot(at, RebootReason::Manual);
+    match result {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true})))),
+        Err(error) => {
+            tracing::error!(%error, "a manual reboot request failed; it is not retried");
+            Err(ApiFailure::modem(format!(
+                "the modem did not accept the reboot: {error}"
+            )))
+        }
+    }
+}
+
+/// Ask the daemon to stop through the same channel as SIGTERM and SIGINT.
+///
+/// Axum's graceful shutdown finishes the in-flight response before it drains,
+/// so the caller reads `{"stopping":true}` and the socket is unlinked after.
+async fn post_stop(State(shared): State<Arc<Shared>>) -> Json<Value> {
+    let _ = shared.shutdown().send(true);
+    Json(json!({"stopping": true}))
+}
+
+/// Report why a reboot request may not run.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RebootRequest {
+    /// Set the operator's explicit confirmation.
+    confirm: bool,
+}
+
+/// Map a request-body rejection to the 400 validation envelope.
+fn rejection_failure(rejection: &JsonRejection) -> ApiFailure {
+    ApiFailure::validation(rejection.body_text(), None)
 }
 
 /// Reject a connection from a uid other than the daemon's own uid.
@@ -553,11 +685,112 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
+/// Report one rejected control request as the documented error envelope.
+#[derive(Debug)]
+enum ApiFailure {
+    /// Report a rejected body or value.
+    Validation {
+        /// Set the message.
+        message: String,
+        /// Set the JSON path that the source named, if any.
+        field: Option<String>,
+    },
+    /// Report a cycle that already runs.
+    Busy,
+    /// Report the reboot cap.
+    Cap,
+    /// Report a modem failure.
+    Modem(String),
+    /// Report an unexpected daemon failure.
+    Internal(String),
+}
+
+impl ApiFailure {
+    /// Build a validation failure with an optional field path.
+    fn validation(message: impl Into<String>, field: Option<&str>) -> Self {
+        Self::Validation {
+            message: message.into(),
+            field: field.map(str::to_owned),
+        }
+    }
+
+    /// Build an internal failure from one error.
+    fn internal(error: impl std::fmt::Display) -> Self {
+        Self::Internal(error.to_string())
+    }
+
+    /// Build a modem failure with one message.
+    fn modem(message: impl Into<String>) -> Self {
+        Self::Modem(message.into())
+    }
+
+    /// Return the status code of one failure.
+    const fn status(&self) -> StatusCode {
+        match self {
+            Self::Validation { .. } => StatusCode::BAD_REQUEST,
+            Self::Busy | Self::Cap => StatusCode::CONFLICT,
+            Self::Modem(_) => StatusCode::BAD_GATEWAY,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Return the envelope type of one failure.
+    const fn kind(&self) -> ErrorType {
+        match self {
+            Self::Validation { .. } => ErrorType::Validation,
+            Self::Busy => ErrorType::Busy,
+            Self::Cap => ErrorType::Cap,
+            Self::Modem(_) => ErrorType::Modem,
+            Self::Internal(_) => ErrorType::Internal,
+        }
+    }
+
+    /// Return the message of one failure.
+    fn message(&self) -> &str {
+        match self {
+            Self::Busy => "a cycle is already running",
+            Self::Cap => "the rolling reboot cap is reached",
+            Self::Validation { message, .. } | Self::Modem(message) | Self::Internal(message) => {
+                message
+            }
+        }
+    }
+
+    /// Return the field path of one failure, when the source named one.
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::Validation { field, .. } => field.as_deref(),
+            Self::Busy | Self::Cap | Self::Modem(_) | Self::Internal(_) => None,
+        }
+    }
+
+    /// Build the ASCII-escaped body of one failure.
+    fn body(&self) -> String {
+        error_body(self.kind(), self.message(), self.field())
+    }
+}
+
+impl From<config::PatchError> for ApiFailure {
+    fn from(error: config::PatchError) -> Self {
+        Self::Validation {
+            message: error.message,
+            field: error.field,
+        }
+    }
+}
+
+impl IntoResponse for ApiFailure {
+    fn into_response(self) -> Response {
+        (
+            self.status(),
+            [(header::CONTENT_TYPE, "application/json")],
+            self.body(),
+        )
+            .into_response()
+    }
+}
+
 /// Select one error type of the control error envelope.
-#[expect(
-    dead_code,
-    reason = "the config, check, reboot and stop handlers use the rest of the vocabulary"
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorType {
     /// Report a rejected body or value.

@@ -22,7 +22,7 @@ use sagemcom_daemon::config::DaemonConfig;
 use sagemcom_daemon::daemon::Daemon;
 use sagemcom_daemon::probes::{LinkStatus, ProbeError, Probes};
 use sagemcom_daemon::state::Shared;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -114,15 +114,34 @@ fn mode_of(path: &Path) -> io::Result<u32> {
 
 /// Build one shared runtime from the recording fakes.
 fn shared(shutdown: watch::Sender<bool>) -> Arc<Shared> {
+    shared_with(FakeClient::default(), shutdown)
+}
+
+/// Build one shared runtime around one recording fake client.
+fn shared_with(client: FakeClient, shutdown: watch::Sender<bool>) -> Arc<Shared> {
     let mut config = DaemonConfig::default();
     config.daemon.interval_secs = 1;
     Arc::new(Shared::new(
-        Box::new(FakeClient::default()),
+        Box::new(client),
         Box::new(FakeProbes),
         config,
         PathBuf::new(),
         shutdown,
     ))
+}
+
+/// Build one configuration that passes validation and names a private socket.
+fn valid_config(dir: &TempDir) -> DaemonConfig {
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 1;
+    "192.168.1.1".clone_into(&mut config.modem.host);
+    config.control.socket_path = socket_path(dir);
+    config
+}
+
+/// Return the reboot calls that one fake client recorded.
+fn reboot_count(reboots: &Arc<Mutex<u32>>) -> u32 {
+    *reboots.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Wait until one socket accepts a connection.
@@ -159,10 +178,32 @@ async fn wait_for_check(shared: &Shared) -> io::Result<()> {
     }
 }
 
-/// Send one raw HTTP/1.1 request and return the status code and the body.
+/// Send one raw `GET` request and return the status code and the body.
 async fn request(path: &Path, target: &str) -> io::Result<(u16, String)> {
+    send(path, "GET", target, None).await
+}
+
+/// Send one raw HTTP/1.1 request with an optional JSON body.
+///
+/// The read runs to end of stream, so the caller holds the complete body before
+/// it asserts anything that a shutdown may unlink.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the socket, method, target and optional body are the whole request"
+)]
+async fn send(
+    path: &Path,
+    method: &str,
+    target: &str,
+    body: Option<&str>,
+) -> io::Result<(u16, String)> {
     let mut stream = UnixStream::connect(path).await?;
-    let head = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let body = body.unwrap_or("");
+    let head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
     stream.write_all(head.as_bytes()).await?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await?;
@@ -355,5 +396,335 @@ async fn control_peer_mismatch_returns_forbidden() -> Result<(), Box<dyn Error>>
     // Act — stop the server.
     shutdown.send(true)?;
     server.await??;
+    Ok(())
+}
+
+/// Start one control server over a temporary socket and wait until it accepts.
+async fn start_control(
+    shared: Arc<Shared>,
+    path: &Path,
+    receiver: watch::Receiver<bool>,
+) -> io::Result<tokio::task::JoinHandle<io::Result<()>>> {
+    let server_path = path.to_path_buf();
+    let server =
+        tokio::spawn(
+            async move { sagemcom_daemon::control::run(shared, &server_path, receiver).await },
+        );
+    wait_for_socket(path).await?;
+    Ok(server)
+}
+
+#[tokio::test]
+async fn control_config_get() -> Result<(), Box<dyn Error>> {
+    // Arrange — a daemon whose effective configuration is known.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let config = valid_config(&dir);
+    let daemon = Daemon::with_config_path(
+        FakeClient::default(),
+        FakeProbes,
+        config.clone(),
+        dir.path().join("daemon.toml"),
+        shutdown.clone(),
+    );
+    let server = start_control(daemon.shared(), &path, receiver).await?;
+
+    // Act
+    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
+
+    // Assert — the body is exactly the effective configuration, with no secret.
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value, serde_json::to_value(&config)?);
+    assert!(!body.to_lowercase().contains("password"));
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    assert!(!path.exists(), "the shutdown unlinks the socket");
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test walks every PUT outcome against one server"
+)]
+async fn control_config_put() -> Result<(), Box<dyn Error>> {
+    // Arrange — a daemon that can persist its configuration.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let config_path = dir.path().join("daemon.toml");
+    let (shutdown, receiver) = watch::channel(false);
+    let config = valid_config(&dir);
+    let daemon = Daemon::with_config_path(
+        FakeClient::default(),
+        FakeProbes,
+        config.clone(),
+        config_path.clone(),
+        shutdown.clone(),
+    );
+    let server = start_control(daemon.shared(), &path, receiver).await?;
+
+    // Act — change one field.
+    let (code, body) = send(
+        &path,
+        "PUT",
+        "/v1/config",
+        Some(r#"{"daemon":{"interval_secs":30}}"#),
+    )
+    .await?;
+
+    // Assert — only that field changed and no restart is required.
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["config"]["daemon"]["interval_secs"], Value::from(30));
+    assert_eq!(
+        value["config"]["modem"]["host"],
+        Value::from(config.modem.host.clone())
+    );
+    assert_eq!(value["restart_required"], Value::from(false));
+
+    // Act — an invalid value.
+    let (code, body) = send(
+        &path,
+        "PUT",
+        "/v1/config",
+        Some(r#"{"daemon":{"interval_secs":0}}"#),
+    )
+    .await?;
+
+    // Assert — a 400 validation that names the field.
+    assert_eq!(code, 400);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("validation"));
+    assert_eq!(value["error"]["field"], Value::from("daemon.interval_secs"));
+
+    // Act — a null anywhere.
+    let (code, body) = send(
+        &path,
+        "PUT",
+        "/v1/config",
+        Some(r#"{"probes":{"sites":[null]}}"#),
+    )
+    .await?;
+
+    // Assert — a 400 that names the null's JSON path.
+    assert_eq!(code, 400);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["field"], Value::from("probes.sites[0]"));
+
+    // Act — a socket-path change.
+    let moved = dir.path().join("moved").join("daemon.sock");
+    let moved_body = json!({"control": {"socket_path": moved.to_string_lossy()}}).to_string();
+    let (code, body) = send(&path, "PUT", "/v1/config", Some(&moved_body)).await?;
+
+    // Assert — the restart is requested and the live socket does not rebind.
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["restart_required"], Value::from(true));
+    assert!(!moved.exists(), "the new socket path is not bound");
+    let (code, _) = send(&path, "GET", "/v1/status", None).await?;
+    assert_eq!(code, 200, "the old socket still serves");
+
+    // Assert — the persisted file re-parses to the merged configuration.
+    let text = fs::read_to_string(&config_path)?;
+    let parsed: DaemonConfig = toml::from_str(&text)?;
+    assert_eq!(parsed.daemon.interval_secs, 30);
+    assert_eq!(parsed.control.socket_path, moved);
+    assert_eq!(parsed.modem.host, config.modem.host);
+    let leftovers = fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0, "a temporary file was left behind");
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    assert!(!path.exists(), "the shutdown unlinks the socket");
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_check_busy() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server whose cycle lock the test holds.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let shared = shared(shutdown.clone());
+    let server = start_control(Arc::clone(&shared), &path, receiver).await?;
+    let guard = shared.cycle_lock().lock().await;
+
+    // Act
+    let (code, body) = send(&path, "POST", "/v1/check", None).await?;
+
+    // Assert — a 409 busy, never a queued cycle.
+    assert_eq!(code, 409);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("busy"));
+
+    // Act — stop the server.
+    drop(guard);
+    shutdown.send(true)?;
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_check_success_snapshot() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server whose fakes all pass.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let shared = shared(shutdown.clone());
+    let server = start_control(Arc::clone(&shared), &path, receiver).await?;
+
+    // Act
+    let (code, body) = send(&path, "POST", "/v1/check", None).await?;
+
+    // Assert — a 200 report, and the status publishes the same report.
+    assert_eq!(code, 200);
+    let check: Value = serde_json::from_str(&body)?;
+    assert_eq!(check["ok"], Value::from(true));
+    assert_eq!(check["steps"]["link"], Value::from("up"));
+    assert_eq!(check["steps"]["modem"], Value::from("ok"));
+    assert_eq!(check["steps"]["wan"], Value::from("up"));
+    assert_eq!(check["steps"]["sites"], Value::from("ok"));
+    let (code, body) = send(&path, "GET", "/v1/status", None).await?;
+    assert_eq!(code, 200);
+    let status: Value = serde_json::from_str(&body)?;
+    assert_eq!(status["last_check"], check);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_reboot_requires_confirm() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server with a recording fake.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
+    let server = start_control(shared, &path, receiver).await?;
+
+    // Act and assert — an empty body, a false confirm and an extra key are 400.
+    for body in ["{}", r#"{"confirm":false}"#, r#"{"confirm":true,"x":1}"#] {
+        let (code, response) = send(&path, "POST", "/v1/reboot", Some(body)).await?;
+        assert_eq!(code, 400, "body: {body}");
+        let value: Value = serde_json::from_str(&response)?;
+        assert_eq!(value["error"]["type"], Value::from("validation"));
+    }
+
+    // Assert — no reboot reached the fake.
+    assert_eq!(reboot_count(&reboots), 0, "a refused reboot calls nothing");
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_reboot_cap() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server with a recording fake and the default cap of twelve.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
+    let server = start_control(shared, &path, receiver).await?;
+
+    // Act — twelve manual reboots fill the rolling window.
+    for index in 0..12 {
+        let (code, _) = send(&path, "POST", "/v1/reboot", Some(r#"{"confirm":true}"#)).await?;
+        assert_eq!(code, 202, "reboot {index} is accepted");
+    }
+    assert_eq!(reboot_count(&reboots), 12);
+    let (code, body) = send(&path, "POST", "/v1/reboot", Some(r#"{"confirm":true}"#)).await?;
+
+    // Assert — the cap refuses the thirteenth with a 409 and no new call.
+    assert_eq!(code, 409);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("cap"));
+    assert_eq!(reboot_count(&reboots), 12, "the cap records nothing");
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_reboot_one_call() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server with a recording fake and an empty policy.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, shutdown.clone());
+    let server = start_control(shared, &path, receiver).await?;
+
+    // Act
+    let (code, body) = send(&path, "POST", "/v1/reboot", Some(r#"{"confirm":true}"#)).await?;
+
+    // Assert — a 202 with exactly one modem call.
+    assert_eq!(code, 202);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?,
+        json!({"accepted": true})
+    );
+    assert_eq!(reboot_count(&reboots), 1, "exactly one reboot call");
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_stop() -> Result<(), Box<dyn Error>> {
+    // Arrange — a full daemon: the loop and the server share one shutdown.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let mut config = DaemonConfig::default();
+    config.daemon.interval_secs = 1;
+    config.modem.host = "192.168.1.1".to_owned();
+    let daemon = Daemon::new(client, FakeProbes, config, shutdown.clone());
+    let shared = daemon.shared();
+    let run = tokio::spawn(daemon.run());
+    let server_path = path.clone();
+    let server =
+        tokio::spawn(
+            async move { sagemcom_daemon::control::run(shared, &server_path, receiver).await },
+        );
+    wait_for_socket(&path).await?;
+
+    // Act — read the whole 200 body to end of stream.
+    let (code, body) = send(&path, "POST", "/v1/stop", None).await?;
+
+    // Assert — the response completed before the daemon returned.
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?,
+        json!({"stopping": true})
+    );
+
+    // Assert — the loop stops, the server unlinks and the socket is gone.
+    assert_eq!(run.await?, ExitStatus::Success);
+    server.await??;
+    assert!(!path.exists(), "the shutdown unlinks the socket");
+    assert_eq!(reboot_count(&reboots), 0, "stop never reboots the modem");
     Ok(())
 }
