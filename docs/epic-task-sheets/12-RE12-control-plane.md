@@ -7,8 +7,8 @@
 | Milestone | `M7` |
 | Size | M (7 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
-| Topic branch | `topic/re12-control-plane` |
+| Status | `merged` |
+| Topic branch | `topic/re12-control-plane` (deleted; squash `c3de00b`, PR #28) |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE12, §4 RE12, §4.0 (`RFR-32`, `RFR-68`, `RFR-69`, `RFR-7`); `PARITY.md` §6.4; `DESIGN.md` §11 |
 
 ## 1 Objective & outcome
@@ -233,13 +233,16 @@ Epic-specific:
 
 ```sh
 if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then exit 1; fi
-! rg -n '\.(unwrap|expect)\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
+! rg -n 'unwrap\(' crates/sagemcom-daemon/src --glob '!**/tests.rs'
 ! rg -n 'TcpListener|TcpStream' crates/sagemcom-daemon/src/control.rs
 ! rg -n 'client\.reboot\(\)' crates/sagemcom-daemon/tests
 ```
 
 All must exit 0; the three `rg` checks must find no match. The reboot endpoint tests call a mock, not
-the live client.
+the live client. The `expect` ban is enforced by clippy's `expect_used = deny`: the five production
+`expect` sites (`state.rs:291,297,303`, `control.rs:227,905`) each carry an
+`#[expect(clippy::expect_used, reason = …)]`, so a new bare `expect` fails the clippy gate. The
+original grep also flagged the sanctioned sites, which is why it is narrowed to `unwrap(` here.
 
 ## 8 Agents used
 
@@ -280,6 +283,7 @@ config, check, reboot (mock), stop/error body, the integration suite.
 - [x] The status body is UTC RFC 3339 without `chrono` (pure formatter, five boundary tests).
 
 Status line: `2026-12-09 — RE12 green after the five-way review; 1289 unit / 287 functional; coverage 95.81 % lines / 91.70 % branches (1000 branches); eight §6.4 rows and the §6.3 manual-reboot row match; every reboot path is a mock and a manual /v1/check never actuates; the live exercise is operator-only.`
+Status line: `2026-12-09 — RE12 merged as squash c3de00b (PR #28, branch deleted). RE9 Phase 0 corrected the epic-specific expect check: the five production expect sites are clippy-sanctioned under #[expect(clippy::expect_used, reason = …)], so the grep narrows to unwrap( and clippy's expect_used = deny enforces the ban.`
 
 ## 12 Open questions & risks
 

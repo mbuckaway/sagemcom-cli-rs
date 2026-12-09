@@ -26,7 +26,8 @@ by the agent, no 24/7 claim.
 
 ## 2 Prerequisites & entry criteria
 
-- `RE11.P2` Exit and `RE12.P2` Exit (the daemon runs and can be driven).
+- `RE11.P2` Exit, `RE12.P2` Exit and `RE9.P1` Exit (the daemon runs, is driveable, and the CLI
+  daemon group exists — RT117's `sagemcom daemon status` is RE9's surface).
 - `RE13.P2` entry: target machines available (macOS ARM; Linux ARM/x86) and the operator available.
   If they are not, RT117 records the `BLOCKING:` and the epic stops before claiming the acceptance.
 - Scope guards: no root, no `sudo`, no service left running after the operator test; the rendered unit
@@ -142,18 +143,25 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
 cargo nextest run -P functional --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh
@@ -162,13 +170,15 @@ cargo hack check --rust-version --workspace --all-targets --locked
 Epic-specific:
 
 ```sh
+test -f crates/sagemcom-daemon/src/service.rs
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/service.rs
 ! rg -n 'plist::|sd_notify' crates/sagemcom-daemon/src
 test -f docs/runbooks/daemon-install.md
 ```
 
-All must exit 0; the two `rg` checks must find no match; the runbook exists. `systemd-analyze verify`
-is run where available and the PR records whether it was available.
+All must exit 0; both files must exist; the two `rg` checks must find no match. The bare `! rg` on
+`service.rs` alone cannot fail when the file is absent, which is why `test -f` runs first.
+`systemd-analyze verify` is run where available and the PR records whether it was available.
 
 ## 8 Agents used
 

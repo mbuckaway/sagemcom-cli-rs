@@ -216,7 +216,7 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE10 they stand at 18 `match` / 22 `unverified` of 40 and change none of the oracle counts above.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE12 and RE9 they stand at 37 `match` / 3 `unverified` of 40 and change none of the oracle counts above.
 
 RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
@@ -237,10 +237,14 @@ write fixtures are synthesized `--dry-run` action shapes (`[D]`, `oracle: false`
 138 `match`, 5 `fixed` and 13 `unverified` (12 API rows and `system reboot`). Each row's named tests
 run in the `-P unit` or declared `-P functional` gate and are green in its epic PR.
 RE10 (RT95–RT100) flipped 18 daemon self-spec rows on 2026-12-08 — the 13 §6.1 config rows and the
-5 §6.2 ladder rows — so the separate daemon matrix is now 18 `match` / 0 `fixed` / 0 `mismatch` /
+5 §6.2 ladder rows — so the separate daemon matrix stood at 18 `match` / 0 `fixed` / 0 `mismatch` /
 22 `unverified` of 40 (40 = 13 + 5 + 5 policy + 8 control + 6 CLI + 3 service). That total is a §6
 gate, not an oracle row: the oracle matrix is unchanged at 156 rows (138 `match` + 5 `fixed` +
 0 `mismatch` + 13 `unverified`).
+RE11 promoted the §6.3 policy rows it could prove plus the manual-reboot row, RE12 promoted all
+eight §6.4 control rows, and RE9 promoted the six §6.5 CLI rows on 2026-12-09. The daemon matrix is
+now 37 `match` / 0 `fixed` / 0 `mismatch` / 3 `unverified` of 40 (1 policy-Kani row, 2 service
+rows).
 
 ---
 
@@ -767,7 +771,7 @@ The in-gate proof is `-P unit: api_reboot_action`, `-P unit: api_reboot_connecto
 `-P unit: api_reboot_post_send_io_not_resent`; the CLI mock tests
 `test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing` and
 `test_cli_system_reboot_with_yes_sends_one_reboot_action` exist from RE8 RT89, while the daemon
-`control_reboot_requires_confirm` is **RE12-planned**. The live proof is operator-run, not CI; no
+`control_reboot_requires_confirm` exists from RE12. The live proof is operator-run, not CI; no
 `-P smoke` operator test exists yet. If the operator declines the disruptive reboot, the cutover is
 blocked with an explicit `BLOCKING:` line (§7.3).
 

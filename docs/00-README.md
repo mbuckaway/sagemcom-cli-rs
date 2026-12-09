@@ -32,10 +32,10 @@ the oracle pins themselves.
 | 06 | [`epic-task-sheets/06-RE6-cli-framework.md`](epic-task-sheets/06-RE6-cli-framework.md) | [`execution-prompts/06-RE6-cli-framework.md`](execution-prompts/06-RE6-cli-framework.md) | `RE6` | P1, P2 | M4 | `merged` | `topic/re6-cli-framework` (deleted) |
 | 07 | [`epic-task-sheets/07-RE7-cli-read-surface.md`](epic-task-sheets/07-RE7-cli-read-surface.md) | [`execution-prompts/07-RE7-cli-read-surface.md`](execution-prompts/07-RE7-cli-read-surface.md) | `RE7` | P1, P2, P3 | M4 | `merged` | `topic/re7-cli-read-surface` (deleted) |
 | 08 | [`epic-task-sheets/08-RE8-cli-writes.md`](epic-task-sheets/08-RE8-cli-writes.md) | [`execution-prompts/08-RE8-cli-writes.md`](execution-prompts/08-RE8-cli-writes.md) | `RE8` | P1, P2, P3 | M5 | `merged` | `topic/re8-cli-writes` (deleted) |
-| 09 | [`epic-task-sheets/09-RE9-daemon-cli.md`](epic-task-sheets/09-RE9-daemon-cli.md) | [`execution-prompts/09-RE9-daemon-cli.md`](execution-prompts/09-RE9-daemon-cli.md) | `RE9` | P1 | M7 | `pending` | `topic/re9-daemon-cli` |
+| 09 | [`epic-task-sheets/09-RE9-daemon-cli.md`](epic-task-sheets/09-RE9-daemon-cli.md) | [`execution-prompts/09-RE9-daemon-cli.md`](execution-prompts/09-RE9-daemon-cli.md) | `RE9` | P1 | M7 | `in-progress` | `topic/re9-daemon-cli` |
 | 10 | [`epic-task-sheets/10-RE10-daemon-ladder-inputs.md`](epic-task-sheets/10-RE10-daemon-ladder-inputs.md) | [`execution-prompts/10-RE10-daemon-ladder-inputs.md`](execution-prompts/10-RE10-daemon-ladder-inputs.md) | `RE10` | P1, P2 | M6 | `merged` | `topic/re10-daemon-ladder-inputs` (deleted) |
 | 11 | [`epic-task-sheets/11-RE11-daemon-runtime-policy.md`](epic-task-sheets/11-RE11-daemon-runtime-policy.md) | [`execution-prompts/11-RE11-daemon-runtime-policy.md`](execution-prompts/11-RE11-daemon-runtime-policy.md) | `RE11` | P1, P2 | M6 | `merged` | `topic/re11-daemon-runtime-policy` (deleted) |
-| 12 | [`epic-task-sheets/12-RE12-control-plane.md`](epic-task-sheets/12-RE12-control-plane.md) | [`execution-prompts/12-RE12-control-plane.md`](execution-prompts/12-RE12-control-plane.md) | `RE12` | P1, P2 | M7 | `in-progress` | `topic/re12-control-plane` |
+| 12 | [`epic-task-sheets/12-RE12-control-plane.md`](epic-task-sheets/12-RE12-control-plane.md) | [`execution-prompts/12-RE12-control-plane.md`](execution-prompts/12-RE12-control-plane.md) | `RE12` | P1, P2 | M7 | `merged` | `topic/re12-control-plane` (deleted) |
 | 13 | [`epic-task-sheets/13-RE13-service-packaging.md`](epic-task-sheets/13-RE13-service-packaging.md) | [`execution-prompts/13-RE13-service-packaging.md`](execution-prompts/13-RE13-service-packaging.md) | `RE13` | P1, P2 | M8 | `pending` | `topic/re13-service-packaging` |
 | 14 | [`epic-task-sheets/14-RE14-parity-cutover.md`](epic-task-sheets/14-RE14-parity-cutover.md) | [`execution-prompts/14-RE14-parity-cutover.md`](execution-prompts/14-RE14-parity-cutover.md) | `RE14` | P1, P2 | M9 | `pending` | `topic/re14-parity-cutover` |
 | 15 | [`epic-task-sheets/15-RE15-release-and-docs.md`](epic-task-sheets/15-RE15-release-and-docs.md) | [`execution-prompts/15-RE15-release-and-docs.md`](execution-prompts/15-RE15-release-and-docs.md) | `RE15` | P1, P2 | M10 | `pending` | `topic/re15-release-and-docs` |
@@ -58,11 +58,11 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE6` | `merged` | [#22](https://github.com/mbuckaway/sagemcom-cli-rs/pull/22) (squash `47acebf`, branch deleted) | `yes` (`RE0`) |
 | `RE7` | `merged` | [#23](https://github.com/mbuckaway/sagemcom-cli-rs/pull/23) (squash `66007db`, branch deleted) | `yes` (`RE3`, `RE4`, `RE6`) |
 | `RE8` | `merged` | [#24](https://github.com/mbuckaway/sagemcom-cli-rs/pull/24) (squash `07a8cdf`, branch deleted) | `yes` (`RE7`) |
-| `RE9` | `pending` | — | `no` (`RE6`, `RE12`) |
+| `RE9` | `in-progress` | `topic/re9-daemon-cli` | `yes` (`RE6`, `RE12`) |
 | `RE10` | `merged` | [#26](https://github.com/mbuckaway/sagemcom-cli-rs/pull/26) (squash `3613238`, branch deleted) | `yes` (`RE0`) |
 | `RE11` | `merged` | [#27](https://github.com/mbuckaway/sagemcom-cli-rs/pull/27) (squash `e0c7bfd`, branch deleted) | `yes` (`RE3`, `RE4`, `RE10`) |
-| `RE12` | `in-progress` | [#28](https://github.com/mbuckaway/sagemcom-cli-rs/pull/28) | `yes` (`RE11`) |
-| `RE13` | `pending` | — | `no` (`RE11`, `RE12`) |
+| `RE12` | `merged` | [#28](https://github.com/mbuckaway/sagemcom-cli-rs/pull/28) (squash `c3de00b`, branch deleted) | `yes` (`RE11`) |
+| `RE13` | `pending` | — | `no` (`RE9` in progress, `RE11`, `RE12`) |
 | `RE14` | `pending` | — | `no` (`RE1`–`RE13`) |
 | `RE15` | `pending` | — | `no` (`RE0`–`RE14`) |
 

@@ -926,6 +926,10 @@ cannot reboot the modem. The next scheduled cycle makes the decision with the re
 graceful drain completes that in-flight response before the server exits, then the socket is
 unlinked and the process exits 0 through the same path as SIGTERM/SIGINT.
 
+The CLI's `sagemcom daemon reboot --dry-run` prints
+`{"dry_run":true,"request":{"method":"POST","path":"/v1/reboot","body":{"confirm":true}}}` and sends
+nothing. Without `--dry-run`, `--yes` is required (exit 6, zero requests).
+
 ### 11.3 Socket path discovery in the CLI
 
 1. `--socket <path>`.
@@ -1043,6 +1047,10 @@ Mapping from `ApiError`:
 - Clap usage errors → 2.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
+- The `sagemcom daemon` group: a 400 from the daemon is `usage` (2) with type `validation`; every
+  other status (403/409/500/502) is `router` (4) with the daemon's own error type
+  (`forbidden`/`busy`/`cap`/`internal`/`modem`); an unreachable or missing socket is `network` (5).
+  A 409 from `check-now` is not retried.
 
 Errors go to stderr as compact JSON `{"error":{"type":"…","message":"…"}}` (`output.py:141-142`),
 with ASCII escaping.

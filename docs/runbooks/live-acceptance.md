@@ -27,8 +27,8 @@ The repo's tests prove the request shape and the response parsing with a mock cl
 (`-P functional: test_cli_system_reboot_with_yes_sends_one_reboot_action`,
 `test_cli_system_reboot_without_yes_exits_six_and_sends_nothing`, and
 `test_cli_system_reboot_dry_run_matches_rt06_bytes_and_sends_nothing`) run against the loopback fake
-modem; the daemon's `-P integration: control_reboot_requires_confirm` is **RE12-planned** and does not
-exist yet. None of the current in-gate tests opens a connection to the real modem. The `--dry-run`
+modem; the daemon's `control_reboot_requires_confirm` exists from RE12 and uses a mock client, never
+a live modem. None of the current in-gate tests opens a connection to the real modem. The `--dry-run`
 capture proves the action shape only; it sends nothing.
 
 This test drops the link. It cannot run in CI, it cannot be automated, and it cannot be delegated.
