@@ -46,7 +46,6 @@ jobs:
         run: cargo test --doc --workspace --locked
 
   unit:
-    if: false  # RE15 negative proof: a skipped heavy job must fail the aggregator
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
