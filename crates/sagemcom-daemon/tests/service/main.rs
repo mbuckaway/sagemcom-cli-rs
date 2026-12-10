@@ -127,7 +127,7 @@ fn assert_exec(body: &str, binary: &Path, _config: &Path) {
     assert!(body.contains("<string>--config</string>"));
 }
 
-/// Assert the unit's ExecStart carries the resolved binary and config.
+/// Assert the unit's `ExecStart` carries the resolved binary and config.
 #[cfg(not(target_os = "macos"))]
 fn assert_exec(body: &str, binary: &Path, config: &Path) {
     assert!(body.contains(&format!(
