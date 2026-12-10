@@ -7,7 +7,7 @@
 | Milestone | `M7` |
 | Size | S (5 tasks) |
 | Owner role(s) | `tdd-rust-writer` |
-| Status | `in-progress` |
+| Status | `merged` |
 | Topic branch | `topic/re9-daemon-cli` |
 | Plan refs | `PROJECTPLAN.md` §2.1–§2.2 (RE9 depends on RE12), §3 RE9, §4 RE9, §4.0 (`RFR-35`, `RFR-70`, `RFR-7`); `PARITY.md` §6.5; `DESIGN.md` §11.2–§11.3 |
 

@@ -45,8 +45,8 @@ the modem.
 
 | Item | macOS | Linux |
 |---|---|---|
-| CLI binary | `/usr/local/bin/sagemcom` (pkg) or `$PREFIX/bin/sagemcom` (tarball) | `/usr/bin/sagemcom` |
-| Daemon binary | `/usr/local/bin/sagemcom-daemon` (pkg) or `$PREFIX/bin/sagemcom-daemon` | `/usr/bin/sagemcom-daemon` |
+| CLI binary | `/usr/local/bin/sagemcom` | `/usr/bin/sagemcom` |
+| Daemon binary | `/usr/local/bin/sagemcom-daemon` | `/usr/bin/sagemcom-daemon` |
 | LaunchAgent template | `/usr/local/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in` | — |
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
 | Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
@@ -77,16 +77,8 @@ sagemcom --version
 sagemcom-daemon --version
 ```
 
-From the tarball (no sudo):
-
-```sh
-tar -xzf sagemcom-${V}-aarch64-apple-darwin.tar.gz
-./install.sh --prefix "$HOME/.local"
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-From a local build (no package needed; use this for the operator acceptance before RE15 ships
-packages):
+From a local build (no package needed; use this for the operator acceptance before a release is
+published):
 
 ```sh
 cargo build --release
@@ -295,9 +287,6 @@ sudo rm -rf /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon /usr/local/sh
 sudo pkgutil --forget com.mbuckaway.sagemcom
 # optional: rm -rf ~/.config/sagemcom ~/Library/Logs/sagemcom-daemon.*.log
 ```
-
-Tarball install: `sagemcom-daemon uninstall`, then remove `$PREFIX/bin/sagemcom*` and
-`$PREFIX/share/sagemcom`.
 
 Linux:
 

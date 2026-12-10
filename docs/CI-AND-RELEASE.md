@@ -1,10 +1,12 @@
 # CI-AND-RELEASE.md — the gate, the pipeline, and the packaging
 
-Status: **specification for workflows that do not exist yet.** The repository is documentation-only
-today: there is no `Cargo.toml`, no `crates/`, no `.github/workflows/`, and no `scripts/`. The gate
-workflow lands with the first code PR (epic A); the release workflow lands with epic G (`DESIGN.md`
-§16.1). Every workflow, job, context, label, secret and command below is written so that it can be
-copied into that PR; nothing here claims a pipeline that is already running.
+Status: **the gate contract plus the current-tree record.** `Cargo.toml`, `crates/`, `scripts/`,
+`docs/runbooks/` and all three workflows exist. `.github/workflows/gate.yml` runs eight jobs (`lint`,
+`docs`, `unit`, `coverage`, `secret-scan`, `supply-chain`, `msrv`, `drift`) plus `gate-success`.
+`.github/workflows/kani.yml` and `.github/workflows/release.yml` are committed, and
+`scripts/validate-rust.sh` exists. Every workflow, job, context, label, secret and command below
+describes the committed tree. Where this document and a committed workflow disagree, the workflow
+file wins and this document is corrected in the same PR.
 
 Authority: `ARCHITECTURE.md` (crates, deployment, ADR-001…ADR-010), `DESIGN.md` (manifests, daemon,
 control plane, testing), `PARITY.md` (cutover gate and the test names the gate must carry), `PINS.md`
@@ -26,10 +28,11 @@ These are non-negotiables. A PR that weakens one is rejected on sight.
 2. **The gate is the merge gate.** The required status context is exactly the aggregator job name
    `Gate success` (§5). There is no second, softer gate behind it, and no required context that a
    skipped job can satisfy.
-3. **A green check with nothing run is a failure.** Every gate job asserts a non-zero test count
-   before running, and the aggregator fails on `skipped` and `cancelled` as well as `failure`.
-   Trigger-level `paths:`/`paths-ignore:` filters are banned: they can prevent a required context
-   from being created at all.
+3. **A green check with nothing run is a failure.** The `unit` and `coverage` jobs assert a
+   non-zero test count before running; `secret-scan`, `drift` and the remaining jobs fail closed on
+   their own missing inputs, and the aggregator fails on `skipped` and `cancelled` as well as
+   `failure`. Trigger-level `paths:`/`paths-ignore:` filters are banned: they can prevent a required
+   context from being created at all.
 4. **Never tag a red commit.** The release guard asserts that the tag's commit is an ancestor of
    `origin/main`, that the full gate is green on that commit, and that the operator's live
    acceptance was recorded for that exact SHA (§8).
@@ -51,7 +54,7 @@ These are non-negotiables. A PR that weakens one is rejected on sight.
 
 | Platform | Triple | Artifact |
 |---|---|---|
-| macOS 14+, Apple Silicon only | `aarch64-apple-darwin` | `.pkg`, `.tar.gz` |
+| macOS, Apple Silicon only | `aarch64-apple-darwin` | `.pkg`, `.dmg` |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `.deb` (`arm64`) |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` (`amd64`) |
 
@@ -63,21 +66,21 @@ time rather than failing at exec time.
 
 | Use | Label | Assertion before any build |
 |---|---|---|
-| Gate, guards, integrity, publish, promote | `ubuntu-24.04` | `uname -m` = `x86_64` |
-| macOS package and round-trip | `macos-14` | `test "$(uname -m)" = arm64` |
+| Gate, guards, integrity, publish, promote | `ubuntu-24.04` | — (no build) |
+| macOS package and round-trip | `macos-15` | `test "$(uname -m)" = arm64` |
 | Linux x86 `.deb` | `ubuntu-24.04` | `dpkg --print-architecture` = `amd64` |
 | Linux arm64 `.deb` | `ubuntu-24.04-arm` | `dpkg --print-architecture` = `arm64` |
 
 Rules:
 
 - Never `ubuntu-latest`, `macos-latest`, or any floating label. Never bare `self-hosted`.
-- `macos-14` is the Apple-Silicon image on a public repository (`GROUND.md` records this repo as
+- `macos-15` is the Apple-Silicon image on a public repository (`docs/GROUND.md` records this repo as
   public). The job asserts `uname -m = arm64` and fails loudly if the label resolves to an Intel
   image, so a visibility or label change cannot silently ship x86 bytes. An x86 build that reaches
-  `pkgbuild` is a broken release, not a slow one.
+  `pkgbuild` is a broken release, not a slow one. GitHub retired `macos-14` on 2026-11-02.
 - **OPEN:** confirm that the `ubuntu-24.04-arm` GitHub-hosted label is enabled for this account
-  before epic G. If it is not, the fallback is a self-hosted runner declaring the full set
-  `[self-hosted, linux, ARM64]`; the job id, commands and assertions do not change.
+  before the first release. If it is not, the fallback is a self-hosted runner declaring the full set
+  `[self-hosted, linux, ARM64]`. The job id, commands and assertions do not change.
 - No matrix `include:` entry may carry a floating image tag.
 
 ### 2.3 Pinned tools
@@ -88,21 +91,21 @@ this table in the same PR.
 
 | Tool | Pin | Source |
 |---|---|---|
-| Rust channel | `stable`, profile `minimal`, components `rustfmt`, `clippy`, `llvm-tools` | RS toolchain rule; `rust-toolchain.toml` |
+| Rust channel | `1.100.1` (pinned by `rust-toolchain.toml`), components `rustfmt`, `clippy`; `llvm-tools` installed by the coverage job | RS toolchain rule; `rust-toolchain.toml` |
 | Rust MSRV | `1.88` (`rust-version` in `[workspace.package]`) | `DESIGN.md` §2 |
-| Dated nightly (coverage, Kani) | `nightly-2026-11-05` | vendored tool table, Trial T0 |
+| Dated nightly (coverage) | `nightly-2026-11-05` | vendored tool table, Trial T0 |
 | `cargo-nextest` | `0.9.152` | vendored tool table; matches `gate.yml` |
 | `cargo-llvm-cov` | `0.9.2` | vendored tool table; matches `gate.yml` |
 | `cargo-hack` | `0.6.46` | vendored tool table |
-| `cargo-deny` | `0.20.2` | vendored tool table |
-| `cargo-machete` | `0.9.2` | vendored tool table |
-| `cargo-audit` | `0.22.2` | vendored tool table |
-| `kani-verifier` | `0.67.0` | vendored tool table |
-| `gitleaks` | `8.30.1` | `rivercrossing-rs` gate precedent |
-| `jq` | `1.7` | vendored tool table |
-| `minisign` | distro package; version printed by the job | `OPEN: record the exact minisign version at the first release in this table` |
-| `cargo-deb` | `vars.CARGO_DEB_VERSION`, semver-asserted by `prepare` | `OPEN: choose the version at epic G` |
-| Linux build image | `vars.BUILD_IMAGE_UBUNTU` = `ubuntu:22.04@sha256:<64 hex>` | `OPEN: record the digest at epic G; the guard rejects a tag without a digest` |
+| `cargo-deny` | `0.22.0` | vendored tool table; matches `gate.yml` |
+| `cargo-machete` | `0.10.1` | vendored tool table; matches `gate.yml` |
+| `cargo-audit` | `0.23.0` | vendored tool table; matches `gate.yml` |
+| `kani-verifier` | `0.68.0` | vendored tool table; matches `kani.yml` |
+| `gitleaks` | `8.30.1` | `rivercrossing-rs` gate precedent; matches `gate.yml` |
+| `jq` | `1.7` | runner image (1.7.1 on `ubuntu-24.04`); no job installs it |
+| `minisign` | distro package (`0.11` on Ubuntu 24.04, `2.x` via Homebrew) | `OPEN: record the exact minisign version at the first release in this table` |
+| `cargo-deb` | `vars.CARGO_DEB_VERSION`, semver-asserted by `prepare` | `OPEN: choose the version and record it here` |
+| Linux build image | `vars.BUILD_IMAGE_UBUNTU` = `ubuntu:22.04@sha256:<64 hex>` | `OPEN: record the digest; the guard rejects a tag without a digest` |
 
 Install tool versions explicitly (`cargo install --locked --version` or the pinned install action).
 A floating `cargo install cargo-nextest` is the same defect as `ubuntu-latest`.
@@ -115,7 +118,7 @@ Three workflows. Only `gate.yml` is a required context.
 
 | Workflow | Path | Trigger | Jobs (in order) | Runner | Required context |
 |---|---|---|---|---|---|
-| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → **`gate-success`** | `ubuntu-24.04` | **`Gate success`** (job id `gate-success`) |
+| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → `secret-scan` → `supply-chain` → `msrv` → `drift` → **`gate-success`** | `ubuntu-24.04` | **`Gate success`** (job id `gate-success`) |
 | Kani | `.github/workflows/kani.yml` | `schedule` (weekly), `workflow_dispatch` | `kani` | `ubuntu-24.04` | no (scheduled lane) |
 | Release | `.github/workflows/release.yml` | `push: tags: ["v*"]`, `workflow_dispatch` (inputs `version`, `ref`) | `prepare` → `build-macos` → `build-linux` (matrix) → `integrity` → `publish` → `roundtrip-macos` → `roundtrip-deb` (matrix) → `promote` | see §6 | no (release jobs are not required contexts) |
 
@@ -125,13 +128,12 @@ Notes that prevent a false green:
   cheaper than a required context that never appears.
 - `gate-success` runs `if: always()` and `needs:` every other gate job. It fails if any needed job is
   `failure`, `skipped` or `cancelled`; it passes only when all are `success`.
-- The committed `gate.yml` has exactly five jobs: `lint`, `docs`, `unit`, `coverage`, `gate-success`.
-  `secret-scan`, `supply-chain`, `msrv` and `drift` (§4.1, §4.6–§4.8) are **planned** and owned by
-  RE15; they are specified so they can be built, not because they exist.
+- The committed `gate.yml` has eight gate jobs: `lint`, `docs`, `unit`, `coverage`, `secret-scan`,
+  `supply-chain`, `msrv` and `drift`. Each one is a required dependency of `gate-success`.
 - Kani is a scheduled lane, not a merge gate (`DESIGN.md` §15.2). Adding it to the required
-  contexts would make a nightly-only tool a merge blocker; do not. The lane is planned for RE15;
-  `.github/workflows/kani.yml` does not exist in the repository yet (only `gate.yml` is committed),
-  so the Kani row above is a planned workflow, not a present one.
+  contexts would make a weekly-only check a merge blocker; do not. `.github/workflows/kani.yml` runs
+  weekly (`cron: '17 4 * * 1'`) and on `workflow_dispatch`, and it verifies
+  `cargo kani -p sagemcom-daemon`. It is not a required context.
 - The release workflow has no aggregator and no required context. A release is green only when
   `promote` (which needs `roundtrip-macos` and `roundtrip-deb`) is green — a green `publish` is not
   a release, for the same reason a green `deploy` is not proof in `rules/runner-fleet.md`.
@@ -142,54 +144,82 @@ Notes that prevent a false green:
 gate-success:
   name: Gate success
   if: always()
-  needs: [lint, docs, unit, coverage]
+  needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift]
   runs-on: ubuntu-24.04
+  env:
+    NEEDS: ${{ toJSON(needs) }}
   steps:
     - name: Assert every gate job succeeded
-      env:
-        RESULTS: ${{ join(needs.*.result, ' ') }}
       run: |
-        printf 'needs results: %s\n' "$RESULTS"
-        case "$RESULTS" in
-          "success success success success") ;;
-          *) echo "a gate job did not succeed; refusing to report green" >&2; exit 1 ;;
-        esac
+        if echo "$NEEDS" | jq -e 'length == 8 and all(.[]; .result == "success")'; then
+          echo 'all 8 gate jobs succeeded'
+        else
+          echo 'a gate job did not succeed; refusing to report green' >&2
+          printf '%s\n' "$NEEDS" >&2
+          exit 1
+        fi
 ```
 
-The check is deliberately a whitelist: a new job added to `needs:` without being added to the case
-pattern fails the aggregator until the pattern is updated. (The writer may implement the same rule
-with `jq` over a JSON list; the observable behaviour is what this document fixes.)
+The check asserts `length == 8` and that every result is `success`, over `toJSON(needs)`. A new job
+added to `needs:` without raising the count fails the aggregator until the count is updated.
 
 ---
 
 ## 4. The gate — ordered steps
 
-Each numbered group is one job in `gate.yml`. The committed workflow has `lint`, `docs`, `unit`,
-`coverage` and `gate-success`; groups 4.1, 4.6, 4.7 and 4.8 are **planned for RE15** and are not
-present yet. Every command runs from the workspace root with `--locked`. The order is the order of
-feedback, not a dependency chain; jobs may run in parallel except where `needs:` is shown.
+Each numbered group is one job in `gate.yml`. The committed workflow has all eight gate jobs named
+below plus `gate-success`. Every command runs from the workspace root. Every command that accepts
+`--locked` uses it. `cargo audit` rejects the flag, and `cargo machete` does not take it. The order is
+the order of feedback, not a dependency chain; jobs may run in parallel except where `needs:` is
+shown.
 
-### 4.1 `secret-scan` (planned — RE15)
+### 4.1 `secret-scan`
 
 ```sh
+workdir="$RUNNER_TEMP/gitleaks"
+mkdir -p "$workdir"
+base='https://github.com/gitleaks/gitleaks/releases/download/v8.30.1'
+curl -fsSL -o "$workdir/gitleaks_8.30.1_linux_x64.tar.gz" \
+  "$base/gitleaks_8.30.1_linux_x64.tar.gz"
+curl -fsSL -o "$workdir/gitleaks_8.30.1_checksums.txt" \
+  "$base/gitleaks_8.30.1_checksums.txt"
+cd "$workdir" || exit 1
+grep -F 'gitleaks_8.30.1_linux_x64.tar.gz' \
+  gitleaks_8.30.1_checksums.txt | sha256sum -c -
+tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+cd "$GITHUB_WORKSPACE"
 gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 ```
 
-Checkout uses `fetch-depth: 0` so the scan covers history, not only `HEAD`. `.gitleaks.toml` exists
-(`title = "sagemcom-cli-rs"`, `useDefault = true`). A finding is a failure; never add a baseline
-entry to clear a real secret — rotate it.
+Checkout uses `fetch-depth: 0` so the scan covers history, not only `HEAD`. The install downloads the
+pinned tarball and checks it against the published checksums file before it installs the binary.
+`.gitleaks.toml` exists (`title = "sagemcom-cli-rs"`, `useDefault = true`). A finding is a failure;
+never add a baseline entry to clear a real secret — rotate it.
 
 ### 4.2 `lint`
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+if grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/; then
+  echo 'live-reboot identifier found under crates/; PARITY.md §8 item 10 forbids it' >&2
+  exit 1
+else
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    echo "live-reboot grep failed with status $status" >&2
+    exit "$status"
+  fi
+fi
 ```
 
 `--keep-going` reports every crate's lint in one run. The workspace lint block is the one in
 `CODINGSTANDARDS-RUST.md` (`unsafe_code`, `unwrap_used`, `expect_used`, `panic`, `todo`,
-`unimplemented`, `indexing_slicing`, `print_stdout`, `print_stderr`, `dbg_macro`, …); `-D warnings`
-turns any unfulfilled `#[expect]` into a failure, which is the point.
+`unimplemented`, `indexing_slicing`, `print_stdout`, `print_stderr`, `dbg_macro`, …). `-D warnings`
+turns any unfulfilled `#[expect]` into a failure, which is the point. The last step is a fail-closed
+live-reboot guard: grep status 0 (a match) fails, status 1 (no match) passes, and any other status
+also fails.
 
 Do **not** set `CARGO_BUILD_WARNINGS=deny`: it exists only on Cargo ≥ 1.97 and this workspace's MSRV
 is 1.88, where it silently no-ops (`rules/porting-python-to-rust.md` §8).
@@ -207,14 +237,13 @@ A broken intra-doc link is a failure; a failing doctest is a failure.
 
 ```sh
 cargo nextest list -P unit --locked --message-format json > "$RUNNER_TEMP/unit-list.json"
-count=$(jq '[."rust-suites"[].testcases | length] | add // 0' "$RUNNER_TEMP/unit-list.json")
-test "$count" -gt 0          # a run that matched zero tests is a FAILURE
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "$RUNNER_TEMP/unit-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
 ```
 
 `.config/nextest.toml` must define `[profile.unit]` with an explicit filter and a default profile
-that selects nothing (RS "test categories"). A typo in the profile filter therefore produces
-`count = 0` and a red job, not a green empty run.
+that selects nothing (RS "test categories"). A typo in the profile filter therefore produces a zero
+count and a red job, not a green empty run.
 
 The `unit` gate job runs the **unit** category only. The coverage job also instruments the
 functional suite, because the CLI dispatch and handlers are `kind(test)` tests, so one merged
@@ -223,17 +252,21 @@ report measures them without excluding code. The other suites are scheduled in �
 ### 4.5 `coverage` (90 % line **and** 90 % branch)
 
 ```sh
-cargo +nightly-2026-11-05 llvm-cov clean --workspace
-cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+cargo llvm-cov clean --workspace
+cargo llvm-cov nextest --no-report -P unit --locked --branch \
   --ignore-filename-regex 'src/main\.rs$'
-cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+cargo llvm-cov nextest --no-report -P functional --locked --branch \
   --ignore-filename-regex 'src/main\.rs$'
-cargo +nightly-2026-11-05 llvm-cov report --branch --json \
+cargo llvm-cov report --branch --json \
+  --ignore-filename-regex 'src/main\.rs$' \
   --output-path target/llvm-cov.json
 jq -e '.data[0].totals.lines.percent   >= 90
    and .data[0].totals.branches.percent >= 90
    and .data[0].totals.branches.count > 0' target/llvm-cov.json
 ```
+
+The job sets `RUSTUP_TOOLCHAIN: nightly-2026-11-05` and installs that toolchain with the `llvm-tools`
+component, so every `cargo llvm-cov` call uses the dated nightly.
 
 Rules:
 
@@ -265,8 +298,9 @@ cargo machete
   `deny.toml` `skip` entry needs a reason; a ban on a transitive dependency is a `skip`, not a red
   gate.
 - `cargo machete` runs **without** `--with-metadata` (the flag may modify `Cargo.lock`).
-- `cargo audit` is required by the vendored standard. Network access to the RustSec database is
-  expected; a network failure is a red job, not a skip.
+- `cargo audit` is required by the vendored standard. It runs without `--locked`, because
+  cargo-audit 0.23 rejects the flag. Network access to the RustSec database is expected; a network
+  failure is a red job, not a skip.
 
 ### 4.7 `msrv`
 
@@ -280,25 +314,39 @@ that toolchain on first use.
 
 ### 4.8 `drift`
 
+The job installs `cargo-nextest@0.9.152` with the pinned install action, then runs:
+
+```sh
+bash scripts/fixtures-verify.sh
+bash scripts/parity-tests-verify.sh --check
+if grep -RIn --exclude-dir=target -E '#\[[[:space:]]*ignore\b|autotests *= *false|required-features *=' crates/; then
+  echo 'skip marker found under crates/; the gate does not accept a skipped test' >&2
+  exit 1
+else
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    echo "no-skip guard grep failed with status $status" >&2
+    exit "$status"
+  fi
+fi
+```
+
 | Gate | Command | What it proves |
 |---|---|---|
-| Fixture integrity | `scripts/fixtures-verify.sh` | Every committed fixture's SHA-256 matches `fixtures/python-sagemcom-api/manifest.json`, and the manifest's recorded oracle pins equal `docs/PINS.md` |
-| Parity-test presence | `scripts/parity-tests-verify.sh` | Every test named by a `match`/`fixed` row in `docs/PARITY.md` exists in `cargo nextest list -P <profile>`; `unverified` rows are counted and reported, not enforced |
-| No skips | `! rg -n '#\[ignore\]|autotests *= *false|required-features *=' crates/` | No test is removed from the run while the run still passes |
+| Fixture integrity | `bash scripts/fixtures-verify.sh` | Every committed fixture's SHA-256 matches `fixtures/python-sagemcom-api/manifest.json`, and the manifest's recorded oracle pins equal `docs/PINS.md` |
+| Parity-test presence | `bash scripts/parity-tests-verify.sh --check` | Every test named by a `match`/`fixed` row in `docs/PARITY.md` exists in `cargo nextest list -P <profile>`; `unverified` rows are counted and reported, not enforced |
+| No skips | fail-closed `grep` over `crates/` (see the command block) | No test is removed from the run while the run still passes |
 
 `ids-drift` and a generated registry do not apply: this repo has no UI control-name registry and no
 generated artifact other than the fixture manifest. That absence is stated so a reader does not
 hunt for a gate that was never meant to exist.
 
-`fixtures-verify.sh` and `parity-tests-verify.sh` are run in the local release gate from RE14; the
-committed `gate.yml` does not yet run them in CI. RT123 (RE15) adds the `drift` job that wires both
-in. `manifest.json` records all 90 fixtures (11 oracle + 78 synthesized + 1 live-readonly;
-`PARITY.md` §5.1, §8 item 2), so the script verifies them offline; a new fixture must land with its
-manifest entry in the same PR.
+`manifest.json` records all 90 fixtures (11 oracle + 78 synthesized + 1 live-readonly;
+`PARITY.md` §5.1, §8 item 2), so the script verifies them offline. A new fixture must land with its
+manifest entry in the same PR. The committed `drift` job runs both scripts in CI.
 
-`parity-tests-verify.sh` is delivered by RE14 and wired into the `drift` job by RT123; it reads the
-row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from
-`cargo nextest list -P <profile>` is a red check.
+`scripts/parity-tests-verify.sh --check` reads the row's declared profile from `docs/PARITY.md`, so a
+`match`/`fixed` row whose test is absent from `cargo nextest list -P <profile>` is a red check.
 
 ### 4.9 Suites outside the merge gate
 
@@ -310,16 +358,17 @@ release gates; `DESIGN.md` §15.3 now states the same schedule (the former confl
 | Profile | Where it runs | Command |
 |---|---|---|
 | `unit` | merge gate, `coverage` | `cargo nextest run -P unit --locked` |
-| `functional` | release gate, run locally by the operator or an agent (fake modem, no hardware) | `cargo nextest run -P functional --locked --no-fail-fast` |
+| `functional` | merge gate in `coverage`, and release gate run locally by the operator or an agent (fake modem, no hardware) | `cargo nextest run -P functional --locked --no-fail-fast` |
 | `integration` | release gate, run locally (real UDS/loopback, no modem) | `cargo nextest run -P integration --locked --no-fail-fast` |
 | `smoke` | operator only, live hardware; never CI | `cargo nextest run -P smoke --locked` — the profile is `kind(test)`, the same functional/integration set; no operator live test exists |
 
 "Release gate" means the pre-tag checklist in `docs/runbooks/release.md` requires the functional and
 integration suites green on the candidate SHA. It does not mean a GitHub Actions job. The owner
-decision is recorded in §13: keep the unit-only merge gate and `DESIGN.md` §15.3 now agrees; a later
-integration job would be a new job plus this table — not a silent edit. The `integration` and
-`functional` nextest profiles are run locally and recorded in the PR body; the CI merge gate remains
-the `unit` profile plus `coverage`.
+decision is recorded in §13: the `unit` job is unit-only, and the `coverage` job instruments the
+functional profile into the same report. `DESIGN.md` §15.3 now agrees. A later standalone integration
+job would be a new job plus this table — not a silent edit. The standalone `integration` and
+`functional` nextest runs are local release gates and are recorded in the PR body. The CI merge gate
+remains the `unit` job plus `coverage`.
 
 ---
 
@@ -333,15 +382,17 @@ Exactly one required context:
 
 The protection rule matches the **string**, not the file. Renaming the job or the workflow without
 updating branch protection is how a required check stops being required: GitHub keeps waiting for a
-context that will never be created, and no PR can merge. The rule:
+context that will never be created, and no PR can merge. Branch protection is currently unset on
+`main`. Turning it on is an operator action, run once after the first gate run has produced the
+context. The rule:
 
 - `main` requires a pull request, zero approving reviews (owner is the only reviewer today),
   squash-merge only, delete-branch-after-merge, and the status check `Gate success` with
   `strict: true` (branch must be up to date).
 - Apply the protection **after** the first gate run has produced the context. Enabling a required
   check for a context that does not exist yet blocks every PR.
-- Never add a second required context without adding it to `gate-success`'s `needs:` and its
-  whitelist. Never mark `gate-success` itself optional.
+- Never add a second required context without adding it to `gate-success`'s `needs:` and raising
+  its `length == 8` count. Never mark `gate-success` itself optional.
 
 `gh` form (run by the repo owner once, after the first gate run):
 
@@ -394,8 +445,9 @@ on:
 
 - A tag push publishes.
 - A dispatch **rehearses**: it requires `version` and `ref`, asserts the root version equals the
-  input and `ref` is on `main`, builds and verifies every artifact, and **publishes nothing**. The
-  `publish`, `promote` and round-trip jobs are gated on `startsWith(github.ref, 'refs/tags/v')`.
+  input and `ref` is on `main`, builds and signs every artifact, and **publishes nothing**. The
+  install round-trips are tag-only, so a dispatch proves the builds and `integrity`, not installation.
+  The `publish`, `promote` and round-trip jobs are gated on `startsWith(github.ref, 'refs/tags/v')`.
   A dispatch run is not a release and leaves no version record.
 - `concurrency: { group: "release-${{ github.ref_name }}", cancel-in-progress: false }` — a re-run of
   the same tag must queue, never race.
@@ -407,49 +459,44 @@ carries `version.workspace = true`; reading a leaf crate yields the literal `tru
 is why the guard reads the root.
 
 ```sh
-# A tag publishes; a dispatch rehearses. Both resolve to a version and a commit.
 if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
   tag="${GITHUB_REF_NAME#v}"
-  commit="$GITHUB_SHA"
+  commit="${GITHUB_SHA}"
 else
-  tag="${{ inputs.version }}"
-  commit="$(git rev-parse --verify "${{ inputs.ref }}^{commit}")"
+  tag="$INPUT_VERSION"
+  commit="$(git rev-parse --verify "${INPUT_REF}^{commit}")"
 fi
-printf '%s' "$tag" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 
-# 1. The root manifest is the source of truth.
-root_version=$(cargo metadata --no-deps --format-version 1 \
-  | jq -r '.packages | map(.version) | unique | if length == 1 then .[0] else empty end')
-test -n "$root_version"
-test "$tag" = "$root_version"
-
-# 2. No member declares a version of its own (all inherit).
-! git grep -nE '^version *=' -- 'crates/*/Cargo.toml'
-
-# 3. The commit is on main.
+# The guard never fetches, so give it the remote main ref first.
 git fetch --no-tags origin main:refs/remotes/origin/main
-git merge-base --is-ancestor "$commit" origin/main
+bash scripts/release-guard.sh --tag "$tag" --commit "$commit"
 
-# 4. The full gate is green on that exact commit.
-gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
-  --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0' \
-  | grep -qx true
+# The full gate must be green on this exact commit.
+test "$(gh api \
+  "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
+  --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
 
-# 5. A tag release requires the operator's live reboot acceptance for this exact commit (§8).
-#    A dispatch publishes nothing, so it does not require acceptance.
+# A tag publishes, so it needs the operator's live acceptance for this commit.
+# A dispatch is a rehearsal and publishes nothing.
 if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
   test -n "${LIVE_ACCEPTANCE_SHA:-}"
   test "$LIVE_ACCEPTANCE_SHA" = "$commit"
 fi
+
+# Reject an unpinned image and an empty cargo-deb version before any build.
+printf '%s' "$BUILD_IMAGE_UBUNTU" | grep -Eqx 'ubuntu:22\.04@sha256:[0-9a-f]{64}'
+printf '%s' "$CARGO_DEB_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 ```
 
 The `prepare` job declares `permissions: { contents: read, checks: read }`, checks out with
 `fetch-depth: 0` (a shallow clone cannot prove ancestry), and runs with
-`GH_TOKEN: ${{ github.token }}` in the environment so `gh` can read the check runs. Steps 1–2 fail on
-a version mismatch (tag vs root, or `inputs.version` vs root). Step 3 fails if the commit is not on
-`main`. Step 4 fails if the merge commit never ran the gate. Step 5 fails before any build if the
-operator has not run the disruptive test for the commit being tagged. A dispatch run is a rehearsal:
-it takes the version from the input, publishes nothing, and does not require acceptance.
+`GH_TOKEN: ${{ github.token }}` in the environment so `gh` can read the check runs.
+`scripts/release-guard.sh` checks that the tag is semver, that it equals the root
+`[workspace.package] version`, that no member crate declares a literal `version`, and that the commit
+is an ancestor of `origin/main`. The check-run lookup fails if the merge commit never ran the gate.
+The live-acceptance check fails before any build if the operator has not run the disruptive test for
+the commit being tagged. A dispatch run is a rehearsal: it takes the version from the input, publishes
+nothing, and does not require acceptance.
 
 Never rewrite `Cargo.toml`/`Cargo.lock` at tag time. A release must be reproducible from the committed
 source; rewriting the manifest makes the tag and the source disagree.
@@ -457,46 +504,55 @@ source; rewriting the manifest makes the tag and the source disagree.
 `prepare` exports the derived values once, so no later job parses the tag:
 
 ```sh
-base="${tag%%-*}"                       # 1.0.0-rc.1 -> 1.0.0
-pkg_version="$base"                     # Installer receipt version (numeric core)
-deb_version="${tag/-/\~}"               # 1.0.0-rc.1 -> 1.0.0~rc.1
-prerelease=false; [ "$tag" != "$base" ] && prerelease=true
-printf 'version=%s\npkg_version=%s\ndeb_version=%s\nprerelease=%s\n' \
-  "$tag" "$pkg_version" "$deb_version" "$prerelease" >> "$GITHUB_OUTPUT"
+base="${tag%%-*}"
+pkg_version="$base"
+deb_version="${tag/-/\~}"
+prerelease=false
+if [ "$tag" != "$base" ]; then
+  prerelease=true
+fi
+
+{
+  printf 'version=%s\n' "$tag"
+  printf 'pkg_version=%s\n' "$pkg_version"
+  printf 'deb_version=%s\n' "$deb_version"
+  printf 'prerelease=%s\n' "$prerelease"
+} >> "$GITHUB_OUTPUT"
 ```
 
-It also asserts the pinned build image before any build:
+The same step rejects an unpinned image tag (`ubuntu:22.04`) or an empty `cargo-deb` version before
+any build, not in the build.
 
-```sh
-printf '%s' "$BUILD_IMAGE_UBUNTU" | grep -Eqx 'ubuntu:22\.04@sha256:[0-9a-f]{64}'
-printf '%s' "$CARGO_DEB_VERSION"  | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
-```
+### 6.3 Build — macOS (`macos-15`)
 
-An unpinned image tag (`ubuntu:22.04`) or an empty `cargo-deb` version fails here, not in the build.
-
-### 6.3 Build — macOS (`macos-14`)
-
-Artifacts: `sagemcom-<version>.pkg`, `sagemcom-<version>-aarch64-apple-darwin.tar.gz`.
+Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
 
 1. `test "$(uname -m)" = arm64`.
 2. `cargo build --release --locked -p sagemcom-cli -p sagemcom-daemon`.
-3. Smoke: `./target/release/sagemcom --version | grep -Fx "sagemcom ${VERSION}"` (same for
-   `sagemcom-daemon`). The exact format is clap's `<bin> <version>`; if it differs, fix the CLI, not
-   the guard.
-4. Stage `dist/pkgroot/usr/local/bin/{sagemcom,sagemcom-daemon}` (755) and
-   `dist/pkgroot/usr/local/share/sagemcom/packaging/…` (644).
-5. `codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION_IDENTITY"` on
+3. `codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION_IDENTITY"` on
    **each binary before packaging**.
-6. Product archive with `Distribution.xml` (`hostArchitectures="arm64"`), assembled with
-   `productbuild --distribution … --package-path dist`, signed with
-   `productsign --sign "$DEVELOPER_ID_INSTALLER_IDENTITY"`. The receipt version is `PKG_VERSION`, not
-   the SemVer string (Installer does not order a hyphenated version; `rules` §4).
-7. `xcrun notarytool submit … --key "$ASC_PRIVATE_KEY_PATH" --key-id "$APPSTORE_API_KEY_ID"
-   --issuer "$APPSTORE_API_ISSUER_ID" --wait`, then `xcrun stapler staple`.
-8. Verify before upload: `pkgutil --check-signature`, `spctl --assess --type install`, and
-   `pkgutil --expand-full` to assert `hostArchitectures="arm64"` and the payload paths.
-9. Tarball: `tar --format=ustar -czf` over `bin/`, `share/sagemcom/packaging/`, `install.sh`,
-   `README.txt`; root the archive at the version, not at the checkout path.
+4. Stage `dist/pkgroot`:
+   - `usr/local/bin/{sagemcom,sagemcom-daemon}` (0755)
+   - `usr/local/share/sagemcom/packaging/{com.mbuckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
+   - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
+5. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
+   --install-location / dist/sagemcom-component.pkg`, then
+   `productbuild --distribution packaging/Distribution.xml --package-path dist
+   dist/sagemcom-unsigned.pkg`, then
+   `productsign --sign "$DEVELOPER_ID_INSTALLER_IDENTITY" dist/sagemcom-unsigned.pkg
+   "dist/sagemcom-${VERSION}.pkg"`. The product archive uses `Distribution.xml`
+   (`hostArchitectures="arm64"`), so an Intel Mac is refused at install time. The receipt version is
+   `PKG_VERSION`, not the SemVer string (Installer does not order a hyphenated version; `rules` §4).
+6. Notarize and staple the pkg: `xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg"
+   --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPSTORE_API_KEY_ID"
+   --issuer "$APPSTORE_API_ISSUER_ID" --wait`, then
+   `xcrun stapler staple "dist/sagemcom-${VERSION}.pkg"`.
+7. Build the dmg with `hdiutil create -volname "sagemcom ${VERSION}" -srcfolder dist/dmg -ov
+   -format UDZO "dist/sagemcom-${VERSION}.dmg"`. Sign it with
+   `codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION_IDENTITY"`, then notarize and
+   staple it the same way.
+8. Verify before upload: `pkgutil --check-signature "dist/sagemcom-${VERSION}.pkg"` and
+   `spctl --assess --type install "dist/sagemcom-${VERSION}.pkg"`.
 
 The binary is signed **before** `pkgbuild`/`productbuild`; a package around an unsigned binary is
 rejected by Gatekeeper even when the package itself is signed.
@@ -510,16 +566,14 @@ architecture, containing both binaries and the service templates).
 2. Run the build **inside** the digest-pinned image, natively for the runner's architecture:
 
 ```sh
-docker run --rm \
-  -v "$PWD:/w" -w /w \
-  -e CARGO_DEB_VERSION \
+docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
   "$BUILD_IMAGE_UBUNTU" \
   bash -euc '
     apt-get update
-    apt-get install -y --no-install-recommends build-essential curl ca-certificates pkg-config
+    apt-get install -y --no-install-recommends \
+      build-essential curl ca-certificates pkg-config
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
     . "$HOME/.cargo/env"
-    rustup component add rustfmt clippy
     cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
     cargo build --release --locked
     cargo deb --no-build -p sagemcom-cli --target-dir target
@@ -529,48 +583,58 @@ docker run --rm \
 `ubuntu:22.04` is the glibc 2.35 floor from `rules/releasing-rust-applications.md` §10. Do not
 cross-build with zigbuild; do not build on the host's glibc and hope.
 
-3. glibc assert over the built binary:
+3. Name the package. cargo-deb writes a Debian revision suffix, so the job finds
+   `target/debian/sagemcom_*_${ARCH}.deb` and copies it to `sagemcom_${DEB_VERSION}_${ARCH}.deb`.
+4. glibc assert over both built binaries:
 
 ```sh
-max=$(readelf --version-info target/release/sagemcom \
-      | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -1)
-test "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = "2.35"
+for binary in target/release/sagemcom target/release/sagemcom-daemon; do
+  max="$(readelf --version-info "$binary" \
+    | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -1)"
+  test "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = "2.35"
+done
 ```
 
-The same assert runs for `sagemcom-daemon`. A symbol above the floor means the image drifted; fix the
-image or bump the declared `Depends: libc6 (>= X)` deliberately — never ship a binary that needs a
-newer glibc than the package declares.
+A symbol above the floor means the image drifted; fix the image or bump the declared
+`Depends: libc6 (>= X)` deliberately — never ship a binary that needs a newer glibc than the package
+declares.
 
-4. `lintian --fail-on warning` on the `.deb`; a policy tag is fixed or given a `lintian-overrides`
-entry **with a reason**, never a blanket silence.
-5. Assert the package contents: `dpkg-deb -c` shows `/usr/bin/sagemcom`,
-   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/…`; `dpkg-deb -f` shows
-   `Depends: libc6 (>= 2.35), libgcc-s1 (>= 3.0), ca-certificates`.
+5. Install the policy tools with `sudo apt-get install -y lintian minisign`.
+6. `lintian --fail-on warning` on the `.deb`; a policy tag is fixed or given a `lintian-overrides`
+   entry **with a reason**, never a blanket silence.
+7. Assert the package contents: `dpkg-deb -c` shows `/usr/bin/sagemcom`,
+   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in`
+   and `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in`.
 
 `[package.metadata.deb]` lives in `crates/sagemcom-cli/Cargo.toml` (the package that produces the
-payload). Its `assets` are resolved from the package root, so the workspace binaries are
-`../../target/release/sagemcom` → `usr/bin/` (755) and
-`../../target/release/sagemcom-daemon` → `usr/bin/` (755), and the two templates →
-`usr/share/sagemcom/packaging/` (644). The exact asset paths are settled in the PR that adds the
-metadata and proven by `dpkg-deb -c`; the important part is that the built `.deb` contains exactly
-those four paths and nothing else. No `/etc` conffile: a conffile turns every upgrade into a dpkg
-prompt for a file the caller owns.
+payload). A binary asset uses the magic `target/release/<bin>` prefix, which cargo-deb resolves
+against the workspace target directory: `target/release/sagemcom` → `usr/bin/` (755) and
+`target/release/sagemcom-daemon` → `usr/bin/` (755). The two templates use `../../packaging/...`
+and resolve from the package root to `usr/share/sagemcom/packaging/` (644). `license-file` uses
+`../../LICENSE`, and `depends = "$auto"` lets cargo-deb fill the library dependencies. The job
+asserts that the built `.deb` contains the two binaries and the two templates at those paths. No
+`/etc` conffile: a conffile turns every upgrade into a dpkg prompt for a file the caller owns.
 
 ### 6.5 Integrity (`ubuntu-24.04`)
 
 ```sh
-sha256sum sagemcom-<v>.pkg sagemcom-<v>-aarch64-apple-darwin.tar.gz \
-          sagemcom_<debv>_arm64.deb sagemcom_<debv>_amd64.deb \
-          sagemcom-installer.sh > SHA256SUMS
-minisign -Sm SHA256SUMS -s "$MINISIGN_SECRET_KEY_FILE"
-minisign -Vm SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
-rm -f "$MINISIGN_SECRET_KEY_FILE"
+cd dist
+sha256sum "sagemcom-${VERSION}.pkg" "sagemcom-${VERSION}.dmg" \
+  "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" > SHA256SUMS
+cd ..
+umask 077
+key="$RUNNER_TEMP/minisign.key"
+printf '%s' "$MINISIGN_SECRET_KEY" > "$key"
+chmod 600 "$key"
+minisign -Sm dist/SHA256SUMS -s "$key"
+minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+rm -f "$key"
 ```
 
 The secret key is materialized from `MINISIGN_SECRET_KEY` into a `0600` file, used, and deleted in
-the same step. `packaging/minisign.pub` is committed; the secret never is. Every published artifact
-appears in `SHA256SUMS`; an artifact that is not listed is not installable per the installer's own
-verification, which is the intent.
+the same step. `packaging/minisign.pub` is generated by the operator and committed; the secret never
+is. `SHA256SUMS` covers the pkg, the dmg, and both debs. An artifact that is not listed is not
+verifiable.
 
 ### 6.6 Publish (`ubuntu-24.04`, `permissions: contents: write`)
 
@@ -578,7 +642,7 @@ verification, which is the intent.
 2. Upload every asset. Idempotency rule: if an asset of the same name exists, compare its SHA-256
    with the new file — identical means skip, different means **fail**. A published version is
    immutable; the fix is a new version, not `--clobber`.
-3. Attach `SHA256SUMS`, `SHA256SUMS.minisig`, and the installer bootstrap.
+3. Attach the pkg, the dmg, both debs, `SHA256SUMS`, and `SHA256SUMS.minisig`.
 4. Write release notes from `gh release create --generate-notes`, plus a one-line record:
    `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`.
 
@@ -587,18 +651,25 @@ verification, which is the intent.
 A built artifact is not a verified one. Two independent jobs download from the **published release
 object** (draft, authenticated) and prove installation and operation.
 
-`roundtrip-macos` (`macos-14`):
+`roundtrip-macos` (`macos-15`):
 
 ```sh
-gh release download "$TAG" --pattern 'SHA256SUMS*' --pattern 'sagemcom-*.pkg'
-minisign -Vm SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
-grep -F " sagemcom-${VERSION}.pkg" SHA256SUMS > pkg.sha256
-shasum -a 256 -c pkg.sha256
-pkgutil --check-signature "sagemcom-${VERSION}.pkg"
-spctl --assess --type install "sagemcom-${VERSION}.pkg"
-sudo installer -pkg "sagemcom-${VERSION}.pkg" -target /
-sagemcom --version | grep -Fx "sagemcom ${VERSION}"
-sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
+gh release download "$TAG" --dir dist --clobber
+minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+grep -F " sagemcom-${VERSION}.dmg" dist/SHA256SUMS > "$RUNNER_TEMP/dmg.sha256"
+(cd dist && shasum -a 256 -c "$RUNNER_TEMP/dmg.sha256")
+spctl --assess --type open --context context:primary-signature \
+  "dist/sagemcom-${VERSION}.dmg"
+
+mount="$RUNNER_TEMP/sagemcom-dmg"
+mkdir -p "$mount"
+hdiutil attach -nobrowse -readonly -mountpoint "$mount" \
+  "dist/sagemcom-${VERSION}.dmg"
+pkgutil --check-signature "$mount/sagemcom-${VERSION}.pkg"
+spctl --assess --type install "$mount/sagemcom-${VERSION}.pkg"
+sudo installer -pkg "$mount/sagemcom-${VERSION}.pkg" -target /
+/usr/local/bin/sagemcom --version | grep -Fx "sagemcom ${VERSION}"
+/usr/local/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
 ```
 
 Then, in a temporary `HOME`:
@@ -614,31 +685,36 @@ Then, in a temporary `HOME`:
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and
   eventually reboot a nonexistent modem).
-- Uninstall the package: `sudo rm -rf /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon
-  /usr/local/share/sagemcom && sudo pkgutil --forget com.mbuckaway.sagemcom`.
+- Remove the installed package: `sudo pkgutil --forget com.mbuckaway.sagemcom`, remove
+  `/usr/local/bin/sagemcom`, `/usr/local/bin/sagemcom-daemon`, `/usr/local/share/sagemcom` and
+  `/usr/local/share/doc/sagemcom`, then detach the dmg.
 
-The relocation leg is the tarball: extract it under a temp prefix, run `bin/sagemcom --version`, and
-run `bin/sagemcom-daemon install` with `HOME` pointing at the temp tree. Data-dir override: if the
-release ships no runtime data payload, the `SAGEMCOM_DATA_DIR` relocation and "fails without data"
-legs are **not applicable** and are recorded as a named exclusion in this section — `gui_xpaths.json`
+Data-dir override: the release ships no runtime data payload, so the `SAGEMCOM_DATA_DIR` relocation
+and "fails without data" legs are **not applicable**. This is a named exclusion — `gui_xpaths.json`
 is not bundled while its provenance is `BLOCKING` (`PARITY.md` §7.3). Do not invent a data directory
 to make a checklist row pass.
 
 `roundtrip-deb` (matrix `ubuntu-24.04`/`ubuntu-24.04-arm`):
 
 ```sh
-gh release download "$TAG" --pattern 'SHA256SUMS*' --pattern "sagemcom_${DEB_VERSION}_${ARCH}.deb"
-minisign -Vm SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
-grep -F " sagemcom_${DEB_VERSION}_${ARCH}.deb" SHA256SUMS > deb.sha256
-sha256sum -c deb.sha256
-sudo apt-get install -y "./sagemcom_${DEB_VERSION}_${ARCH}.deb"
-sagemcom --version | grep -Fx "sagemcom ${VERSION}"
+gh release download "$TAG" --dir dist --clobber \
+  --pattern SHA256SUMS --pattern SHA256SUMS.minisig \
+  --pattern "sagemcom_${DEB_VERSION}_${ARCH}.deb"
+minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+grep -F " sagemcom_${DEB_VERSION}_${ARCH}.deb" dist/SHA256SUMS \
+  > "$RUNNER_TEMP/deb.sha256"
+(cd dist && sha256sum -c "$RUNNER_TEMP/deb.sha256")
+sudo apt-get install -y "./dist/sagemcom_${DEB_VERSION}_${ARCH}.deb"
+/usr/bin/sagemcom --version | grep -Fx "sagemcom ${VERSION}"
+/usr/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
+dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom
 dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom-daemon
-dpkg-query -W -f='${Status}' sagemcom | grep -F "install ok installed"
+dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in
+dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
 ```
 
 Then the same temp-`HOME` daemon `init`/`install`/`uninstall` checks with the systemd unit instead of
-the plist, and `sudo apt-get purge -y sagemcom`. The unit assertions: `ExecStart` names the installed
+the plist, then `sudo apt-get purge -y sagemcom`. The unit assertions: `ExecStart` names the installed
 binary and `%h/.config/sagemcom/daemon.toml`; `Restart=on-failure`; `TimeoutStopSec=10`;
 `Type=simple`; `WantedBy=default.target`; `UMask=0077`; no password in the unit.
 
@@ -649,7 +725,7 @@ No test in either round-trip job connects to a modem. The daemon is never starte
 
 Only `promote` makes the release installable:
 
-1. Assert both round-trip jobs succeeded (`needs: [roundtrip-macos, roundtrip-deb]`).
+1. Assert both round-trip jobs succeeded (`needs: [prepare, roundtrip-macos, roundtrip-deb]`).
 2. Flip the draft to published (`gh release edit "$TAG" --draft=false --prerelease=<bool>`).
 3. Re-fetch the **public** asset URLs (`curl -fsSL`) for `SHA256SUMS`, `SHA256SUMS.minisig`, and one
    binary artifact; verify the signature and the digest again. This proves the consumer path, not
@@ -662,16 +738,11 @@ A green `publish` is not a release. A release is green only when `promote` is gr
 | Artifact | Name |
 |---|---|
 | macOS package | `sagemcom-<version>.pkg` |
-| macOS tarball | `sagemcom-<version>-aarch64-apple-darwin.tar.gz` |
-| Installation bootstrap | `sagemcom-installer.sh` |
+| macOS disk image | `sagemcom-<version>.dmg` |
 | Debian arm64 | `sagemcom_<deb-version>_arm64.deb` |
 | Debian amd64 | `sagemcom_<deb-version>_amd64.deb` |
 | Checksums | `SHA256SUMS` |
 | Checksum signature | `SHA256SUMS.minisig` |
-
-No `.dmg` at v0.x: it is a second packaging and notarization surface with no user in this phase. It
-is a named omission, not a forgotten artifact. Adding it later is a new row here plus the runbook
-steps, never a silent extra file.
 
 ---
 
@@ -683,13 +754,13 @@ template, writes it into the invoking user's home, and prints the enable command
 
 ### 7.1 Payload layout
 
-| Path | Mode | Owner | In `.pkg` | In `.deb` | In tarball |
-|---|---|---|---|---|---|
-| `sagemcom` (CLI) | 0755 | root | `/usr/local/bin/` | `/usr/bin/` | `bin/` |
-| `sagemcom-daemon` | 0755 | root | `/usr/local/bin/` | `/usr/bin/` | `bin/` |
-| LaunchAgent template `com.mbuckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` | `share/sagemcom/packaging/` |
-| systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` | `share/sagemcom/packaging/` |
-| `install.sh` | 0755 | root | — | — | archive root |
+| Path | Mode | Owner | In `.pkg` | In `.deb` |
+|---|---|---|---|---|
+| `sagemcom` (CLI) | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
+| `sagemcom-daemon` | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
+| LaunchAgent template `com.mbuckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
+| systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
+| `LICENSE`, `README.txt`, `daemon.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
 
 The templates are resolved at runtime from `std::env::current_exe()` (canonicalized) →
 `<dir(exe)>/../share/sagemcom/packaging/`, then `$XDG_DATA_DIRS`, with `$SAGEMCOM_DATA_DIR` as the
@@ -886,9 +957,9 @@ Do not tag until every box is true.
 - [ ] `docs/runbooks/live-acceptance.md` was executed by the **operator** on that SHA; the transcript
       is recorded; `LIVE_ACCEPTANCE_SHA` equals the SHA.
 - [ ] `-P functional` and `-P integration` suites green locally on that SHA (release gate, §4.9).
-- [ ] Signing material present: both Developer ID `.p12`s and passwords, the App Store Connect key,
-      `MINISIGN_SECRET_KEY`; `security find-identity -v -p codesigning` lists both identities;
-      `asc certificates developer-id-check` is clean.
+- [ ] Signing material present: **one** Developer ID `.p12` holding both the Application and
+      Installer identities, its password, the App Store Connect key and `MINISIGN_SECRET_KEY`;
+      `security find-identity -v -p codesigning` lists both identities (the workflow greps them).
 - [ ] `BUILD_IMAGE_UBUNTU` contains a `@sha256:` digest; `CARGO_DEB_VERSION` is a semver.
 - [ ] The Kani scheduled lane is green (or its red is understood and recorded; it does not block the
       merge, but a red proof is not ignored).
@@ -903,9 +974,16 @@ Do not tag until every box is true.
 
 ---
 
-## 11. Local gate (identical to CI)
+## 11. Local gate
 
-Run before opening a PR; a local pass is not a substitute for the required context.
+The local gate is one command:
+
+```sh
+bash scripts/validate-rust.sh
+```
+
+Run it before opening a PR. A local pass is not a substitute for the required context. The script
+runs these steps, in order, and reports `ok:` or `FAIL:` for each:
 
 ```sh
 gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
@@ -917,7 +995,10 @@ cargo test --doc --workspace --locked
 
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
+cargo nextest run -P functional --locked --no-fail-fast
 
 cargo +nightly-2026-11-05 llvm-cov clean --workspace
 cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
@@ -925,6 +1006,7 @@ cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch
 cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
   --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
+  --ignore-filename-regex 'src/main\.rs$' \
   --output-path target/llvm-cov.json
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90
   and .data[0].totals.branches.count > 0' target/llvm-cov.json
@@ -934,21 +1016,23 @@ cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 
-./scripts/fixtures-verify.sh
-./scripts/parity-tests-verify.sh
-! rg -n '#\[ignore\]|autotests *= *false|required-features *=' crates/
+bash scripts/fixtures-verify.sh
+bash scripts/parity-tests-verify.sh --check
+grep -RIn --exclude-dir=target -E '#\[[[:space:]]*ignore\b|autotests *= *false|required-features *=' crates/
+grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/
 ```
 
-The release gate additionally runs:
+The no-skip and live-reboot steps are fail-closed: grep status 1 (no match) passes, status 0 (a
+match) fails, and any other status also fails. The release gate additionally runs the integration
+profile:
 
 ```sh
-cargo nextest run -P functional --locked --no-fail-fast
 cargo nextest run -P integration --locked --no-fail-fast
 ```
 
-`scripts/validate-rust.sh` wraps the merge-gate block so a contributor runs one command; it must not
-add or omit a step relative to §4. When the two disagree, the workflow step list is authoritative and
-the script is fixed in the same PR.
+`scripts/validate-rust.sh` exists and runs exactly this list. It must not add or omit a step relative
+to §4. When the two disagree, the workflow step list is authoritative and the script is fixed in the
+same PR.
 
 ---
 
@@ -980,23 +1064,28 @@ quietly diverged is how a required check rots.
 
 Recorded gaps and decisions:
 
-- **Resolved — test-category schedule.** `DESIGN.md` §15.3 was amended to match this document: the
-  merge gate is unit-only, and functional/integration are local release gates (§4.9). The vendored
-  `CODINGSTANDARDS-RUST.md` forbids integration tests in CI, so no `integration` job is added. This
-  is the owner decision; a future change is option (B) — a new `integration` job plus §4.9 and an
-  explicit recorded deviation — never a silent edit.
+- **Resolved — test-category schedule.** `DESIGN.md` §15.3 was amended to match this document; the
+  `coverage` job merges `-P unit` and `-P functional` into one report, and `-P integration` resolves
+  to the same `kind(test)` set (`CI-AND-RELEASE.md` §4.9). The vendored `CODINGSTANDARDS-RUST.md`
+  forbids a separate CI integration job, so none is added.
 - **OPEN — arm64 GitHub-hosted runner.** The `ubuntu-24.04-arm` label is not yet confirmed for this
-  account. Confirm at epic G, or provide a self-hosted `[self-hosted, linux, ARM64]` runner. The
-  build must be native arm64; a cross-build is not a substitute.
+  account. Confirm it before the first release, or provide a self-hosted `[self-hosted, linux, ARM64]`
+  runner. The build must be native arm64; a cross-build is not a substitute.
 - **OPEN — build-image digest and `cargo-deb` version.** The `ubuntu:22.04` digest and the
   `cargo-deb` version are not yet chosen. Both are required `vars`; `prepare` rejects an unpinned
-  value. Record them here at epic G.
+  value. Record both values here.
 - **OPEN — `minisign` version.** The version is the distro package, not a pin. Record the version
   printed by the first release job.
 - **OPEN — macOS minimum OS version.** Not declared. The `.pkg` enforces `arm64`; it does not yet
   carry an `os-version min`. Decide before the first public release; do not guess a floor.
 - **OPEN — `CHANGELOG.md`.** It does not exist and is not required at v0.1.0. Release notes come
   from `--generate-notes` plus §10. Adding a CHANGELOG is a documentation decision, not a CI gate.
-- **Recorded gap — `scripts/validate-rust.sh`.** `Cargo.toml`, `.config/nextest.toml`, `deny.toml`
-  and `.github/workflows/` exist; only the one-command wrapper `scripts/validate-rust.sh` is absent.
+- **Resolved — `scripts/validate-rust.sh`.** The one-command wrapper exists and runs the §11 list.
   Every command above is otherwise a description of the current tree.
+- **OPERATOR ACTION — `packaging/minisign.pub`.** The operator generates the minisign key pair and
+  commits the public key. `MINISIGN_SECRET_KEY` is a repository secret. The public key is not in the
+  tree today.
+- **UNEXECUTED — release dry run.** No `workflow_dispatch` rehearsal of `release.yml` has run. The
+  first rehearsal is still owed.
+- **PLANNED — release guards.** The `Gate success` check-run lookup and the `LIVE_ACCEPTANCE_SHA`
+  comparison in §6.2 have not run against a tag or a rehearsal yet.

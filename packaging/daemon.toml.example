@@ -1,0 +1,44 @@
+# sagemcom-daemon configuration example.
+# Copy this file to ~/.config/sagemcom/daemon.toml, or run
+# `sagemcom-daemon init` to write the same template.
+# The password is not a key. Set SAGEMCOM_PASSWORD or SAGEMCOM_PW, or add
+# it to ~/.config/sagemcom/.env with mode 0600.
+# The parser rejects an unknown key, so a typo fails at startup.
+
+[daemon]
+# Run one check every interval_secs seconds. Range 1..=86400.
+interval_secs = 60
+# Give each probe this many seconds before it fails. Must be > 0.
+probe_timeout_secs = 5
+# Count this many failed cycles in a row before a reboot. Must be > 0.
+failure_threshold = 5
+# Wait this many seconds after a reboot. Zero disables the cooldown.
+reboot_cooldown_secs = 1800
+# Refuse more than this many reboots in one daemon lifetime. Must be > 0.
+max_reboots_per_day = 12
+# Use "auto" to pick the first usable interface, or name one.
+interface = "auto"
+
+[modem]
+# Set the modem address. This key has no default and must not be empty.
+host = "192.168.1.1"
+# Port range 1..=65535.
+port = 80
+# Login user. Must not be empty.
+user = "admin"
+
+[probes]
+# List 1 to 16 absolute http or https URLs. The site step fails only
+# when every site fails.
+sites = [
+  "https://www.google.com/generate_204",
+  "https://cloudflare.com/cdn-cgi/trace",
+  "https://example.com",
+]
+
+[control]
+# Replace you with your account name. The default is
+# ~/Library/Application Support/sagemcom/daemon.sock.
+# The path must be at most 103 bytes, and the parent must be absent or
+# mode 0700.
+socket_path = "/Users/you/Library/Application Support/sagemcom/daemon.sock"

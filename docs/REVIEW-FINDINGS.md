@@ -40,8 +40,8 @@ the current state, not a pre-edit snapshot.
   local-release-gate test.
 - `CI-AND-RELEASE.md:293–307` — §4.9 no longer records a `DESIGN.md` conflict; §13 (`:953–957`) is
   now `Resolved — test-category schedule` (unit-only merge gate).
-- `PROJECTPLAN.md:1450` — RT123 owns `scripts/parity-tests-verify.sh`; `CI-AND-RELEASE.md:286`
-  records the same owner.
+- `PROJECTPLAN.md:1512–1521` — RT123 owns the `scripts/parity-tests-verify.sh` drift wiring (the
+  script itself landed in RE14); `CI-AND-RELEASE.md:286` records the same owner.
 
 **Coverage metric**
 - `PROJECTPLAN.md:1532` and `DESIGN.md:1046` — replaced `--fail-under-regions` with
@@ -252,3 +252,76 @@ evidence. RE14 does not
 claim a cutover, does not flip an `unverified` row, and does not run a reboot. RE15 owns the Kani
 lane, the `drift` job wiring and the live acceptance; the operator owns RE13.P2, the live reboot and
 any REST or PortMapping capture.
+
+### RE15 release audit (2026-12-10)
+
+Scope: the tree at `82beb2e` and the RE15 branch. The release shape is a Developer ID-signed,
+notarized macOS `.pkg` (binaries, service templates, `LICENSE`, `README.txt`,
+`daemon.toml.example`) inside a signed, notarized `.dmg`, plus arm64/amd64 Ubuntu `.deb`,
+`SHA256SUMS` and `SHA256SUMS.minisig`. The `.tar.gz` and installer bootstrap are dropped.
+
+**Live blocker.**
+
+- `BLOCKING: release dry run — the operator must populate the vars
+  (DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
+  APPSTORE_API_ISSUER_ID, BUILD_IMAGE_UBUNTU, CARGO_DEB_VERSION) and secrets
+  (APPLE_SIGNING_CERTIFICATES_P12, APPLE_SIGNING_CERTIFICATES_PASSWORD, APPSTORE_API_PRIVATE_KEY,
+  MINISIGN_SECRET_KEY), generate and commit packaging/minisign.pub, then run the pre-release dry run.
+  No agent may push the tag.` Owner: operator. RE15 therefore reports
+  `blocked (P2 dry run unexecuted)`; the P2 Exit is not met. The in-repo guards and scripts are
+  proven locally; the signing, notarization and round-trip legs are not claimed.
+
+### RE15 ID integrity (2026-12-10)
+
+Re-derived from the tree, not copied:
+
+- Task ids: RT01–RT126 plus the letter-suffixed `RT11A` — 127 unique definitions, no duplicate, no
+  gap; each appears under exactly one `#### REn.Pm` parent (WBS 127/127 = 100%).
+- Requirement ids: `RFR-0`–`RFR-74` — 75 unique rows in `PROJECTPLAN.md` §4.0, ascending, each
+  naming at least one task.
+- Epic ids: `RE0`–`RE15` — 16 epics, 34 phases.
+- Pairs: 16 sheets and 16 prompts, 1:1 on the same `RTnn` sets in the same order (checked pairwise).
+- `docs/00-README.md` index and status board agree with the sheet statuses.
+
+**ID-integrity row: GREEN.** The only open item is the release-dry-run blocker above, which is not
+an id defect.
+
+### RE15 five-way review (2026-12-10)
+
+Standards, security, performance, simplicity and test reviewers read `main...HEAD` and the two
+negative CI runs. Dispositions:
+
+**Fixed in this PR.**
+
+- `release.yml`: `deb_version` now replaces every hyphen and is passed to `cargo deb --deb-version`;
+  a non-`v*` tag fails `prepare`; the check-run query uses `filter=latest`; publish's idempotency
+  check no longer breaks under `pipefail`; `LIVE_ACCEPTANCE_SHA` reaches the notes through `env`;
+  build/integrity checkouts set `persist-credentials: false`; the keychain, `.p12`, `.p8` and
+  minisign key are removed on an `if: always()` step; `promote` verifies the draft assets before it
+  flips the release public.
+- `.deb`: a Debian changelog (fixes the `no-changelog` error) and a reasoned
+  `no-manual-page` override are shipped.
+- The no-skip guard catches `#[ignore = "reason"]` (pattern `#\[[[:space:]]*ignore\b`) in the gate,
+  the docs and the local script; the local script also runs the live-reboot grep it was missing.
+- `kani.yml` runs one harness per invocation (nine daemon proofs plus the API proof) and takes the
+  toolchain from `rust-toolchain.toml`.
+- `gate.yml` cancels a superseded run for the same ref.
+- `release-guard.sh`'s selftest now asserts the semver failure message, and the member-version check
+  fails closed when no member manifest matches.
+
+**Carried as OPEN, with reasons.**
+
+- Actions are pinned to major tags, not commit SHAs (`actions/checkout@v4` et al.). Repo-wide
+  practice; a SHA-pinning policy is its own change.
+- No dependency cache, and `drift` recompiles to enumerate testcases. CI cost, not correctness; a
+  cache key and a `--list-dir` hand-off are follow-up work.
+- The signing jobs have no protected `environment:`. That is a repository setting; the release
+  runbook's checklist now requires it before the first real run.
+- The minisign public key is committed in the same repository it signs. The runbook now requires the
+  key fingerprint in the release notes and an out-of-band comparison.
+- `parity-tests-verify.sh` does not resolve tests for `unverified` rows, and the ledger is generated
+  but not compared. Both rows are blockers by design; hardening the checker is a separate task.
+- The package declares no minimum macOS version, and a prerelease `.deb` needs its own changelog
+  entry at that tag. Both are recorded in the runbook.
+- The local `cargo audit` failed once on a malformed `~/.cargo/advisory-db` cache; the CI
+  `supply-chain` job is green, and the local fix is to refetch the cache.

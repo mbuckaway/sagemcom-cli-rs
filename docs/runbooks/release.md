@@ -1,140 +1,208 @@
 # Runbook — cut and verify a `sagemcom-cli-rs` release
 
-**Status:** specification. `release.yml` does not exist yet (it lands with epic G, `DESIGN.md` §16.1);
-this runbook is the procedure the pipeline implements. The current repo is documentation-only, so no
-tag has ever been cut.
+**Status:** procedure for `.github/workflows/release.yml`. No tag has been cut and no dry run has
+run. The workflow is on `topic/re15-release-and-docs` and must reach `main` before a dispatch can
+find it.
+
+**BLOCKING:** the release dry run has not run. The operator must set the variables and secrets below,
+generate the minisign keypair and commit `packaging/minisign.pub`, then rehearse. The public key is
+absent from the tree, so `integrity`, both round-trip jobs and `promote` fail until it is committed.
+No agent may push a release tag.
 
 **Decides:** the operator's step order from "main is ready" to "the published artifact installs",
-including the operator-only live acceptance that gates the tag.
+including the operator-only live acceptance that gates a tag.
 
-**Applies to:** the repo owner/operator, who is the only person who may run the live modem test and
-the only person who may tag.
+**Applies to:** the repo owner/operator. Only the operator may run the live modem test and tag.
 
-**Companions:** `docs/CI-AND-RELEASE.md` (gate, pipeline, packaging, fail-loud table),
-`docs/runbooks/live-acceptance.md` (the disruptive test), `docs/runbooks/daemon-install.md` (post-
-install service), `docs/PARITY.md` §8 (cutover gate).
-
----
-
-## The rules, up front
-
-1. **CI is the only publish path.** Never build a release artifact and upload it by hand. Never run a
-   publish step locally "just this once".
-2. **A tag is a release; a dispatch is a rehearsal.** `workflow_dispatch` takes `version` and `ref`,
-   builds and verifies, and publishes nothing.
-3. **Never tag a red commit.** The full gate must be green on the exact SHA, and the tag guard
-   re-checks it.
-4. **Never move, delete, or re-push a published tag.** A bad release is fixed by a new version.
-5. **The live reboot acceptance is operator-only and runs before the tag.** No agent may execute it;
-   no release is cut without it (`LIVE_ACCEPTANCE_SHA` must equal the tag's commit).
-6. **A green `publish` is not a release.** The release is green only when `roundtrip-macos`,
-   `roundtrip-deb` and `promote` are green and the public assets re-verify.
-7. **The release window is closed to merges** between the acceptance run and the tag. If `main`
-   moves, the acceptance is stale and the guard will refuse the tag.
+**Companions:** `docs/CI-AND-RELEASE.md` §6 (pipeline) and §7 (daemon packaging),
+`docs/runbooks/live-acceptance.md` (the disruptive test), `docs/runbooks/daemon-install.md` (the
+installed service).
 
 ---
 
-## 1. Preconditions (all must be true before you start)
+## The rules
 
-- [ ] The change is merged to `main` through a PR (squash); `main` is PR-only.
-- [ ] The full gate (`Gate success`) is green on `origin/main` HEAD.
-- [ ] The functional and integration suites are green locally on that SHA (`CI-AND-RELEASE.md`
-      §4.9); the live reboot acceptance is **not** one of them.
-- [ ] The version-bump PR (below) is merged; the tag you are about to cut matches the root manifest.
-- [ ] Signing material is in place: `DEVELOPER_ID_APPLICATION_IDENTITY`,
-      `DEVELOPER_ID_INSTALLER_IDENTITY` (variables); `DEVELOPER_ID_APPLICATION_P12`,
-      `DEVELOPER_ID_INSTALLER_P12`, their `_PASSWORD`s, `APPSTORE_API_KEY_BASE64`,
-      `APPSTORE_API_KEY_ID`, `APPSTORE_API_ISSUER_ID`, `MINISIGN_SECRET_KEY` (secrets).
-- [ ] Release variables are set: `BUILD_IMAGE_UBUNTU` (`ubuntu:22.04@sha256:<64 hex>`),
-      `CARGO_DEB_VERSION` (semver), `LIVE_ACCEPTANCE_SHA` (the tested commit).
-- [ ] `asc certificates developer-id-check` is clean; neither Developer ID certificate is on the
-      expiring Sub-CA (`rules/releasing-rust-applications.md` §3.2).
-- [ ] No release run for an earlier tag is still `queued` or `in_progress` (the workflow's
-      `concurrency` group does not cancel, so a stuck run blocks the next).
-- [ ] The modem is reachable and you have a ~15 minute window in which a reboot is acceptable.
+1. **CI is the only publish path.** Never build an artifact and upload it by hand.
+2. **A tag publishes; a dispatch rehearses.** `publish`, both round-trips and `promote` run only
+   when the ref starts with `refs/tags/v`.
+3. **Never tag a red commit.** `prepare` requires a `Gate success` check-run with conclusion
+   `success` on that exact commit.
+4. **Never move or delete a published tag.** A published asset is immutable; fix a bad release with
+   a new version.
+5. **Live acceptance is operator-only and runs before the tag.** `prepare` fails on a tag unless
+   `LIVE_ACCEPTANCE_SHA` equals the tagged commit.
+6. **A green `publish` is not a release.** The release is green only when both round-trips and
+   `promote` are green.
 
-Confirm the release contents before tagging:
+---
+
+## 1. The job graph
+
+`prepare` → `build-macos` and `build-linux` (matrix) → `integrity` → `publish` →
+`roundtrip-macos` and `roundtrip-deb` (matrix) → `promote`.
+
+| Job | Runner | Needs | Runs for |
+|---|---|---|---|
+| `prepare` | `ubuntu-24.04` | — | tag and dispatch |
+| `build-macos` | `macos-15` | `prepare` | tag and dispatch |
+| `build-linux` (`arm64`, `amd64`) | `ubuntu-24.04-arm`, `ubuntu-24.04` | `prepare` | tag and dispatch |
+| `integrity` | `ubuntu-24.04` | `prepare`, `build-macos`, `build-linux` | tag and dispatch |
+| `publish` | `ubuntu-24.04` | `integrity` | tag only |
+| `roundtrip-macos` | `macos-15` | `prepare`, `publish` | tag only |
+| `roundtrip-deb` (`arm64`, `amd64`) | `ubuntu-24.04-arm`, `ubuntu-24.04` | `prepare`, `publish` | tag only |
+| `promote` | `ubuntu-24.04` | `prepare`, `roundtrip-macos`, `roundtrip-deb` | tag only |
+
+`concurrency: release-<ref_name>` with `cancel-in-progress: false`; a second run for one tag queues.
+
+## 2. The artifact set
+
+| Artifact | Name |
+|---|---|
+| macOS installer package | `sagemcom-<version>.pkg` |
+| macOS disk image | `sagemcom-<version>.dmg` |
+| Debian arm64 | `sagemcom_<deb-version>_arm64.deb` |
+| Debian amd64 | `sagemcom_<deb-version>_amd64.deb` |
+| Checksums | `SHA256SUMS` |
+| Checksum signature | `SHA256SUMS.minisig` |
+
+The `.pkg` is Developer ID-signed with `productsign`, notarized and stapled. It carries:
+
+- `/usr/local/bin/sagemcom` and `/usr/local/bin/sagemcom-daemon`, each signed with
+  `codesign --force --options runtime --timestamp` before the package is built;
+- `/usr/local/share/sagemcom/packaging/` with `com.mbuckaway.sagemcom-daemon.plist.in` and
+  `sagemcom-daemon.service.in`;
+- `/usr/local/share/doc/sagemcom/` with `LICENSE`, `README.txt` and `daemon.toml.example`.
+
+The `.dmg` holds the signed `.pkg` and `README.txt`; it is signed with
+`DEVELOPER_ID_APPLICATION_IDENTITY`, notarized and stapled.
+
+`prepare` derives `pkg_version` (the tag up to the first hyphen), `deb_version` (the first hyphen
+becomes a tilde) and `prerelease`, so no later job parses the tag.
+
+## 3. Set the variables, secrets and the minisign key (once)
+
+| Variable | Value | Used by |
+|---|---|---|
+| `DEVELOPER_ID_APPLICATION_IDENTITY` | `Developer ID Application: <name> (<TEAM_ID>)` | `codesign` on both binaries and the dmg; grepped in the imported keychain |
+| `DEVELOPER_ID_INSTALLER_IDENTITY` | `Developer ID Installer: <name> (<TEAM_ID>)` | `productsign`; grepped in the keychain |
+| `APPSTORE_API_KEY_ID` | App Store Connect API key id | `notarytool --key-id` |
+| `APPSTORE_API_ISSUER_ID` | App Store Connect issuer uuid | `notarytool --issuer` |
+| `BUILD_IMAGE_UBUNTU` | `ubuntu:22.04@sha256:<64 hex>` exactly | `prepare` asserts it; `build-linux` builds inside it |
+| `CARGO_DEB_VERSION` | `x.y.z` | `cargo install --version` |
+| `LIVE_ACCEPTANCE_SHA` | the tested commit (§5) | `prepare` on a tag; release notes |
+| `APPLE_TEAM_ID` | the team id | reference only; the identity strings already carry it |
+
+| Secret | Content |
+|---|---|
+| `APPLE_SIGNING_CERTIFICATES_P12` | base64 of one `.p12` holding both Developer ID identities |
+| `APPLE_SIGNING_CERTIFICATES_PASSWORD` | the `.p12` export password |
+| `APPSTORE_API_PRIVATE_KEY` | the App Store Connect `AuthKey_<id>.p8` contents |
+| `MINISIGN_SECRET_KEY` | the minisign secret key file contents |
+
+Set the secrets; no command prints a value.
 
 ```sh
-git fetch origin --tags
-git switch main && git reset --hard origin/main
-git log --oneline "$(git describe --tags --abbrev=0 2>/dev/null || echo HEAD~1)"..origin/main
+base64 -i developer-id.p12 | tr -d '\n' > developer-id.p12.b64
+gh secret set APPLE_SIGNING_CERTIFICATES_P12 < developer-id.p12.b64
+rm -f developer-id.p12.b64
+gh secret set APPLE_SIGNING_CERTIFICATES_PASSWORD   # prompts
+gh secret set APPSTORE_API_PRIVATE_KEY < AuthKey_<key-id>.p8
 ```
 
-The log must show only the commits you intend to ship. If it shows anything else, stop and find out
-why.
-
----
-
-## 2. Bump the version (through a PR)
-
-The version source of truth is the **root** `[workspace.package] version`. Member crates inherit with
-`version.workspace = true` and must not declare a version of their own.
+Generate the minisign keypair with an empty password (`integrity` runs `minisign -Sm` with no
+password flag, so an encrypted key fails the job):
 
 ```sh
-git switch -c topic/release-v0.1.0
-$EDITOR Cargo.toml            # [workspace.package] version = "0.1.0"
-cargo metadata --no-deps --format-version 1 \
-  | jq -r '.packages | map(.version) | unique | if length == 1 then .[0] else empty end'
-git commit -am "chore(release): 0.1.0"
-git push -u origin topic/release-v0.1.0
-gh pr create --base main --head topic/release-v0.1.0 \
-  --title "chore(release): 0.1.0" --body "Version bump only."
+minisign -G -p packaging/minisign.pub -s "$HOME/.minisign/minisign.key"
+gh secret set MINISIGN_SECRET_KEY < "$HOME/.minisign/minisign.key"
 ```
 
-Merge it after `Gate success` is green. Never bump the version directly on `main`, and never rewrite
-`Cargo.toml` at tag time — a release must be reproducible from committed source.
+`$HOME/.minisign/minisign.key` is unencrypted; treat the file and the secret as the same asset and
+never print either. Commit the public key through a PR:
 
-`CHANGELOG.md` does not exist and is not required at v0.1.0; release notes are generated by
-`--generate-notes` plus the record in §6. If a CHANGELOG is added later, the tag guard gains a
-matching-section check in the same PR as the doc change.
+```sh
+git switch -c topic/release-minisign-key
+git add packaging/minisign.pub
+git commit -m "chore(release): add the minisign public key"
+git push -u origin topic/release-minisign-key
+gh pr create --base main --head topic/release-minisign-key \
+  --title "chore(release): add the minisign public key" \
+  --body "Publishes the release checksum key."
+```
 
----
+Record the public key fingerprint in the release notes, and verify it out of band:
 
-## 3. Run the live acceptance (operator only)
+```sh
+sha256sum packaging/minisign.pub        # Linux
+shasum -a 256 packaging/minisign.pub    # macOS
+```
 
-Read `docs/runbooks/live-acceptance.md` first. It is disruptive and it is the only proof that the
-modem accepts a reboot and recovers.
+Put that digest in the release notes. A consumer compares it against a copy of
+`packaging/minisign.pub` from the repository or from the maintainer, never from the download that
+carried the signature: a fingerprint read from the same release proves nothing.
 
-After it passes, record the tested commit:
+Confirm the sets before going further:
+
+```sh
+gh variable list --json name --jq -r '.[].name'
+gh secret list --json name --jq -r '.[].name'
+```
+
+## 4. Rehearse with a dispatch
+
+`gh workflow run` reads the workflow from the default branch; merge `release.yml` to `main` first.
+
+```sh
+git fetch origin main
+V=0.1.0
+REF=$(git rev-parse origin/main)
+gh workflow run release.yml -f version="$V" -f ref="$REF"
+gh run list --workflow release.yml --limit 1
+gh run watch <run-id>
+```
+
+The dispatch runs `prepare`, both builds and `integrity`; it publishes nothing, so the tag-only jobs
+are skipped. `prepare` requires `version` == the root `[workspace.package] version`, no member
+`version =` line, the commit is an ancestor of `origin/main`, and a green `Gate success` check-run.
+A dispatch does not check `LIVE_ACCEPTANCE_SHA`; a tag does.
+
+If a build leg fails on signing, notarization or an Apple credential, the rehearsal has done its
+job: fix the cause and dispatch again.
+
+## 5. Run the live acceptance (operator only)
+
+Read `docs/runbooks/live-acceptance.md` first. The test is disruptive; no agent may run it. After it
+passes, record the tested commit:
 
 ```sh
 git fetch origin main
 SHA=$(git rev-parse origin/main)
-# re-run the acceptance against $SHA immediately before this step, with no merges in between
 gh variable set LIVE_ACCEPTANCE_SHA --body "$SHA"
-gh variable list --json name,value | jq -r '.[] | select(.name=="LIVE_ACCEPTANCE_SHA")'
+gh variable get LIVE_ACCEPTANCE_SHA
 ```
 
-If any PR merges after the acceptance run, `origin/main` moves, the variable is stale, and the
-release guard fails. Re-run the acceptance on the new HEAD; do not "fix" the variable without a test.
+If `main` moves after the acceptance, the variable is stale and `prepare` refuses the tag. Re-run
+the acceptance on the new HEAD. If you decline the disruptive reboot, the release is blocked:
+record a `BLOCKING:` line and do not tag.
 
-If you decline the disruptive reboot, the release is blocked. Record the refusal as a `BLOCKING:`
-line in the release ticket; do not tag.
+## 6. Tag
 
----
-
-## 4. Tag
+Tag the commit the variable names:
 
 ```sh
 V=0.1.0
+SHA=$(gh variable get LIVE_ACCEPTANCE_SHA)
 git fetch origin main
-test "$(git rev-parse origin/main)" = "$(gh variable get LIVE_ACCEPTANCE_SHA)"
-git tag -a "v${V}" -m "sagemcom-cli-rs ${V}"
+test "$SHA" = "$(git rev-parse origin/main)"
+git tag -a "v${V}" -m "sagemcom-cli-rs ${V}" "$SHA"
 git push origin "v${V}"
 ```
 
-The tag push starts `release.yml`:
+If `prepare` fails, nothing is built or published; the log names the failed condition (semver, root
+version, a member version, ancestry, the gate check-run, live acceptance, the image pin or
+`CARGO_DEB_VERSION`).
 
-`prepare` → `build-macos` → `build-linux` (arm64 + amd64) → `integrity` → `publish` →
-`roundtrip-macos` / `roundtrip-deb` → `promote`.
-
-If `prepare` fails, nothing is built and nothing is published. Read the log; the guard names which
-condition failed (version, ancestry, gate, or live acceptance).
-
----
-
-## 5. Monitor
+## 7. Monitor
 
 ```sh
 gh run list --workflow release.yml --limit 5
@@ -142,28 +210,18 @@ gh run watch <run-id>
 gh run view <run-id> --log-failed
 ```
 
-Do not re-run a failed job blindly. The guards are deterministic; a failure names a condition that is
-still true. A re-run only helps for an infrastructure flake (network, runner), and only when the
-failed log shows an infrastructure error.
-
-Expected shape:
-
 | Job | Green means |
 |---|---|
-| `prepare` | tag == root version, on `main`, gate green, live acceptance matches, image/version pins valid |
-| `build-macos` | arm64 runner asserted; both binaries built, signed, packaged, notarized, stapled, verified; tarball built |
-| `build-linux` (×2) | native arch asserted; built inside the pinned image; glibc ≤ 2.35; `.deb` policy clean; payload asserted |
-| `integrity` | `SHA256SUMS` over every artifact; minisign signature verifies against the committed key |
-| `publish` | draft release with every asset; no asset overwritten |
-| `roundtrip-macos` | downloaded from the release, verified, installed, binaries run, daemon renders and removes the LaunchAgent |
-| `roundtrip-deb` (×2) | downloaded, verified, installed, binaries run, daemon renders and removes the user unit, package purged |
+| `prepare` | tag/version/ancestry/gate/acceptance/pins all hold |
+| `build-macos` | arm64 runner; both identities imported; binaries built and signed; pkg built, signed, notarized, stapled, verified; dmg built, signed, notarized, stapled |
+| `build-linux` (×2) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
+| `integrity` | `SHA256SUMS` covers the four installable artifacts (pkg, dmg, arm64 deb, amd64 deb); the signature verifies |
+| `publish` | draft created; every asset uploaded; no asset overwritten |
+| `roundtrip-macos` | public download; signature and digest verified; `spctl` accepts the dmg; pkg installed; versions match; daemon service rendered and removed |
+| `roundtrip-deb` (×2) | downloaded; signature and digest verified; installed; versions match; unit rendered and removed; purged |
 | `promote` | draft published; public URLs re-fetched and re-verified |
 
-A green `publish` alone proves an upload. It does not prove an install.
-
----
-
-## 6. Verify the published release
+## 8. Verify the published release
 
 ```sh
 V=0.1.0
@@ -171,142 +229,85 @@ gh release view "v${V}" --json tagName,isDraft,isPrerelease,assets \
   | jq -r '.tagName, .isDraft, .isPrerelease, (.assets[].name)'
 ```
 
-Assets must be exactly:
+The six assets must be the pkg, the dmg, the two debs, `SHA256SUMS` and `SHA256SUMS.minisig`.
 
-```
-sagemcom-0.1.0.pkg
-sagemcom-0.1.0-aarch64-apple-darwin.tar.gz
-sagemcom-installer.sh
-sagemcom_0.1.0_arm64.deb
-sagemcom_0.1.0_amd64.deb
-SHA256SUMS
-SHA256SUMS.minisig
-```
-
-Then verify as a consumer would:
+Verify as a consumer over the public URLs:
 
 ```sh
+V=0.1.0
 cd "$(mktemp -d)"
-gh release download "v${V}" --pattern 'SHA256SUMS*'
-minisign -Vm SHA256SUMS -P "$(tail -n1 /path/to/packaging/minisign.pub)"
-gh release download "v${V}" --pattern 'sagemcom_0.1.0_amd64.deb'
-grep -F ' sagemcom_0.1.0_amd64.deb' SHA256SUMS > one.sha256
+base="https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v${V}"
+curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
+curl -fsSL -o SHA256SUMS.minisig "$base/SHA256SUMS.minisig"
+minisign -Vm SHA256SUMS -P "$(tail -n1 /path/to/repo/packaging/minisign.pub)"
+artifact="sagemcom_${V}_amd64.deb"
+grep -F " $artifact" SHA256SUMS > one.sha256
+curl -fsSL -o "$artifact" "$base/$artifact"
 sha256sum -c one.sha256
 ```
 
-The release notes must contain the tag, the commit, `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`, and
-any named omission (no `.dmg`, no bundled xpath catalog while its provenance is blocked).
+On macOS, repeat the round-trip checks: verify the dmg digest, `spctl --assess --type open
+--context context:primary-signature`, attach the dmg, `pkgutil --check-signature`, `spctl --assess
+--type install`, install, and check both `--version` lines. On Linux, install the matching `.deb`,
+check the versions, and confirm `dpkg -L sagemcom` lists both binaries and the templates.
 
-### 6.1 Post-publish install smoke (operator, per platform)
+The release notes carry `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`; the tag is the release title.
 
-macOS ARM:
-
-```sh
-curl -fsSL "https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v${V}/sagemcom-${V}.pkg" \
-  -o /tmp/sagemcom.pkg
-pkgutil --check-signature /tmp/sagemcom.pkg
-spctl --assess --type install /tmp/sagemcom.pkg
-sudo installer -pkg /tmp/sagemcom.pkg -target /
-sagemcom --version
-sagemcom-daemon --version
-```
-
-Linux (each architecture you own):
-
-```sh
-ARCH=$(dpkg --print-architecture)
-curl -fsSL "https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v${V}/sagemcom_${V}_${ARCH}.deb" \
-  -o /tmp/sagemcom.deb
-sudo apt-get install -y /tmp/sagemcom.deb
-sagemcom --version
-```
-
-If the daemon is in scope for this host, follow `docs/runbooks/daemon-install.md`, then confirm
-`sagemcom daemon status` answers before you call the release accepted. This is a human install, not a
-CI job; it is the last proof that the published artifact is usable on your machines.
-
----
-
-## 7. Rollback
+## 9. Rollback
 
 A rollback is forward-only.
 
-1. **Stop installs.** Delete the GitHub release object so the assets are no longer downloadable, or
-   mark it a pre-release with a warning in the body. Do not delete or move the tag: it is history and
-   the release workflow's guard assumes immutability.
-2. **Fix on `main`.** Revert the offending change through a PR; do not hot-edit a tagged commit.
-3. **Bump and re-tag.** New patch version, new tag, new run. The old artifacts stay attached to the
-   old tag as evidence.
-4. **Hosts.** macOS: `sudo pkgutil --forget com.mbuckaway.sagemcom` and remove
-   `/usr/local/bin/sagemcom*` + `/usr/local/share/sagemcom`, then install the previous `.pkg`.
-   Linux: `sudo apt-mark hold sagemcom`, install the previous `.deb` with `--allow-downgrades`,
+1. **Stop installs.** Draft or delete the release object. Do not delete or move the tag.
+2. **Fix on `main`** through a PR. Never hot-edit a tagged commit.
+3. **Bump and re-tag.** New patch version, new tag, new run; the old artifacts stay as evidence.
+4. **Hosts.** macOS: `sagemcom-daemon uninstall`, `sudo pkgutil --forget com.mbuckaway.sagemcom`,
+   remove `/usr/local/bin/sagemcom`, `/usr/local/bin/sagemcom-daemon`,
+   `/usr/local/share/sagemcom` and `/usr/local/share/doc/sagemcom`, then install the previous pkg.
+   Linux: `sudo apt-mark hold sagemcom`, install the previous deb with `--allow-downgrades`, then
    `sudo apt-mark unhold sagemcom`.
-5. **Daemon.** `sagemcom-daemon uninstall` before removing the package; reinstall the previous
-   version and re-render the service. A `daemon.toml` with an unknown key from the newer version
-   fails validation (exit 2) — that is the fail-loud path, not a reason to loosen the schema.
 
-Never re-point a consumer at a hand-built binary. If the pipeline cannot produce the fixed release,
-the release does not exist.
+## 10. Report
 
----
+Record the tag, commit and `LIVE_ACCEPTANCE_SHA`; the run id and every job status; the asset list
+with sizes and the `SHA256SUMS` digest; the public re-verification result; and the operator install
+results per platform. If a required job was skipped or the acceptance was not recorded, say so
+plainly.
 
-## 8. Report after the release
-
-Record, in the release ticket:
-
-- the tag, the commit SHA, and the `LIVE_ACCEPTANCE_SHA`;
-- the run id and each job's status (including the two `roundtrip-*` jobs and `promote`);
-- the asset list with sizes, and the `SHA256SUMS` digest;
-- the public re-verification result (signature + digest);
-- the operator install results per platform, with `--version` output;
-- any named omission or `OPEN:` that applied;
-- anything that failed, with the literal log line.
-
-If a required job was skipped or the live acceptance was not recorded, say so plainly; a release
-report that hides a gap is worse than a red release.
-
----
-
-## 9. Gotchas
+## 11. Gotchas
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `prepare` fails on version | tag != root `[workspace.package] version` | Bump through a PR; cut a **new** tag |
-| `prepare` fails on ancestry | tag was cut from a topic branch or a local commit | Merge first; tag `origin/main` |
-| `prepare` fails on the gate check | the tag's commit never ran the gate, or the context is not named `Gate success` | Check `gh api repos/<o>/<r>/commits/<sha>/check-runs`; fix the context, re-tag |
-| `prepare` fails on live acceptance | variable missing or `main` moved | Re-run `docs/runbooks/live-acceptance.md`; set the variable to the new SHA |
-| `build-linux` fails the glibc assert | image drifted or a dependency raised the floor | Rebuild in the digest-pinned image; if the floor moves, change `Depends:` and the doc together |
-| `integrity` minisign fails | wrong key or a stale `SHA256SUMS` | Rebuild, re-sign; never publish unverified bytes |
-| `publish` 422 | asset exists with different bytes | Immutable version; bump. Identical bytes may be skipped |
-| `roundtrip` red | install or signature problem | Do not promote; delete the draft, fix, new tag |
-| `promote` public fetch fails on a private repo | asset API needs a token | Send the token to the asset API; the web endpoint rejects some tokens |
-| Two release runs for one tag | a re-run raced the first | `concurrency` is not cancelling by design; wait, then re-run only the failed job |
-| macOS runner is x86 | wrong label | The job's `uname -m` assert fails; fix the label, never ship the artifact |
-| arm64 `.deb` leg queued forever | `ubuntu-24.04-arm` not enabled | Use the documented self-hosted fallback; a queued job is a label/config bug |
+| `gh workflow run release.yml` reports no such workflow | `release.yml` is not on the default branch | Merge the PR, then dispatch |
+| `integrity` fails on `packaging/minisign.pub` | the public key is not committed | Generate the keypair, commit the public key, re-run |
+| `integrity` fails in `minisign -Sm` | the secret key has a password | Regenerate with an empty password and reset the secret |
+| `prepare` fails on semver or the root version | bad tag, or the tag != workspace version | Bump through a PR, then cut a valid tag |
+| `prepare` fails on a member version | a member has a literal `version =` | Use `version.workspace = true` |
+| `prepare` fails on ancestry | the tag commit is not on `origin/main` | Merge first, tag `origin/main` |
+| `prepare` fails on the gate check | the commit never ran the gate, or the context name changed | Check `gh api repos/<o>/<r>/commits/<sha>/check-runs` |
+| `prepare` fails on live acceptance | the variable is missing or `main` moved | Re-run `live-acceptance.md`, then set the variable |
+| `build-macos` fails at `security find-identity` | an identity string does not match the certificate | Fix the two `DEVELOPER_ID_*` variables |
+| `build-linux` fails the glibc assert | the image drifted, or a dependency raised the floor | Rebuild in the pinned image; if the floor moves, change `Depends:` and this file together |
+| `publish` refuses to overwrite | the asset exists with different bytes | The version is immutable; bump it |
+| a round-trip job is red | install, signature or digest problem | Do not promote; fix and re-run, or cut a new version |
+| the macOS runner is x86 | wrong label | The `uname -m` assert fails; fix the label |
 
----
+## 12. Checklist
 
-## 10. Checklist
+- [ ] `release.yml` is on `main`, and `packaging/minisign.pub` is committed.
+- [ ] All variables and secrets are set.
+- [ ] The signing jobs are protected: a GitHub environment with required reviewers, or dispatch
+  restricted to named people.
+- [ ] The rehearsal dispatch is green (`prepare`, both builds, `integrity`).
+- [ ] The gate is green on `origin/main` HEAD under `Gate success`.
+- [ ] The version was bumped by a merged PR; every member inherits.
+- [ ] Live acceptance is recorded and `LIVE_ACCEPTANCE_SHA` equals the tag commit.
+- [ ] The tag was created on the accepted SHA, pushed once, never moved.
+- [ ] `prepare`, both builds, `integrity` and `publish` are green.
+- [ ] Both round-trips are green, including the daemon negative case.
+- [ ] `promote` is green and the public signature and digest re-verified.
+- [ ] The operator install smoke passed on macOS and each owned Linux architecture.
 
-- [ ] Gate green on `origin/main` HEAD; `Gate success` is the context, not an older name.
-- [ ] Version bumped in the root manifest by a merged PR; every member inherits.
-- [ ] Functional and integration suites green locally on the candidate SHA.
-- [ ] Operator live reboot acceptance recorded; `LIVE_ACCEPTANCE_SHA` equals the tag commit.
-- [ ] Signing material present and certificates current.
-- [ ] `BUILD_IMAGE_UBUNTU` carries a digest; `CARGO_DEB_VERSION` is set.
-- [ ] Tag created on `origin/main`, pushed once, never moved.
-- [ ] `prepare` green (all four guards); build, integrity, publish green.
-- [ ] Both round-trip jobs green; the negative daemon case (`init` refuses overwrite) seen in the log.
-- [ ] `promote` green; public signature and digest re-verified.
-- [ ] Operator install smoke passed on macOS ARM and on each Linux architecture.
-- [ ] Release notes name the tag, the commit, the live-acceptance SHA, and any omission.
-- [ ] Release report recorded.
+## 13. Keeping this file true
 
----
-
-## 11. Keeping this file true
-
-This runbook changes in the same PR as `release.yml`, the signing secret set, the artifact names, or
-`CI-AND-RELEASE.md` §6. A renamed job, a new guard, a new artifact or a changed credential updates
-this file, the workflow and `CI-AND-RELEASE.md` together. The live-acceptance step is the one part
-that must never move into CI.
+This runbook changes in the same PR as `release.yml`, the variable/secret set, the artifact names,
+or `docs/CI-AND-RELEASE.md` §6. The live-acceptance step never moves into CI.
