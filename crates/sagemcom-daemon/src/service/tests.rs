@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::{
-    Placeholders, ServiceError, install, render, render_platform, template_dir, uninstall,
+    InstallPaths, Placeholders, ServiceError, install, render, render_platform, template_dir,
+    uninstall,
 };
 use crate::cli::ExitStatus;
 use crate::config::Platform;
@@ -23,6 +24,32 @@ fn packaging_dir() -> PathBuf {
 /// Return a path as owned text for an environment table.
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Set the binary path that the goldens render.
+const GOLDEN_BINARY: &str = "/opt/sagemcom/bin/sagemcom-daemon";
+/// Set the home directory that the goldens render.
+const GOLDEN_HOME: &str = "/Users/operator";
+/// Hold the `LaunchAgent` plist that the renderer must reproduce.
+const PLIST_GOLDEN: &str =
+    include_str!("../../tests/service/golden/com.mbuckaway.sagemcom-daemon.plist");
+/// Hold the systemd unit that the renderer must reproduce.
+const UNIT_GOLDEN: &str = include_str!("../../tests/service/golden/sagemcom-daemon.service");
+
+/// Return the service paths that use the platform default config.
+fn default_paths(binary: &Path) -> InstallPaths<'_> {
+    InstallPaths {
+        binary,
+        config: None,
+    }
+}
+
+/// Return the fixed environment that both goldens render against.
+fn golden_env() -> impl Fn(&str) -> Option<String> {
+    env(vec![
+        ("HOME", GOLDEN_HOME.to_owned()),
+        ("SAGEMCOM_DATA_DIR", path_string(&packaging_dir())),
+    ])
 }
 
 /// Build an environment lookup from an explicit table.
@@ -131,8 +158,12 @@ fn service_template_missing_is_usage() -> Result<(), Box<dyn Error>> {
     ]);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("the template is absent");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("the template is absent");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);
@@ -158,8 +189,12 @@ fn service_template_unreadable_is_usage() -> Result<(), Box<dyn Error>> {
     ]);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("the template is a directory");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("the template is a directory");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);
@@ -187,8 +222,12 @@ fn service_other_platform_template_is_usage() -> Result<(), Box<dyn Error>> {
     ]);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("only the Linux template is present");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("only the Linux template is present");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);
@@ -210,7 +249,7 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
     let exe = Path::new("/opt/sagemcom/bin/sagemcom-daemon");
 
     // Act
-    let body = render_platform(Platform::MacOs, exe, &env)?;
+    let body = render_platform(Platform::MacOs, default_paths(exe), &env)?;
 
     // Assert
     assert!(body.contains("<key>Label</key>"));
@@ -241,7 +280,7 @@ fn service_unit_renders_every_key() -> Result<(), Box<dyn Error>> {
     let exe = Path::new("/opt/sagemcom/bin/sagemcom-daemon");
 
     // Act
-    let body = render_platform(Platform::Linux, exe, &env)?;
+    let body = render_platform(Platform::Linux, default_paths(exe), &env)?;
 
     // Assert
     assert!(body.contains("Description=sagemcom modem connectivity monitor"));
@@ -257,6 +296,126 @@ fn service_unit_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("UMask=0077"));
     assert!(body.contains("WantedBy=default.target"));
     assert!(!body.contains("{{"));
+    Ok(())
+}
+
+#[test]
+fn service_unit_uses_percent_h_for_the_default_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+
+    // Act
+    let body = render_platform(
+        Platform::Linux,
+        default_paths(Path::new("/opt/sagemcom/bin/sagemcom-daemon")),
+        &env,
+    )?;
+
+    // Assert
+    assert!(body.contains(
+        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+    ));
+    Ok(())
+}
+
+#[test]
+fn service_unit_uses_an_absolute_custom_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let paths = InstallPaths {
+        binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        config: Some(Path::new("/etc/sagemcom/daemon.toml")),
+    };
+
+    // Act
+    let body = render_platform(Platform::Linux, paths, &env)?;
+
+    // Assert
+    assert!(body.contains(
+        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config /etc/sagemcom/daemon.toml"
+    ));
+    Ok(())
+}
+
+/// Assert the `LaunchAgent` keys that `CI-AND-RELEASE.md` §7.2 requires.
+fn assert_plist_keys(body: &str) {
+    assert!(body.contains("<key>Label</key>"));
+    assert!(body.contains("<string>com.mbuckaway.sagemcom-daemon</string>"));
+    assert!(body.contains("<key>ProgramArguments</key>"));
+    assert!(body.contains("<string>--config</string>"));
+    assert!(body.contains("<key>RunAtLoad</key>"));
+    assert!(body.contains("<key>KeepAlive</key>"));
+    assert!(body.contains("<key>Umask</key>"));
+    assert!(body.contains("<integer>077</integer>"));
+    assert!(body.contains("<key>StandardOutPath</key>"));
+    assert!(body.contains("<key>StandardErrorPath</key>"));
+}
+
+/// Assert the systemd keys that `CI-AND-RELEASE.md` §7.3 requires.
+fn assert_unit_keys(body: &str) {
+    assert!(body.contains("Description=sagemcom modem connectivity monitor"));
+    assert!(body.contains("After=network-online.target"));
+    assert!(body.contains("Wants=network-online.target"));
+    assert!(body.contains("Type=simple"));
+    assert!(body.contains(
+        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+    ));
+    assert!(body.contains("Restart=on-failure"));
+    assert!(body.contains("RestartSec=10"));
+    assert!(body.contains("TimeoutStopSec=10"));
+    assert!(body.contains("UMask=0077"));
+    assert!(body.contains("WantedBy=default.target"));
+}
+
+#[test]
+fn daemon_templates_match_the_goldens() -> Result<(), Box<dyn Error>> {
+    // The goldens render fixed inputs: the binary
+    // `/opt/sagemcom/bin/sagemcom-daemon`, the home `/Users/operator`, the
+    // config `/Users/operator/.config/sagemcom/daemon.toml`, and the logs
+    // `/Users/operator/Library/Logs/sagemcom-daemon.log` and
+    // `/Users/operator/Library/Logs/sagemcom-daemon.err.log`.
+    // Arrange
+    let env = golden_env();
+    let paths = default_paths(Path::new(GOLDEN_BINARY));
+
+    // Act
+    let plist = render_platform(Platform::MacOs, paths, &env)?;
+    let unit = render_platform(Platform::Linux, paths, &env)?;
+
+    // Assert
+    assert_eq!(plist, PLIST_GOLDEN);
+    assert_eq!(unit, UNIT_GOLDEN);
+    assert_plist_keys(&plist);
+    assert_unit_keys(&unit);
+    assert!(!plist.contains("SAGEMCOM_PASSWORD"));
+    assert!(!unit.contains("SAGEMCOM_PASSWORD"));
+    assert!(!plist.contains("password"));
+    assert!(!unit.contains("password"));
+    Ok(())
+}
+
+#[test]
+fn daemon_template_changed_path_fails() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let env = golden_env();
+    let paths = default_paths(Path::new("/usr/bin/sagemcom-daemon"));
+
+    // Act
+    let unit = render_platform(Platform::Linux, paths, &env)?;
+
+    // Assert
+    assert_ne!(unit, UNIT_GOLDEN);
+    assert!(
+        unit.contains(
+            "ExecStart=/usr/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+        )
+    );
     Ok(())
 }
 
@@ -300,7 +459,7 @@ fn service_install_prints_the_enable_command_on_macos() -> Result<(), Box<dyn Er
     let exe = Path::new("/opt/sagemcom/bin/sagemcom-daemon");
 
     // Act
-    let report = install(Platform::MacOs, exe, &env)?;
+    let report = install(Platform::MacOs, default_paths(exe), &env)?;
 
     // Assert
     let uid = fs::metadata(&home)?.uid();
@@ -330,7 +489,7 @@ fn service_install_prints_the_enable_command_on_linux() -> Result<(), Box<dyn Er
     let exe = Path::new("/opt/sagemcom/bin/sagemcom-daemon");
 
     // Act
-    let report = install(Platform::Linux, exe, &env)?;
+    let report = install(Platform::Linux, default_paths(exe), &env)?;
 
     // Assert
     assert_eq!(
@@ -342,9 +501,12 @@ fn service_install_prints_the_enable_command_on_linux() -> Result<(), Box<dyn Er
         "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon"
     );
     let body = fs::read_to_string(&report.target)?;
-    assert!(body.contains(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
-    ));
+    let config = xdg.join("sagemcom/daemon.toml");
+    let exec = format!(
+        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config {}",
+        config.display()
+    );
+    assert!(body.contains(exec.as_str()));
     Ok(())
 }
 
@@ -354,8 +516,12 @@ fn service_install_home_missing_is_usage() {
     let env = env(vec![("SAGEMCOM_DATA_DIR", path_string(&packaging_dir()))]);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("HOME is absent");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("HOME is absent");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);
@@ -376,8 +542,12 @@ fn service_install_parent_failure_is_usage() -> Result<(), Box<dyn Error>> {
     let env = home_env(&home);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("the parent is a file");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("the parent is a file");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);
@@ -392,7 +562,11 @@ fn service_uninstall_runs_stop_and_removes_the_file() -> Result<(), Box<dyn Erro
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
     let env = home_env(&home);
-    let installed = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)?;
+    let installed = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )?;
     let calls = RefCell::new(Vec::new());
     let run = |args: &[&str]| {
         calls.borrow_mut().push(
@@ -455,7 +629,11 @@ fn service_uninstall_leaves_config_and_logs() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
     let env = home_env(&home);
-    let installed = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)?;
+    let installed = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )?;
     let config = home.join(".config/sagemcom/daemon.toml");
     let log = home.join("Library/Logs/sagemcom-daemon.log");
     fs::create_dir_all(config.parent().expect("the config path has a parent"))?;
@@ -483,7 +661,11 @@ fn service_linux_install_without_xdg_uses_the_home_default() -> Result<(), Box<d
     let env = home_env(&home);
 
     // Act
-    let report = install(Platform::Linux, Path::new("/bin/sagemcom-daemon"), &env)?;
+    let report = install(
+        Platform::Linux,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )?;
 
     // Assert
     assert_eq!(
@@ -500,7 +682,11 @@ fn service_uninstall_linux_runs_both_stop_commands() -> Result<(), Box<dyn Error
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
     let env = home_env(&home);
-    let installed = install(Platform::Linux, Path::new("/bin/sagemcom-daemon"), &env)?;
+    let installed = install(
+        Platform::Linux,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )?;
     let calls = RefCell::new(Vec::new());
     let run = |args: &[&str]| {
         calls.borrow_mut().push(owned(args));
@@ -545,8 +731,12 @@ fn service_install_write_failure_is_usage() -> Result<(), Box<dyn Error>> {
     let env = home_env(&home);
 
     // Act
-    let error = install(Platform::MacOs, Path::new("/bin/sagemcom-daemon"), &env)
-        .expect_err("the target is a directory");
+    let error = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("the target is a directory");
 
     // Assert
     assert_eq!(error.status(), ExitStatus::Usage);

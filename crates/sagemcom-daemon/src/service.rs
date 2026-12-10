@@ -8,7 +8,7 @@
 //! It never runs a service manager. [`uninstall`] runs the platform stop
 //! through an injected closure, ignores its status, and removes the file.
 //!
-//! Both functions take the platform, the executable path and the environment
+//! Both functions take the platform, the install paths and the environment
 //! lookup as seams, so every branch is testable without a real service
 //! manager (`CI-AND-RELEASE.md` §7.1).
 
@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use crate::cli::ExitStatus;
 use crate::config::{self, Platform};
 
-/// Set the LaunchAgent label and the systemd instance name.
+/// Set the `LaunchAgent` label and the systemd instance name.
 const LABEL: &str = "com.mbuckaway.sagemcom-daemon";
-/// Set the LaunchAgent template file name.
+/// Set the `LaunchAgent` template file name.
 const PLIST_TEMPLATE: &str = "com.mbuckaway.sagemcom-daemon.plist.in";
-/// Set the installed LaunchAgent file name.
+/// Set the installed `LaunchAgent` file name.
 const PLIST_FILE: &str = "com.mbuckaway.sagemcom-daemon.plist";
 /// Set the systemd template file name.
 const UNIT_TEMPLATE: &str = "sagemcom-daemon.service.in";
@@ -35,10 +35,21 @@ const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 /// Set the systemd enable command that `install` prints.
 const LINUX_ENABLE: &str =
     "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon";
-/// Set the config path that the systemd unit passes to the daemon.
+/// Set the config suffix that the home default uses.
+const HOME_CONFIG_SUFFIX: &str = ".config/sagemcom/daemon.toml";
+/// Set the home config form that the systemd unit uses.
 const LINUX_CONFIG_PATH: &str = "%h/.config/sagemcom/daemon.toml";
 /// Set the mode of the written service file.
 const FILE_MODE: u32 = 0o644;
+
+/// Hold the binary and config paths that one service file renders.
+#[derive(Debug, Clone, Copy)]
+pub struct InstallPaths<'a> {
+    /// Set the daemon binary path.
+    pub binary: &'a Path,
+    /// Set the resolved config path, or `None` for the platform default.
+    pub config: Option<&'a Path>,
+}
 
 /// Report one completed install.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +137,7 @@ struct Placeholders {
     binary: String,
     /// Set the config path that the service passes to the daemon.
     config: String,
-    /// Set the LaunchAgent label.
+    /// Set the `LaunchAgent` label.
     label: &'static str,
     /// Set the macOS standard-output log path.
     stdout_log: String,
@@ -150,8 +161,12 @@ impl Placeholders {
 
 /// Render the platform template and write it to the user target.
 ///
-/// The function never runs a service manager. It returns the enable command so
-/// the caller can print it and the operator stays in control.
+/// The function resolves the config path from [`InstallPaths::config`] or the
+/// platform default. On Linux it renders the systemd `%h` form only when the
+/// config path is the home default; any other config path is rendered
+/// absolute. On macOS the config path is always absolute. The function never
+/// runs a service manager. It returns the enable command so the caller can
+/// print it and the operator stays in control.
 ///
 /// # Errors
 ///
@@ -162,10 +177,10 @@ impl Placeholders {
 /// or its parent cannot be written.
 pub fn install(
     platform: Platform,
-    exe: &Path,
+    paths: InstallPaths<'_>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<InstallReport, ServiceError> {
-    let body = render_platform(platform, exe, env)?;
+    let body = render_platform(platform, paths, env)?;
     let target = target_path(platform, env)?;
     create_parent(&target)?;
     write_service_file(&target, &body)?;
@@ -276,22 +291,28 @@ fn load_template(
 /// Build the placeholder table for one platform and home directory.
 fn placeholders(
     platform: Platform,
-    exe: &Path,
+    paths: InstallPaths<'_>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Placeholders, ServiceError> {
     let home = config::home_path(env).ok_or(ServiceError::Home)?;
-    let canonical = match exe.canonicalize() {
+    let config_path = config::resolve_config_path(paths.config, env).ok_or(ServiceError::Home)?;
+    let canonical = match paths.binary.canonicalize() {
         Ok(path) => path,
-        Err(_) => exe.to_path_buf(),
+        Err(_) => paths.binary.to_path_buf(),
     };
     let binary = display(&canonical);
-    let (config, stdout_log, stderr_log) = match platform {
+    let config = match platform {
+        Platform::Linux if config_path == home.join(HOME_CONFIG_SUFFIX) => {
+            LINUX_CONFIG_PATH.to_owned()
+        }
+        Platform::MacOs | Platform::Linux => display(&config_path),
+    };
+    let (stdout_log, stderr_log) = match platform {
         Platform::MacOs => (
-            display(&home.join(".config/sagemcom/daemon.toml")),
             display(&home.join("Library/Logs/sagemcom-daemon.log")),
             display(&home.join("Library/Logs/sagemcom-daemon.err.log")),
         ),
-        Platform::Linux => (LINUX_CONFIG_PATH.to_owned(), String::new(), String::new()),
+        Platform::Linux => (String::new(), String::new()),
     };
     Ok(Placeholders {
         binary,
@@ -310,11 +331,11 @@ fn display(path: &Path) -> String {
 /// Load the platform template and render it.
 fn render_platform(
     platform: Platform,
-    exe: &Path,
+    paths: InstallPaths<'_>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, ServiceError> {
-    let values = placeholders(platform, exe, env)?;
-    let template = load_template(platform, exe, env)?;
+    let values = placeholders(platform, paths, env)?;
+    let template = load_template(platform, paths.binary, env)?;
     render(&template, &values)
 }
 

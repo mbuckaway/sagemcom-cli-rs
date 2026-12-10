@@ -81,9 +81,11 @@ fn template_name() -> &'static str {
 
 /// Assert the rendered plist keys from `CI-AND-RELEASE.md` §7.2.
 #[cfg(target_os = "macos")]
-fn assert_keys(body: &str) {
+fn assert_keys(body: &str, home: &Path) {
+    let config = home.join("xdg/sagemcom/daemon.toml");
     assert!(body.contains("<key>Label</key>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
+    assert!(body.contains(config.to_string_lossy().as_ref()));
     assert!(body.contains("<key>RunAtLoad</key>"));
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
@@ -93,12 +95,13 @@ fn assert_keys(body: &str) {
 
 /// Assert the rendered unit keys from `CI-AND-RELEASE.md` §7.3.
 #[cfg(not(target_os = "macos"))]
-fn assert_keys(body: &str) {
+fn assert_keys(body: &str, home: &Path) {
+    let config = home.join("xdg/sagemcom/daemon.toml");
     assert!(body.contains("Description=sagemcom modem connectivity monitor"));
     assert!(body.contains("After=network-online.target"));
     assert!(body.contains("Wants=network-online.target"));
     assert!(body.contains("Type=simple"));
-    assert!(body.contains("--config %h/.config/sagemcom/daemon.toml"));
+    assert!(body.contains(config.to_string_lossy().as_ref()));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("RestartSec=10"));
     assert!(body.contains("TimeoutStopSec=10"));
@@ -131,7 +134,7 @@ fn daemon_install_render() -> Result<(), Box<dyn Error>> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(enable_fragment()));
     let body = fs::read_to_string(target(&home))?;
-    assert_keys(&body);
+    assert_keys(&body, &home);
     assert!(body.contains("sagemcom-daemon"));
     assert!(!body.contains("SAGEMCOM_PASSWORD"));
     Ok(())

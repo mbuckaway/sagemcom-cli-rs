@@ -108,7 +108,7 @@ pub enum Command {
 pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     match &cli.command {
         Some(Command::Init { force }) => run_init(cli, *force, context),
-        Some(Command::Install) => run_install(context),
+        Some(Command::Install) => run_install(cli, context),
         Some(Command::Uninstall) => run_uninstall(context),
         None => {
             writeln!(
@@ -142,7 +142,7 @@ fn run_init(cli: &Cli, force: bool, context: &mut RunContext<'_>) -> io::Result<
 }
 
 /// Render the platform service file and print its enable command.
-fn run_install(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
+fn run_install(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
@@ -153,7 +153,11 @@ fn run_install(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
             return Ok(ExitStatus::Failure);
         }
     };
-    match service::install(config::current_platform(), &exe, context.env) {
+    let paths = service::InstallPaths {
+        binary: &exe,
+        config: cli.config.as_deref(),
+    };
+    match service::install(config::current_platform(), paths, context.env) {
         Ok(report) => {
             writeln!(context.stdout, "{}", report.enable)?;
             Ok(ExitStatus::Success)

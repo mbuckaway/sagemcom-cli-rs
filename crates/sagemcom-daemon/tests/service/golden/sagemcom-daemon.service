@@ -1,0 +1,15 @@
+[Unit]
+Description=sagemcom modem connectivity monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target
