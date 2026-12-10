@@ -260,7 +260,7 @@ Citation base: `client.py`, `models.py`, `enums.py`, `const.py`, `exceptions.py`
 | area | module | contract | python_oracle (file:symbol; pinning test) | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|---|
 | api | client | `login(host,user,pass,method)` → session `{id,nonce}`; legacy one `logIn` action with `priority: true`; REST `POST /api/v1/login`; `AUTO` legacy-first then REST fallback | `client.py:555 login`; pin: `PT test_client_basic.py:229 test_login_success`; `:258 test_login_authentication_error`; `:347 test_login_with_preconfigured_fixture` | `client.rs::Client::login` | `-P unit: api_login_sha512` | byte | unverified | `[F]` `login_success`, `login_auth_error`; `[C]` REST login needs hardware; `AUTO` fallback mocked (`client.py:544-573`). The legacy half is mock-proven by `api_login_sha512`; a fake-modem login test is not yet written. |
-| api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P integration: rest_logout_posts_underscore_and_clears` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. The legacy method is owned by RT13; the REST path by RT32 (`RFR-1`). |
+| api | client | `logout()` → legacy `logOut` action (no xpath) or `POST /api/v1/logout`; legacy session becomes `session_id=-1`, `nonce=""`, `request_id=-1` | `client.py:575 logout`; pin: REST endpoint asserted `PT test_client_basic.py:536`; legacy `logOut` unasserted | `client.rs::Client::logout` | `-P unit: api_logout_legacy`; `-P unit: rest_logout_posts_underscore_and_clears` | byte | unverified | `[F]` `login_success` for session; `[C]` legacy `logOut` action shape; no direct legacy test. The legacy method is owned by RT13; the REST path by RT32 (`RFR-1`). |
 | api | auth | `get_encryption_method()` → `EncryptionMethod` or `None`; probes `MD5 → MD5_NONCE → SHA512`, skips `NONE`, stops on lockout; REST returns `NONE`; resets session after success | `client.py:594`; pin: `PT test_encryption_method.py:11 test_detection_stops_when_router_locks_login`, `:23 test_detection_moves_on_after_authentication_error`; `PT test_client_basic.py:485`, `:504`, `:519`, `:540` | `client.rs::detect_encryption_method` | `-P unit: api_encryption_probe_order`; `-P unit: api_encryption_lockout_stops`; `-P unit: api_encryption_probe_no_match_returns_none`; `-P unit: api_encryption_probe_auto_detects_rest` | semantic | match | Probe order and stop condition are behaviour; digest bytes are covered by the auth rows. `LoginRetryErrorException` is not caught in the loop, so it propagates and stops probing (`client.py:623-630`). RE2 RT31 promotes this row: the probe order, the lockout stop, the no-match `None` and the AUTO→REST detection are asserted; `api_encryption_probe_resets_session` also pins the post-success reset and `api_encryption_probe_rest_returns_none` the REST `NONE`. |
 | api | client | `get_value_by_xpath(xpath)` → JSON value; one `getValue` action, id 0; xpath percent-encoded with safe set `/=[]'@"` | `client.py:642`; pin: `PT test_client_basic.py:285 test_get_value_by_xpath_url_encoding`; `:997`, `:1015`, `:1034`; `PT test_request_retries.py:87` | `client.rs::get_value_by_xpath` | `-P unit: get_value_by_xpath_reserved_byte_encoding`; `-P unit: get_value_by_xpath_replays_xpath_value`; `-P unit: test_xpath_percent_encoding_uses_oracle_safe_set`; `-P functional: walking_skeleton_get_roundtrip` | byte | match | `[F]` `xpath_value`, `xpath_invalid_path`, `xpath_unknown_path_error`; the url-encoding test's own comment admits it does not assert the encoding (`PT test_client_basic.py:309-311`), so the harness must. RE0 RT13 promotes this row on the safe-set expectation authored from the oracle at `client.py:678`; RE3 RT35 adds the committed `xpath_value` replay and the reserved-byte encoding test, both in the `-P unit` gate. |
 | api | client | `get_values_by_xpaths({key: xpath})` → `{key: value}`; one `getValue` action per entry, ids in input order; per-action unknown-path suppression | `client.py:664`; pin: `PT test_client_basic.py:1056`, `:1083`, `:1172` | `client.rs::get_values_by_xpaths` | `-P unit: get_values_by_xpaths_mixed_errors` | byte | match | `[F]` `xpaths_mixed_errors`; action order must follow the input map, and `zip(..., strict=True)` requires equal lengths (`client.py:685-686`). RE3 RT36 promotes this row: the mixed-error reply returns the good values and suppresses the unknown path, and the action ids follow input order. |
@@ -1061,8 +1061,15 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
   operator) is missing.`** RE13.P2; the service install acceptance on both platforms has not run, so
   §8 item 7 is unmet. The rendered goldens are the agent-delivered proof.
 - **`BLOCKING: the policy Kani row is unverified until the nightly lane runs.`** The two harnesses
-  exist (`kani.rs`); RE15/RT123 wires the nightly lane. The row is the only daemon row left
-  `unverified`.
+  exist (`kani.rs`) and RE15 wires the weekly lane (`kani.yml`); the row flips only after a recorded
+  green run. It is the only daemon row left `unverified`.
+- **`BLOCKING: run_speed_test has no live test — the operator-only speed test blocks traffic and has
+  not run.`** The row stays `unverified`; only the action shape is mocked (`RD-6`). An operator run,
+  or a named exclusion, is required.
+- **`BLOCKING: the legacy login/logout halves have no fake-modem test.`** `api_login_sha512` proves
+  the SHA-512 shape and `api_logout_legacy` the session reset, but a fake-modem `logIn`/`logOut` test
+  has not been written, so those halves stay `unverified`. The REST halves are covered by the REST
+  blocker above.
 
 ### 7.4 OPEN items (affect specific rows, not the whole gate)
 
@@ -1134,8 +1141,10 @@ under `RD-2`, and `paths` under `RD-9` divergences). RE7 promoted 43 rows — th
 top-level read leaves and the 17 group read leaves — and RE8 promoted 37 more: the five §4.2 write
 leaves, 29 of the 30 §4.3 write leaves, the two §4.4 write gates and the §4.5 `rpc` row. That leaves
 13 oracle rows `unverified`: `system reboot` (mocked test only; the live reboot is deferred until all
-epics are complete and the operator is onsite) + 12 API rows (the REST/PortMapping/WanStatus surface
-under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
+epics are complete and the operator is onsite) + 12 API rows, gated by the §7.3 REST, PortMapping,
+live-reboot and legacy login/logout blockers or named as §7.2 exclusions (`get_logs`,
+`get_wan_status`, `WanStatus`); `run_speed_test` is operator-only and blocked in §7.3. `paths` counts
+among RE7's 43 but is `fixed`, not `match`, under `RD-9`. The daemon
 self-spec gate is separate and still **open**: RE10 promoted 18 of its 40 rows (`match`) on
 2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — RE11's Phase 0 promoted the delivered §6.6 `init` row,
 RE11 promoted the three policy rows it could prove (threshold, cooldown, cap), RE12 promoted the
