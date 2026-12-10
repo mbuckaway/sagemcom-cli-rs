@@ -5,8 +5,9 @@
 //! Run the `sagemcom-daemon` binary.
 //!
 //! The binary parses the arguments, installs the process log subscriber and
-//! branches before it builds the runtime: `init` runs sync, and the monitor
-//! loop runs on the multi-thread runtime (`DESIGN.md` §3.4, §10.6).
+//! branches before it builds the runtime: `init`, `install` and `uninstall`
+//! run sync, and the monitor loop runs on the multi-thread runtime
+//! (`DESIGN.md` §3.4, §10.6).
 
 use std::io;
 use std::process::ExitCode;

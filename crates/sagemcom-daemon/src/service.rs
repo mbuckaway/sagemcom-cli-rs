@@ -4,9 +4,10 @@
 //!
 //! The templates are runtime data, never `include_str!`-ed into the binary.
 //! [`install`] resolves the platform template, renders it once against a
-//! placeholder table, writes it 0644, and returns the exact enable command.
-//! It never runs a service manager. [`uninstall`] runs the platform stop
-//! through an injected closure, ignores its status, and removes the file.
+//! placeholder table, writes it 0644 through a same-directory temporary file
+//! and a rename, and returns the exact enable command. It never runs a service
+//! manager. [`uninstall`] always runs the platform stop through an injected
+//! closure, ignores its status, removes the file, and then reloads Linux.
 //!
 //! Both functions take the platform, the install paths and the environment
 //! lookup as seams, so every branch is testable without a real service
@@ -16,6 +17,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli::ExitStatus;
 use crate::config::{self, Platform};
@@ -94,6 +96,21 @@ pub enum ServiceError {
         /// Set the token between the braces.
         token: String,
     },
+    /// Report a template token that is never closed.
+    #[error("unclosed placeholder in the service template")]
+    UnclosedPlaceholder,
+    /// Report a substituted value that holds a control character.
+    #[error("the service template value {token} holds a control character")]
+    ControlCharacter {
+        /// Set the token whose value holds the character.
+        token: String,
+    },
+    /// Report a working directory that cannot be resolved.
+    #[error("cannot resolve the current directory: {message}")]
+    CurrentDir {
+        /// Set the operating-system message.
+        message: String,
+    },
     /// Report that `HOME` is absent or empty.
     #[error("cannot resolve the home directory: set HOME")]
     Home,
@@ -162,19 +179,24 @@ impl Placeholders {
 /// Render the platform template and write it to the user target.
 ///
 /// The function resolves the config path from [`InstallPaths::config`] or the
-/// platform default. On Linux it renders the systemd `%h` form only when the
-/// config path is the home default; any other config path is rendered
-/// absolute. On macOS the config path is always absolute. The function never
+/// platform default. A relative config path is resolved against the working
+/// directory. On Linux it renders the systemd `%h` form only when the config
+/// path is the home default; any other config path is rendered absolute. On
+/// macOS the config path is always absolute. It escapes each substituted value
+/// for the file syntax, writes through a temporary file and a rename, and never
 /// runs a service manager. It returns the enable command so the caller can
 /// print it and the operator stays in control.
 ///
 /// # Errors
 ///
-/// Return [`ServiceError::Home`] when `HOME` is absent, [`ServiceError::MissingTemplate`]
+/// Return [`ServiceError::Home`] when `HOME` is absent, [`ServiceError::CurrentDir`]
+/// when a relative config path cannot be resolved, [`ServiceError::MissingTemplate`]
 /// when no data directory holds the template, [`ServiceError::ReadTemplate`] when
 /// the template cannot be read, [`ServiceError::UnknownPlaceholder`] when the
-/// template holds an unknown token, and [`ServiceError::Write`] when the target
-/// or its parent cannot be written.
+/// template holds an unknown token, [`ServiceError::UnclosedPlaceholder`] when a
+/// token is never closed, [`ServiceError::ControlCharacter`] when a substituted
+/// value holds a newline, carriage return or NUL, and [`ServiceError::Write`]
+/// when the target or its parent cannot be written.
 pub fn install(
     platform: Platform,
     paths: InstallPaths<'_>,
@@ -188,11 +210,14 @@ pub fn install(
     Ok(InstallReport { target, enable })
 }
 
-/// Run the platform stop, then remove the user service file.
+/// Stop the platform service, remove the user service file, then reload.
 ///
-/// The stop command is best effort: its error and its non-zero status are
-/// ignored, so a missing service manager does not block the removal. A file
-/// that is already absent is success. The config and the logs stay.
+/// The stop always runs, even when the file is absent, so a service that a
+/// stale manager still holds is stopped. The stop command is best effort: its
+/// error and its non-zero status are ignored, so a missing service manager
+/// does not block the removal. A file that is already absent is success. The
+/// config and the logs stay. On Linux the reload runs after the removal so the
+/// removed unit is not loaded again.
 ///
 /// # Errors
 ///
@@ -205,27 +230,19 @@ pub fn uninstall(
     run: &dyn Fn(&[&str]) -> std::io::Result<()>,
 ) -> Result<UninstallReport, ServiceError> {
     let target = target_path(platform, env)?;
-    if !target.exists() {
-        return Ok(UninstallReport {
-            target,
-            removed: false,
-        });
-    }
     stop_service(platform, env, run)?;
-    match fs::remove_file(&target) {
-        Ok(()) => Ok(UninstallReport {
-            target,
-            removed: true,
-        }),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(UninstallReport {
-            target,
-            removed: false,
-        }),
-        Err(error) => Err(ServiceError::Remove {
-            path: target,
-            message: error.to_string(),
-        }),
-    }
+    let removed = match fs::remove_file(&target) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(ServiceError::Remove {
+                path: target,
+                message: error.to_string(),
+            });
+        }
+    };
+    reload_service(platform, run);
+    Ok(UninstallReport { target, removed })
 }
 
 /// Return the template file name that the platform uses.
@@ -241,7 +258,8 @@ fn template_name(platform: Platform) -> &'static str {
 ///
 /// `$SAGEMCOM_DATA_DIR` is the explicit override and is authoritative. Without
 /// it, the search tries `<dir(exe)>/../share/sagemcom/packaging`, then each
-/// `$XDG_DATA_DIRS` entry plus `/sagemcom/packaging`.
+/// `$XDG_DATA_DIRS` entry plus `/sagemcom/packaging`. Only Linux falls back to
+/// `/usr/local/share:/usr/share` when `$XDG_DATA_DIRS` is unset.
 fn template_dir(
     platform: Platform,
     exe: &Path,
@@ -255,20 +273,46 @@ fn template_dir(
         && let Some(prefix) = canonical.parent().and_then(Path::parent)
     {
         let candidate = prefix.join("share/sagemcom/packaging");
-        if candidate.join(name).is_file() {
+        if template_file(&candidate, name)? {
             return Ok(candidate);
         }
     }
-    let data_dirs = env("XDG_DATA_DIRS")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_XDG_DATA_DIRS.to_owned());
-    for entry in data_dirs.split(':').filter(|entry| !entry.is_empty()) {
-        let candidate = Path::new(entry).join("sagemcom/packaging");
-        if candidate.join(name).is_file() {
-            return Ok(candidate);
+    if let Some(data_dirs) = xdg_data_dirs(platform, env) {
+        for entry in data_dirs.split(':').filter(|entry| !entry.is_empty()) {
+            let candidate = Path::new(entry).join("sagemcom/packaging");
+            if template_file(&candidate, name)? {
+                return Ok(candidate);
+            }
         }
     }
     Err(ServiceError::MissingTemplate { name })
+}
+
+/// Return the `$XDG_DATA_DIRS` value that this platform searches.
+///
+/// An explicit value wins on both platforms. Only Linux falls back to the
+/// system data directories; macOS packages use the exe-relative path.
+fn xdg_data_dirs(platform: Platform, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    env("XDG_DATA_DIRS")
+        .filter(|value| !value.is_empty())
+        .or_else(|| (platform == Platform::Linux).then(|| DEFAULT_XDG_DATA_DIRS.to_owned()))
+}
+
+/// Return whether one candidate directory holds the template.
+///
+/// A missing file moves the search to the next candidate. Any other metadata
+/// failure, such as a permission error, is reported: treating it as missing
+/// would hide an unreadable package.
+fn template_file(candidate: &Path, name: &str) -> Result<bool, ServiceError> {
+    let path = candidate.join(name);
+    match fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ServiceError::ReadTemplate {
+            path,
+            message: error.to_string(),
+        }),
+    }
 }
 
 /// Read the platform template from its resolved data directory.
@@ -296,21 +340,27 @@ fn placeholders(
 ) -> Result<Placeholders, ServiceError> {
     let home = config::home_path(env).ok_or(ServiceError::Home)?;
     let config_path = config::resolve_config_path(paths.config, env).ok_or(ServiceError::Home)?;
+    let config_path = absolute_config(config_path)?;
     let canonical = match paths.binary.canonicalize() {
         Ok(path) => path,
         Err(_) => paths.binary.to_path_buf(),
     };
-    let binary = display(&canonical);
-    let config = match platform {
-        Platform::Linux if config_path == home.join(HOME_CONFIG_SUFFIX) => {
-            LINUX_CONFIG_PATH.to_owned()
-        }
-        Platform::MacOs | Platform::Linux => display(&config_path),
+    let binary = escape_value(platform, &display(&canonical));
+    let config = if platform == Platform::Linux && config_path == home.join(HOME_CONFIG_SUFFIX) {
+        LINUX_CONFIG_PATH.to_owned()
+    } else {
+        escape_value(platform, &display(&config_path))
     };
     let (stdout_log, stderr_log) = match platform {
         Platform::MacOs => (
-            display(&home.join("Library/Logs/sagemcom-daemon.log")),
-            display(&home.join("Library/Logs/sagemcom-daemon.err.log")),
+            escape_value(
+                platform,
+                &display(&home.join("Library/Logs/sagemcom-daemon.log")),
+            ),
+            escape_value(
+                platform,
+                &display(&home.join("Library/Logs/sagemcom-daemon.err.log")),
+            ),
         ),
         Platform::Linux => (String::new(), String::new()),
     };
@@ -321,6 +371,43 @@ fn placeholders(
         stdout_log,
         stderr_log,
     })
+}
+
+/// Resolve a relative config path against the working directory.
+///
+/// launchd and systemd resolve a relative `--config` against `/`, so the
+/// rendered service file must carry an absolute path.
+fn absolute_config(path: PathBuf) -> Result<PathBuf, ServiceError> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    std::env::current_dir()
+        .map(|directory| directory.join(path))
+        .map_err(|error| ServiceError::CurrentDir {
+            message: error.to_string(),
+        })
+}
+
+/// Escape one substituted value for the platform's file syntax.
+fn escape_value(platform: Platform, value: &str) -> String {
+    match platform {
+        Platform::MacOs => xml_escape(value),
+        Platform::Linux => value.replace('%', "%%"),
+    }
+}
+
+/// Escape the three XML characters that a plist value may hold.
+fn xml_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 /// Return one path as display text.
@@ -342,24 +429,32 @@ fn render_platform(
 /// Replace every `{{TOKEN}}` in one template with one pass.
 ///
 /// A substituted value is copied verbatim and is never scanned again, so a
-/// value that holds `{{` cannot expand a second token.
+/// value that holds `{{` cannot expand a second token. A value that holds a
+/// newline, a carriage return or NUL is rejected: the service file is
+/// line-oriented, so such a value could inject a directive. An unclosed `{{`
+/// is an error rather than literal text.
 fn render(template: &str, values: &Placeholders) -> Result<String, ServiceError> {
     let mut rendered = String::with_capacity(template.len());
     let mut rest = template;
     while let Some((before, tail)) = rest.split_once("{{") {
         rendered.push_str(before);
         let Some((token, after)) = tail.split_once("}}") else {
-            rendered.push_str("{{");
-            rendered.push_str(tail);
-            return Ok(rendered);
+            return Err(ServiceError::UnclosedPlaceholder);
         };
-        if let Some(value) = values.lookup(token) {
-            rendered.push_str(value);
-        } else {
+        let Some(value) = values.lookup(token) else {
             return Err(ServiceError::UnknownPlaceholder {
                 token: token.to_owned(),
             });
+        };
+        if value
+            .chars()
+            .any(|character| matches!(character, '\n' | '\r' | '\0'))
+        {
+            return Err(ServiceError::ControlCharacter {
+                token: token.to_owned(),
+            });
         }
+        rendered.push_str(value);
         rest = after;
     }
     rendered.push_str(rest);
@@ -406,21 +501,71 @@ fn create_parent(path: &Path) -> Result<(), ServiceError> {
         .map_err(|error| write_error(parent, &error))
 }
 
-/// Write one service file with mode 0644.
+/// Write one service file atomically with mode 0644.
+///
+/// The body lands in a fresh file in the same directory and is then renamed
+/// over the target. A failed write cannot truncate the previous file, and a
+/// planted symlink is replaced rather than followed.
 fn write_service_file(path: &Path, body: &str) -> Result<(), ServiceError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().map_or_else(
+        || "service".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let temp = write_temp(parent, &name, body)?;
+    if let Err(error) = fs::rename(&temp, path) {
+        remove_best_effort(&temp);
+        return Err(write_error(path, &error));
+    }
+    Ok(())
+}
+
+/// Write one temporary service file in `parent`, retrying a name collision.
+fn write_temp(parent: &Path, name: &str, body: &str) -> Result<PathBuf, ServiceError> {
+    for _attempt in 0..8 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{}.{sequence}.tmp", std::process::id()));
+        match write_one(&candidate, body) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                remove_best_effort(&candidate);
+                return Err(write_error(&candidate, &error));
+            }
+        }
+    }
+    Err(write_error(
+        parent,
+        &std::io::Error::new(ErrorKind::AlreadyExists, "too many temporary service files"),
+    ))
+}
+
+/// Write one file with mode 0644 and flush it to disk.
+fn write_one(path: &Path, body: &str) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(FILE_MODE)
-        .open(path)
-        .map_err(|error| write_error(path, &error))?;
-    file.write_all(body.as_bytes())
-        .map_err(|error| write_error(path, &error))?;
+        .open(path)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
     drop(file);
     fs::set_permissions(path, fs::Permissions::from_mode(FILE_MODE))
-        .map_err(|error| write_error(path, &error))
 }
+
+/// Remove one temporary path and ignore a failure, because the caller reports
+/// another error.
+fn remove_best_effort(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        tracing::debug!(%error, "cannot remove a temporary service file");
+    }
+}
+
+/// Count the temporary service files this process created.
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Build one write error for a path.
 fn write_error(path: &Path, error: &std::io::Error) -> ServiceError {
@@ -480,9 +625,18 @@ fn stop_service(
                 "--now",
                 "sagemcom-daemon",
             ]));
-            drop(run(&["systemctl", "--user", "daemon-reload"]));
             Ok(())
         }
+    }
+}
+
+/// Reload the user manager after the unit file changed, ignoring its status.
+///
+/// The reload runs after the file is removed, so the manager observes the
+/// removal. macOS has no equivalent step.
+fn reload_service(platform: Platform, run: &dyn Fn(&[&str]) -> std::io::Result<()>) {
+    if platform == Platform::Linux {
+        drop(run(&["systemctl", "--user", "daemon-reload"]));
     }
 }
 

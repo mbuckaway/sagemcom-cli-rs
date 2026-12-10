@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::{
-    InstallPaths, Placeholders, ServiceError, install, render, render_platform, template_dir,
-    uninstall,
+    DEFAULT_XDG_DATA_DIRS, InstallPaths, Placeholders, ServiceError, install, render,
+    render_platform, template_dir, uninstall, xdg_data_dirs,
 };
 use crate::cli::ExitStatus;
 use crate::config::Platform;
@@ -261,12 +261,52 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("<key>RunAtLoad</key>"));
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
-    assert!(body.contains("<integer>077</integer>"));
+    assert!(body.contains("<!-- 0o077 -->"));
+    assert!(body.contains("<integer>63</integer>"));
     assert!(body.contains(&path_string(&home.join("Library/Logs/sagemcom-daemon.log"))));
     assert!(body.contains(&path_string(
         &home.join("Library/Logs/sagemcom-daemon.err.log")
     )));
     assert!(!body.contains("{{"));
+    Ok(())
+}
+
+#[test]
+fn service_plist_umask_is_decimal_63() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+
+    // Act
+    let body = render_platform(
+        Platform::MacOs,
+        default_paths(Path::new("/opt/sagemcom/bin/sagemcom-daemon")),
+        &env,
+    )?;
+
+    // Assert — launchd reads the integer as decimal, so umask 0o077 is 63.
+    assert!(body.contains("<!-- 0o077 -->"));
+    assert!(body.contains("<integer>63</integer>"));
+    assert!(!body.contains("<integer>077</integer>"));
+    Ok(())
+}
+
+#[test]
+fn service_plist_escapes_xml() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let binary = Path::new("/opt/a&b<c>/sagemcom-daemon");
+
+    // Act
+    let body = render_platform(Platform::MacOs, default_paths(binary), &env)?;
+
+    // Assert
+    assert!(body.contains("<string>/opt/a&amp;b&lt;c&gt;/sagemcom-daemon</string>"));
     Ok(())
 }
 
@@ -288,7 +328,7 @@ fn service_unit_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("Wants=network-online.target"));
     assert!(body.contains("Type=simple"));
     assert!(body.contains(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
     ));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("RestartSec=10"));
@@ -316,7 +356,7 @@ fn service_unit_uses_percent_h_for_the_default_config() -> Result<(), Box<dyn Er
 
     // Assert
     assert!(body.contains(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
     ));
     Ok(())
 }
@@ -338,8 +378,72 @@ fn service_unit_uses_an_absolute_custom_config() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert!(body.contains(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config /etc/sagemcom/daemon.toml"
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"/etc/sagemcom/daemon.toml\""
     ));
+    Ok(())
+}
+
+#[test]
+fn service_install_makes_a_relative_config_absolute() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let relative = Path::new("daemon.toml");
+    let paths = InstallPaths {
+        binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        config: Some(relative),
+    };
+
+    // Act
+    let body = render_platform(Platform::MacOs, paths, &env)?;
+
+    // Assert — launchd would resolve a relative path against `/`.
+    let absolute = std::env::current_dir()?.join(relative);
+    assert!(body.contains(&path_string(&absolute)));
+    Ok(())
+}
+
+#[test]
+fn service_unit_quotes_a_path_with_spaces() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let paths = InstallPaths {
+        binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        config: Some(Path::new("/tmp/with space/daemon.toml")),
+    };
+
+    // Act
+    let body = render_platform(Platform::Linux, paths, &env)?;
+
+    // Assert
+    assert!(body.contains(
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"/tmp/with space/daemon.toml\""
+    ));
+    Ok(())
+}
+
+#[test]
+fn service_unit_escapes_a_percent_in_a_custom_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let paths = InstallPaths {
+        binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        config: Some(Path::new("/tmp/100%/daemon.toml")),
+    };
+
+    // Act
+    let body = render_platform(Platform::Linux, paths, &env)?;
+
+    // Assert — systemd expands a literal `%` unless it is doubled.
+    assert!(body.contains("--config \"/tmp/100%%/daemon.toml\""));
     Ok(())
 }
 
@@ -352,7 +456,8 @@ fn assert_plist_keys(body: &str) {
     assert!(body.contains("<key>RunAtLoad</key>"));
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
-    assert!(body.contains("<integer>077</integer>"));
+    assert!(body.contains("<!-- 0o077 -->"));
+    assert!(body.contains("<integer>63</integer>"));
     assert!(body.contains("<key>StandardOutPath</key>"));
     assert!(body.contains("<key>StandardErrorPath</key>"));
 }
@@ -364,7 +469,7 @@ fn assert_unit_keys(body: &str) {
     assert!(body.contains("Wants=network-online.target"));
     assert!(body.contains("Type=simple"));
     assert!(body.contains(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
     ));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("RestartSec=10"));
@@ -411,11 +516,9 @@ fn daemon_template_changed_path_fails() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert_ne!(unit, UNIT_GOLDEN);
-    assert!(
-        unit.contains(
-            "ExecStart=/usr/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml"
-        )
-    );
+    assert!(unit.contains(
+        "ExecStart=\"/usr/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
+    ));
     Ok(())
 }
 
@@ -447,6 +550,24 @@ fn service_render_does_not_reexpand_a_value() {
 
     // Assert
     assert_eq!(result, Ok("{{CONFIG}}".to_owned()));
+}
+
+#[test]
+fn service_render_rejects_a_control_character() {
+    // Arrange
+    let placeholders = Placeholders {
+        binary: "line\nbreak".to_owned(),
+        ..empty_placeholders()
+    };
+
+    // Act
+    let result = render("{{BINARY}}", &placeholders);
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(ServiceError::ControlCharacter { ref token }) if token == "BINARY"
+    ));
 }
 
 #[test]
@@ -503,10 +624,65 @@ fn service_install_prints_the_enable_command_on_linux() -> Result<(), Box<dyn Er
     let body = fs::read_to_string(&report.target)?;
     let config = xdg.join("sagemcom/daemon.toml");
     let exec = format!(
-        "ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config {}",
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"{}\"",
         config.display()
     );
     assert!(body.contains(exec.as_str()));
+    Ok(())
+}
+
+#[test]
+fn service_install_replaces_a_planted_symlink() -> Result<(), Box<dyn Error>> {
+    // Arrange — a victim file and a symlink at the service-file target.
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    fs::create_dir_all(target.parent().expect("the target has a parent"))?;
+    let victim = dir.path().join("victim");
+    fs::write(&victim, "victim\n")?;
+    std::os::unix::fs::symlink(&victim, &target)?;
+
+    // Act
+    let report = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    )?;
+
+    // Assert — the rename replaces the symlink and never follows it.
+    assert_eq!(report.target, target);
+    assert_eq!(fs::read_to_string(&victim)?, "victim\n");
+    assert!(!fs::symlink_metadata(&target)?.file_type().is_symlink());
+    assert!(fs::read_to_string(&target)?.contains("<key>Label</key>"));
+    Ok(())
+}
+
+#[test]
+fn service_install_failure_keeps_the_old_file() -> Result<(), Box<dyn Error>> {
+    // Arrange — an installed file in a directory that refuses new entries.
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    let parent = home.join("Library/LaunchAgents");
+    fs::create_dir_all(&parent)?;
+    let target = parent.join("com.mbuckaway.sagemcom-daemon.plist");
+    fs::write(&target, "old\n")?;
+    let env = home_env(&home);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o500))?;
+
+    // Act
+    let result = install(
+        Platform::MacOs,
+        default_paths(Path::new("/bin/sagemcom-daemon")),
+        &env,
+    );
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+
+    // Assert — a failed temporary write never truncates the old file.
+    let error = result.expect_err("the parent refuses the temporary file");
+    assert!(matches!(error, ServiceError::Write { .. }));
+    assert_eq!(fs::read_to_string(&target)?, "old\n");
     Ok(())
 }
 
@@ -598,7 +774,7 @@ fn service_uninstall_runs_stop_and_removes_the_file() -> Result<(), Box<dyn Erro
 
 #[test]
 fn service_uninstall_is_idempotent() -> Result<(), Box<dyn Error>> {
-    // Arrange
+    // Arrange — no installed service file, but a fake service manager.
     let dir = TempDir::new()?;
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
@@ -616,9 +792,17 @@ fn service_uninstall_is_idempotent() -> Result<(), Box<dyn Error>> {
     // Act
     let report = uninstall(Platform::MacOs, &env, &run)?;
 
-    // Assert
+    // Assert — the stop still runs; the absent file is not an error.
+    let uid = fs::metadata(&home)?.uid();
     assert!(!report.removed);
-    assert_eq!(calls.borrow().len(), 0);
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![vec![
+            "launchctl".to_owned(),
+            "bootout".to_owned(),
+            format!("gui/{uid}/com.mbuckaway.sagemcom-daemon"),
+        ]]
+    );
     Ok(())
 }
 
@@ -677,7 +861,7 @@ fn service_linux_install_without_xdg_uses_the_home_default() -> Result<(), Box<d
 
 #[test]
 fn service_uninstall_linux_runs_both_stop_commands() -> Result<(), Box<dyn Error>> {
-    // Arrange
+    // Arrange — record each call and whether the unit file still exists.
     let dir = TempDir::new()?;
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
@@ -689,6 +873,40 @@ fn service_uninstall_linux_runs_both_stop_commands() -> Result<(), Box<dyn Error
     )?;
     let calls = RefCell::new(Vec::new());
     let run = |args: &[&str]| {
+        calls
+            .borrow_mut()
+            .push((owned(args), installed.target.exists()));
+        Ok(())
+    };
+
+    // Act
+    let report = uninstall(Platform::Linux, &env, &run)?;
+
+    // Assert — disable, remove, then daemon-reload loads the removal.
+    assert!(report.removed);
+    assert!(!installed.target.exists());
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![
+            (
+                owned(&["systemctl", "--user", "disable", "--now", "sagemcom-daemon"]),
+                true,
+            ),
+            (owned(&["systemctl", "--user", "daemon-reload"]), false),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn service_uninstall_stops_even_when_the_file_is_absent() -> Result<(), Box<dyn Error>> {
+    // Arrange — no unit file, but the service manager must still stop.
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = |args: &[&str]| {
         calls.borrow_mut().push(owned(args));
         Ok(())
     };
@@ -697,8 +915,7 @@ fn service_uninstall_linux_runs_both_stop_commands() -> Result<(), Box<dyn Error
     let report = uninstall(Platform::Linux, &env, &run)?;
 
     // Assert
-    assert!(report.removed);
-    assert!(!installed.target.exists());
+    assert!(!report.removed);
     assert_eq!(
         calls.borrow().clone(),
         vec![
@@ -710,7 +927,7 @@ fn service_uninstall_linux_runs_both_stop_commands() -> Result<(), Box<dyn Error
 }
 
 #[test]
-fn service_render_keeps_an_unclosed_token() {
+fn service_render_rejects_an_unclosed_token() {
     // Arrange
     let placeholders = empty_placeholders();
 
@@ -718,7 +935,7 @@ fn service_render_keeps_an_unclosed_token() {
     let result = render("value={{BINARY", &placeholders);
 
     // Assert
-    assert_eq!(result, Ok("value={{BINARY".to_owned()));
+    assert_eq!(result, Err(ServiceError::UnclosedPlaceholder));
 }
 
 #[test]
@@ -742,4 +959,50 @@ fn service_install_write_failure_is_usage() -> Result<(), Box<dyn Error>> {
     assert_eq!(error.status(), ExitStatus::Usage);
     assert!(matches!(error, ServiceError::Write { .. }));
     Ok(())
+}
+
+#[test]
+fn service_template_dir_permission_error_is_read_template() -> Result<(), Box<dyn Error>> {
+    // Arrange — a data directory the process cannot search.
+    let dir = TempDir::new()?;
+    let blocked = dir.path().join("blocked");
+    fs::create_dir(&blocked)?;
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000))?;
+    let env = env(vec![("XDG_DATA_DIRS", path_string(&blocked))]);
+
+    // Act
+    let result = template_dir(Platform::MacOs, Path::new("/no/such/exe"), &env);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700))?;
+
+    // Assert — a permission error is not "missing".
+    let expected = blocked.join("sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in");
+    assert!(matches!(
+        result,
+        Err(ServiceError::ReadTemplate { ref path, .. }) if *path == expected
+    ));
+    Ok(())
+}
+
+#[test]
+fn service_template_dir_macos_ignores_the_linux_default() {
+    // Arrange
+    let no_env = env(vec![]);
+
+    // Act
+    let mac = xdg_data_dirs(Platform::MacOs, &no_env);
+
+    // Assert — macOS never searches the Linux system data directories.
+    assert_eq!(mac, None);
+}
+
+#[test]
+fn service_template_dir_linux_uses_the_default_when_xdg_is_unset() {
+    // Arrange
+    let no_env = env(vec![]);
+
+    // Act
+    let linux = xdg_data_dirs(Platform::Linux, &no_env);
+
+    // Assert
+    assert_eq!(linux, Some(DEFAULT_XDG_DATA_DIRS.to_owned()));
 }

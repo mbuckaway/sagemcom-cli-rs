@@ -1099,7 +1099,14 @@ pub fn init_config(path: &Path, force: bool) -> Result<(), InitError> {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
-    Ok(())
+    drop(file);
+    // A create and an existing-file truncate both defer to the process umask,
+    // and `--force` keeps the old mode. Set 0644 explicitly so init is
+    // deterministic.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|error| InitError::Write {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
 }
 
 /// Create the parent directory with mode 0700 when it is absent.

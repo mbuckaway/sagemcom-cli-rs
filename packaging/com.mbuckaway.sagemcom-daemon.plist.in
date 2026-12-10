@@ -15,7 +15,8 @@
     <key>KeepAlive</key>
     <true/>
     <key>Umask</key>
-    <integer>077</integer>
+    <!-- 0o077 -->
+    <integer>63</integer>
     <key>StandardOutPath</key>
     <string>{{STDOUT_LOG}}</string>
     <key>StandardErrorPath</key>

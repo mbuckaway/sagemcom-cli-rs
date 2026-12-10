@@ -163,8 +163,8 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sag
 launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon" | head -30
 ```
 
-The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077`, and absolute `ProgramArguments` with
-`--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
+The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077` (stored as the decimal integer `63`), and
+absolute `ProgramArguments` with `--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
 environment: the daemon refuses to start with it. `SAGEMCOM_ALLOW_AGENT=1` is the deliberate
 override.
 

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-//! Parse the daemon command line and run the sync command.
+//! Parse the daemon command line and run the sync commands.
 //!
-//! The module keeps only the operator `init` command. The monitor loop runs
-//! from [`crate::daemon::run`] on the multi-thread runtime that `main` builds.
+//! The module keeps the operator `init`, `install` and `uninstall` commands.
+//! The monitor loop runs from [`crate::daemon::run`] on the multi-thread
+//! runtime that `main` builds.
 
 use std::fmt;
 use std::io;
@@ -189,13 +190,26 @@ fn process_command(args: &[&str]) -> io::Result<()> {
             "the service command is empty",
         ));
     };
-    let status = std::process::Command::new(program).args(rest).status()?;
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    remove_password_env(&mut command);
+    let status = command.status()?;
     if status.success() {
         return Ok(());
     }
     Err(io::Error::other(format!(
         "{program} exited with status {status}"
     )))
+}
+
+/// Keep the password out of the service manager child process.
+///
+/// The stop command needs no credential, and the child must not inherit one
+/// from the daemon's environment.
+fn remove_password_env(command: &mut std::process::Command) {
+    command
+        .env_remove(config::PASSWORD_ENV)
+        .env_remove(config::PASSWORD_ENV_FALLBACK);
 }
 
 #[cfg(test)]

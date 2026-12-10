@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/sagemcom/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml
+ExecStart="/opt/sagemcom/bin/sagemcom-daemon" --config "%h/.config/sagemcom/daemon.toml"
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=10

@@ -1485,6 +1485,23 @@ fn config_init_sets_mode_0644() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn config_init_force_resets_the_mode_to_0644() -> Result<(), Box<dyn Error>> {
+    // Arrange — an existing file with a restrictive mode.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+    fs::write(&path, "original\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+
+    // Act
+    init_config(&path, true)?;
+
+    // Assert — init does not inherit the process umask or the old mode.
+    let mode = fs::metadata(&path)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+    Ok(())
+}
+
+#[test]
 fn test_config_init_creates_parent_directories() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;

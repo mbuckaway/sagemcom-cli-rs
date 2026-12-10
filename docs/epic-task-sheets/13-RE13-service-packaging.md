@@ -22,9 +22,7 @@ Exact ownership: `crates/sagemcom-daemon/src/service.rs`, the `packaging/*.in` t
 `share/sagemcom/packaging/`), their goldens under `crates/sagemcom-daemon/tests/service/golden/`, and
 `docs/runbooks/daemon-install.md`.
 
-The templates are **runtime data**, not crate-embedded strings: `CI-AND-RELEASE.md` §7.1 resolves
-them from `$SAGEMCOM_DATA_DIR`, then `<dir(current_exe)>/../share/sagemcom/packaging/`, then
-`$XDG_DATA_DIRS`, and forbids `include_str!`. Tests set `$SAGEMCOM_DATA_DIR`.
+The templates are **runtime data**, not crate-embedded strings; tests set `$SAGEMCOM_DATA_DIR`.
 
 Non-goals: no root service by default (ADR-007), no `plist` crate, no `sd-notify`, no service start
 by the agent, no 24/7 claim.
@@ -238,9 +236,10 @@ runs the enable command.
 
 `RE13.P1` Exit:
 
-- [ ] Template-rendering tests pass on both platforms (golden files).
-- [ ] No `plist` crate, no `sd-notify`.
-- [ ] The rendered unit passes `systemd-analyze verify` where available.
+- [x] Template-rendering tests pass on both platforms (golden files).
+- [x] No `plist` crate, no `sd-notify`.
+- [x] The rendered unit passes `systemd-analyze verify` where available (unavailable on the macOS
+  authoring host; recorded in the PR).
 
 `RE13.P2` Exit:
 
@@ -251,6 +250,7 @@ runs the enable command.
 
 Status line: `2026-12-06 — RE13 pending; the operator install is M8 evidence.`
 Status line: `2026-12-09 — RE13 started on topic/re13-service-packaging; RE9 is merged (072a823), so the entry condition holds. The templates are runtime data per CI-AND-RELEASE §7.1; init is already delivered and this epic only pins its 0644 mode.`
+Status line: `2026-12-10 — RE13.P1 green after the five-way review: 1385 unit / 325 functional; coverage 95.68 % lines / 91.70 % branches (1084 branches); both goldens byte-exact; the plist Umask is decimal 63 (0o077); install writes atomically, resolves a relative --config, and never starts; uninstall is idempotent and stops through a mock runner; no real service manager was invoked. systemd-analyze is unavailable on this host.`
 Status line: `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
 ## 12 Open questions & risks
 

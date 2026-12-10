@@ -4,8 +4,8 @@
 //!
 //! Every test runs the built binary with a temporary `HOME`, `XDG_CONFIG_HOME`
 //! and `SAGEMCOM_DATA_DIR`. The `PATH` points at a fake service manager that
-//! does nothing, so no test runs `launchctl`, runs `systemctl`, or starts a
-//! service.
+//! records its calls in a marker file, so no test runs `launchctl`, runs
+//! `systemctl`, or starts a service.
 
 use std::error::Error;
 use std::fs;
@@ -33,14 +33,24 @@ fn command(home: &Path, data: &Path, path_dir: &Path) -> Result<Command, Box<dyn
     Ok(command)
 }
 
-/// Write a fake `launchctl` and `systemctl` that exit zero.
+/// Write a fake `launchctl` and `systemctl` that record each call and exit zero.
 fn fake_service_manager(directory: &Path) -> Result<(), Box<dyn Error>> {
+    let marker = directory.join("calls");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> '{}'\nexit 0\n",
+        marker.display()
+    );
     for name in ["launchctl", "systemctl"] {
         let path = directory.join(name);
-        fs::write(&path, "#!/bin/sh\nexit 0\n")?;
+        fs::write(&path, &body)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
+}
+
+/// Return the marker file that the fake service manager appends to.
+fn calls(bin: &Path) -> PathBuf {
+    bin.join("calls")
 }
 
 /// Return the service file that `install` writes on this platform.
@@ -89,6 +99,7 @@ fn assert_keys(body: &str, home: &Path) {
     assert!(body.contains("<key>RunAtLoad</key>"));
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
+    assert!(body.contains("<integer>63</integer>"));
     assert!(body.contains("<key>StandardOutPath</key>"));
     assert!(body.contains("<key>StandardErrorPath</key>"));
 }
@@ -107,6 +118,23 @@ fn assert_keys(body: &str, home: &Path) {
     assert!(body.contains("TimeoutStopSec=10"));
     assert!(body.contains("UMask=0077"));
     assert!(body.contains("WantedBy=default.target"));
+}
+
+/// Assert the plist carries the resolved binary and the `--config` flag.
+#[cfg(target_os = "macos")]
+fn assert_exec(body: &str, binary: &Path, _config: &Path) {
+    assert!(body.contains(&format!("<string>{}</string>", binary.display())));
+    assert!(body.contains("<string>--config</string>"));
+}
+
+/// Assert the unit's ExecStart carries the resolved binary and config.
+#[cfg(not(target_os = "macos"))]
+fn assert_exec(body: &str, binary: &Path, config: &Path) {
+    assert!(body.contains(&format!(
+        "ExecStart=\"{}\" --config \"{}\"",
+        binary.display(),
+        config.display()
+    )));
 }
 
 /// Prepare the home, the fake manager and the command for one test.
@@ -134,9 +162,15 @@ fn daemon_install_render() -> Result<(), Box<dyn Error>> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(enable_fragment()));
     let body = fs::read_to_string(target(&home))?;
+    let binary = fs::canonicalize(env!("CARGO_BIN_EXE_sagemcom-daemon"))?;
+    let config = home.join("xdg/sagemcom/daemon.toml");
     assert_keys(&body, &home);
-    assert!(body.contains("sagemcom-daemon"));
+    assert_exec(&body, &binary, &config);
     assert!(!body.contains("SAGEMCOM_PASSWORD"));
+    assert!(
+        !calls(&bin).exists(),
+        "install must not run the service manager"
+    );
     Ok(())
 }
 
@@ -145,7 +179,7 @@ fn daemon_uninstall() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let (home, bin) = setup(&dir)?;
-    let config = home.join(".config/sagemcom/daemon.toml");
+    let config = home.join("xdg/sagemcom/daemon.toml");
     let log = home.join("sagemcom-daemon.log");
     fs::create_dir_all(config.parent().expect("the config path has a parent"))?;
     fs::write(&config, "[modem]\nhost = \"192.168.1.1\"\n")?;
@@ -153,6 +187,7 @@ fn daemon_uninstall() -> Result<(), Box<dyn Error>> {
     let mut install = command(&home, &data_dir(), &bin)?;
     let installed = install.arg("install").output()?;
     assert_eq!(installed.status.code(), Some(0));
+    assert!(!calls(&bin).exists());
 
     // Act
     let mut uninstall = command(&home, &data_dir(), &bin)?;
@@ -166,6 +201,10 @@ fn daemon_uninstall() -> Result<(), Box<dyn Error>> {
         "[modem]\nhost = \"192.168.1.1\"\n"
     );
     assert!(log.is_file());
+    assert!(
+        calls(&bin).is_file(),
+        "uninstall must run the service manager"
+    );
     Ok(())
 }
 
