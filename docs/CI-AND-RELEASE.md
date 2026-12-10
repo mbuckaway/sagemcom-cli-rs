@@ -389,6 +389,8 @@ context. The rule:
 - `main` requires a pull request, zero approving reviews (owner is the only reviewer today),
   squash-merge only, delete-branch-after-merge, and the status check `Gate success` with
   `strict: true` (branch must be up to date).
+- Protection applies to administrators too (`enforce_admins: true`), so no direct push can bypass the
+  gate; the owner can relax the setting through the API if an emergency bypass is ever needed.
 - Apply the protection **after** the first gate run has produced the context. Enabling a required
   check for a context that does not exist yet blocks every PR.
 - Never add a second required context without adding it to `gate-success`'s `needs:` and raising
@@ -400,7 +402,7 @@ context. The rule:
 gh api -X PUT "repos/mbuckaway/sagemcom-cli-rs/branches/main/protection" --input - <<'JSON'
 {
   "required_status_checks": { "strict": true, "contexts": ["Gate success"] },
-  "enforce_admins": false,
+  "enforce_admins": true,
   "required_pull_request_reviews": { "required_approving_review_count": 0 },
   "restrictions": null
 }
