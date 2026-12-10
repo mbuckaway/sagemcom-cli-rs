@@ -1,0 +1,28 @@
+name: Kani
+
+# The policy parity row (docs/PARITY.md) changes to match only after a recorded
+# green run of this lane. This lane is a scheduled check, not a required context,
+# so a red run does not block a merge.
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kani:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the workspace toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Install the Kani verifier
+        run: cargo install --locked kani-verifier --version 0.68.0
+      - name: Set up Kani
+        run: cargo kani setup
+      - name: Run the daemon harnesses
+        run: cargo kani -p sagemcom-daemon
