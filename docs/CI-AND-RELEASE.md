@@ -605,8 +605,9 @@ Then, in a temporary `HOME`:
 - `sagemcom-daemon init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
 - `sagemcom-daemon install` renders `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`
-  with the resolved binary and `--config` paths; assert `ProgramArguments`, `RunAtLoad`, `KeepAlive`,
-  `Umask 077`, and that the plist contains no `SAGEMCOM_PASSWORD`.
+  with the resolved binary and `--config` paths; assert the full §7.2 key set — `Label`,
+  `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask` decimal `63` (= `077`), `StandardOutPath`,
+  `StandardErrorPath` — and that the plist contains no `SAGEMCOM_PASSWORD`.
 - `sagemcom-daemon uninstall` removes the plist and leaves `daemon.toml` in place. `uninstall` is
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and
@@ -707,9 +708,13 @@ Installed by `sagemcom-daemon install` to
 | `ProgramArguments` | `<abs path to sagemcom-daemon>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
 | `RunAtLoad` | `true` |
 | `KeepAlive` | `true` |
-| `Umask` | `077` |
+| `Umask` | `63` (decimal; umask `077`) |
 | `StandardOutPath` | `~/Library/Logs/sagemcom-daemon.log` |
 | `StandardErrorPath` | `~/Library/Logs/sagemcom-daemon.err.log` |
+
+`Umask` is the decimal integer `63`, not `077`: `launchd.plist` reads an integer as
+decimal, so the octal-looking `077` would mean umask 115. The template carries
+`<!-- 0o077 -->` beside `<integer>63</integer>`.
 
 The plist carries **no** `EnvironmentVariables` block and no password: the daemon reads
 `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` from the environment or `~/.config/sagemcom/.env` (0600), per
@@ -739,7 +744,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/sagemcom-daemon --config %h/.config/sagemcom/daemon.toml
+ExecStart="<abs path to sagemcom-daemon>" --config "%h/.config/sagemcom/daemon.toml"
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=10
@@ -749,12 +754,15 @@ UMask=0077
 WantedBy=default.target
 ```
 
-`ExecStart` is rewritten by `install` to the absolute installed binary path (for a `.deb` install it
-is `/usr/bin/sagemcom-daemon`; the `%h/.local/bin` form is the tarball default). `%h` is the systemd
-user-home expansion; it is not shell-expanded by the renderer. `WantedBy=default.target` is required
-for `systemctl --user enable` to create the symlink. `UMask=0077` guarantees the 0600 socket and log
-modes in `ARCHITECTURE.md` §8.3 even if the daemon forgets a `chmod`. `Type=simple` and no
-`sd-notify` are deliberate (`DESIGN.md` §10.7).
+`install` renders the binary as an absolute path (for a `.deb` install it is
+`/usr/bin/sagemcom-daemon`). It does not start from `%h/.local/bin`; the running executable is
+canonicalized and substituted whole. The config stays `%h/.config/sagemcom/daemon.toml` for the home
+default, and a custom `--config` is rendered as an absolute path. `%h` is the systemd user-home
+expansion; it is not shell-expanded by the renderer. Both substituted paths are quoted, so a path
+with spaces stays one argument, and a literal `%` in a custom path is doubled to `%%` so systemd
+does not expand it. `WantedBy=default.target` is required for `systemctl --user enable` to create
+the symlink. `UMask=0077` guarantees the 0600 socket and log modes in `ARCHITECTURE.md` §8.3 even if
+the daemon forgets a `chmod`. `Type=simple` and no `sd-notify` are deliberate (`DESIGN.md` §10.7).
 
 Commands:
 

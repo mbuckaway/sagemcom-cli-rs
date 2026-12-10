@@ -1201,6 +1201,7 @@ dependencies = [
 name = "sagemcom-daemon"
 version = "0.1.0"
 dependencies = [
+ "assert_cmd",
  "axum",
  "clap",
  "dotenvy",

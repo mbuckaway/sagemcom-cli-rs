@@ -9,10 +9,11 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE8 and RE10–RE12 are merged (RE12 at `c3de00b`); RE9 is in
-progress on `topic/re9-daemon-cli` (the CLI daemon group over the Unix socket), and RE13 follows
-RE9. The three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the cutover gate
-stays CLOSED until every in-scope row is `match` or a named `fixed`/exclusion (`PARITY.md` §8).
+**Status:** Phase 4 (execution) — RE0–RE12 are merged (RE12 at `c3de00b`, RE9 at `072a823`); RE13 is
+in progress on `topic/re13-service-packaging` (the service templates, install/uninstall, and the
+operator runbook). The three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the
+cutover gate stays CLOSED until every in-scope row is `match` or a named `fixed`/exclusion
+(`PARITY.md` §8).
 
 **Companion specs:**
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DESIGN.md`](DESIGN.md) · [`PARITY.md`](PARITY.md) ·
@@ -159,13 +160,13 @@ no diagram; the phase order is the critical path in §7.
 | `RE10` | daemon config, link/TCP/site probes, pure ladder decision | RE0 |
 | `RE11` | daemon loop, login/re-login, policy, reboot actuator, cycle suite | RE3, RE4, RE10 |
 | `RE12` | UDS server, status/config/check/reboot/stop, error envelope | RE11 |
-| `RE13` | init/install/uninstall, plist/systemd templates, operator install record | RE11, RE12 |
+| `RE13` | install/uninstall, plist/systemd templates, operator install record | RE9, RE11, RE12 |
 | `RE14` | fixture manifest + verify script + capture harness; parity promotion and cutover audit | RE1–RE13 |
 | `RE15` | full CI gate, release pipeline, `CI-AND-RELEASE.md`, runbooks, README, review findings | RE0–RE14 |
 
 ### 2.3 Status
 
-Epics `RE0`–`RE12` are merged; `RE9` is in progress and `RE13`–`RE15` are planned. Status advances
+Epics `RE0`–`RE12` are merged; `RE13` is in progress and `RE14`–`RE15` are planned. Status advances
 only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated in the PR that
 owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8 item 9).
 

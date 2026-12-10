@@ -291,7 +291,8 @@ The endpoint table is in `DESIGN.md` §11.
 - Binary: `sagemcom-daemon`, installed by the operator (Homebrew or `cargo install --path`).
 - LaunchAgent: `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`.
 - Keys: `RunAtLoad = true`, `KeepAlive = true`, `Umask = 077`, `ProgramArguments` = binary +
-  `--config` path.
+  `--config` path. The plist stores the umask as the decimal integer `63` (`0o077`); launchd reads
+  an integer as decimal.
 - Logs: `StandardOutPath` / `StandardErrorPath` under `~/Library/Logs/`, mode 0600.
 - Socket: `~/Library/Application Support/sagemcom/daemon.sock`, mode 0600.
 - Config: `~/.config/sagemcom/daemon.toml`.

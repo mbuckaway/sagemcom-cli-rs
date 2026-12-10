@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-//! Parse the daemon command line and run the sync command.
+//! Parse the daemon command line and run the sync commands.
 //!
-//! The module keeps only the operator `init` command. The monitor loop runs
-//! from [`crate::daemon::run`] on the multi-thread runtime that `main` builds.
+//! The module keeps the operator `init`, `install` and `uninstall` commands.
+//! The monitor loop runs from [`crate::daemon::run`] on the multi-thread
+//! runtime that `main` builds.
 
 use std::fmt;
 use std::io;
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::config;
+use crate::service;
 
 /// Report the exit status of one daemon command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,10 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Render the platform service file and print the enable command.
+    Install,
+    /// Stop the service and remove its service file.
+    Uninstall,
 }
 
 /// Run one sync command and return its exit status.
@@ -103,6 +109,8 @@ pub enum Command {
 pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     match &cli.command {
         Some(Command::Init { force }) => run_init(cli, *force, context),
+        Some(Command::Install) => run_install(cli, context),
+        Some(Command::Uninstall) => run_uninstall(context),
         None => {
             writeln!(
                 context.stderr,
@@ -132,6 +140,76 @@ fn run_init(cli: &Cli, force: bool, context: &mut RunContext<'_>) -> io::Result<
             Ok(ExitStatus::Failure)
         }
     }
+}
+
+/// Render the platform service file and print its enable command.
+fn run_install(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            writeln!(
+                context.stderr,
+                "error: cannot find the running binary: {error}"
+            )?;
+            return Ok(ExitStatus::Failure);
+        }
+    };
+    let paths = service::InstallPaths {
+        binary: &exe,
+        config: cli.config.as_deref(),
+    };
+    match service::install(config::current_platform(), paths, context.env) {
+        Ok(report) => {
+            writeln!(context.stdout, "{}", report.enable)?;
+            Ok(ExitStatus::Success)
+        }
+        Err(error) => {
+            writeln!(context.stderr, "error: {error}")?;
+            Ok(error.status())
+        }
+    }
+}
+
+/// Stop the platform service and remove its service file.
+fn run_uninstall(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
+    let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
+    match service::uninstall(config::current_platform(), context.env, run) {
+        Ok(_) => Ok(ExitStatus::Success),
+        Err(error) => {
+            writeln!(context.stderr, "error: {error}")?;
+            Ok(error.status())
+        }
+    }
+}
+
+/// Run one service manager command and reject a non-zero status.
+fn process_command(args: &[&str]) -> io::Result<()> {
+    let Some((program, rest)) = args.split_first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the service command is empty",
+        ));
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    remove_password_env(&mut command);
+    let status = command.status()?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{program} exited with status {status}"
+    )))
+}
+
+/// Keep the password out of the service manager child process.
+///
+/// The stop command needs no credential, and the child must not inherit one
+/// from the daemon's environment.
+fn remove_password_env(command: &mut std::process::Command) {
+    command
+        .env_remove(config::PASSWORD_ENV)
+        .env_remove(config::PASSWORD_ENV_FALLBACK);
 }
 
 #[cfg(test)]

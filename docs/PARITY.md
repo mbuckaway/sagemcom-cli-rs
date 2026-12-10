@@ -216,7 +216,7 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | Fixtures with an asserting source test | 9 |
 | Daemon self-spec rows (separate gate) | 40 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE12 and RE9 they stand at 37 `match` / 3 `unverified` of 40 and change none of the oracle counts above.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE13 they stand at 39 `match` / 1 `unverified` of 40 and change none of the oracle counts above.
 
 RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
@@ -242,9 +242,10 @@ RE10 (RT95–RT100) flipped 18 daemon self-spec rows on 2026-12-08 — the 13 §
 gate, not an oracle row: the oracle matrix is unchanged at 156 rows (138 `match` + 5 `fixed` +
 0 `mismatch` + 13 `unverified`).
 RE11 promoted the §6.3 policy rows it could prove plus the manual-reboot row, RE12 promoted all
-eight §6.4 control rows, and RE9 promoted the six §6.5 CLI rows on 2026-12-09. The daemon matrix is
-now 37 `match` / 0 `fixed` / 0 `mismatch` / 3 `unverified` of 40 (1 policy-Kani row, 2 service
-rows).
+eight §6.4 control rows, RE9 promoted the six §6.5 CLI rows, and RE13 promoted the two §6.6 service
+rows on 2026-12-09. The daemon matrix is
+now 39 `match` / 0 `fixed` / 0 `mismatch` / 1 `unverified` of 40 (the
+policy-Kani row).
 
 ---
 
@@ -920,22 +921,22 @@ self-spec surface (`DESIGN.md:818-827`).
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md:818-827` | `commands.rs::run_daemon_status`; `daemon_client.rs::get` | `-P functional: cli_daemon_status` | semantic | match | Socket path from `--socket`, `daemon.toml`, or the platform default. |
-| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md:818-827` | `commands.rs::run_daemon_config_show`; `daemon_client.rs::get` | `-P functional: cli_daemon_config_show` | semantic | match | Redacted config; the output holds no password key. |
-| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md:818-827` | `commands.rs::run_daemon_config_set`; `daemon_client.rs::put_json` | `-P functional: cli_daemon_config_set` | semantic | match | Validation errors are surfaced (exit 2, `field` kept); `restart_required` is printed. |
-| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md:818-827` | `commands.rs::run_daemon_check_now`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_check_now` | semantic | match | The 409 body is surfaced with exit 4 and type `busy`; exactly one request (`DESIGN.md` §12.3). |
-| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md:818-827`, `:775-786` | `commands.rs::run_daemon_reboot`; `daemon_client.rs::post_json` | `-P functional: cli_daemon_reboot_confirm` | semantic | match | `[O]` live reboot is operator-only; the test uses a mock daemon. Without `--yes` the CLI exits 6 and sends nothing. |
-| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md:818-827` | `commands.rs::run_daemon_stop`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_stop` | semantic | match | The daemon unlinks the socket; the CLI waits for it (5 s cap). |
+| cli | `sagemcom daemon status` → `GET /v1/status` | `DESIGN.md` §11.2 | `commands.rs::run_daemon_status`; `daemon_client.rs::get` | `-P functional: cli_daemon_status` | semantic | match | Socket path from `--socket`, `daemon.toml`, or the platform default (§11.3). |
+| cli | `sagemcom daemon config show` → `GET /v1/config` | `DESIGN.md` §11.2 | `commands.rs::run_daemon_config_show`; `daemon_client.rs::get` | `-P functional: cli_daemon_config_show` | semantic | match | Redacted config; any password field is redacted to `***`. |
+| cli | `sagemcom daemon config set KEY VALUE` → `PUT /v1/config` | `DESIGN.md` §11.2 | `commands.rs::run_daemon_config_set`; `daemon_client.rs::put_json` | `-P functional: cli_daemon_config_set` | semantic | match | Validation errors are surfaced (exit 2, `field` kept); `restart_required` is printed. |
+| cli | `sagemcom daemon check-now` → `POST /v1/check`; 409 is surfaced, not retried | `DESIGN.md` §11.2 | `commands.rs::run_daemon_check_now`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_check_now` | semantic | match | The 409 body is surfaced with exit 4 and type `busy`; exactly one request (§12.3). |
+| cli | `sagemcom daemon reboot --yes` → `POST /v1/reboot` with `confirm: true` | `DESIGN.md` §11.2 | `commands.rs::run_daemon_reboot`; `daemon_client.rs::post_json` | `-P functional: cli_daemon_reboot_confirm` | semantic | match | `[O]` live reboot is operator-only; the test uses a mock daemon. Without `--yes` the CLI exits 6 and sends nothing. |
+| cli | `sagemcom daemon stop` → `POST /v1/stop` | `DESIGN.md` §11.2 | `commands.rs::run_daemon_stop`; `daemon_client.rs::post_empty` | `-P functional: cli_daemon_stop` | semantic | match | The daemon unlinks the socket; the CLI waits for it (5 s cap). |
 | **Total** | **6 CLI rows** | — | — | — | — | **6 match / 0 unverified** | The CLI group is new surface, not an oracle row. |
 
 ### 6.6 Service subcommands
 
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
-| daemon | `sagemcom-daemon init` writes a commented `daemon.toml`; refuses to overwrite without `--force` | `DESIGN.md:689-698` | `config.rs::init_config`; `cli.rs::run_init` | `-P unit: config::tests::test_config_init_writes_commented_template`; `-P unit: cli::tests::test_cli_init_writes_template_and_exits_zero`; `-P unit: cli::tests::test_cli_init_force_overwrites`; `-P unit: cli::tests::test_cli_init_refuses_existing_and_exits_one` | semantic | match | No secret in the file. RE10 delivered `init` but left the row `unverified`; RE11's Phase 0 flips it to the real code and tests. |
-| daemon | `sagemcom-daemon install` renders the LaunchAgent plist or systemd unit, writes it, prints the enable command; never starts silently | `DESIGN.md:689-698`, `:289-310` | `service.rs::install` | `-P functional: daemon_install_render` | semantic | unverified | Static templates; no `plist` crate, no `sd-notify`. RE13. |
-| daemon | `sagemcom-daemon uninstall` stops the service and removes the unit/plist; leaves config and logs | `DESIGN.md:689-698` | `service.rs::uninstall` | `-P functional: daemon_uninstall` | semantic | unverified | macOS `launchctl bootout` equivalent. RE13. |
-| **Total** | **3 service rows** | — | — | — | — | **1 match / 2 unverified** | Platform packaging is operator-accepted, not CI-proven; `init` is unit-proven. |
+| daemon | `sagemcom-daemon init` writes a commented `daemon.toml`; refuses to overwrite without `--force` | `DESIGN.md` §10.8 | `config.rs::init_config`; `cli.rs::run_init` | `-P unit: config::tests::test_config_init_writes_commented_template`; `-P unit: cli::tests::test_cli_init_writes_template_and_exits_zero`; `-P unit: cli::tests::test_cli_init_force_overwrites`; `-P unit: cli::tests::test_cli_init_refuses_existing_and_exits_one` | semantic | match | No secret in the file; the mode is 0644. |
+| daemon | `sagemcom-daemon install` renders the LaunchAgent plist or systemd unit, writes it, prints the enable command; never starts silently | `DESIGN.md` §10.8 | `service.rs::install` | `-P functional: daemon_install_render`; `-P unit: service::tests::daemon_templates_match_the_goldens` | semantic | match | Runtime templates under `packaging/*.in`; no `plist` crate, no `sd-notify`; the operator install is P2 (BLOCKING). |
+| daemon | `sagemcom-daemon uninstall` stops the service and removes the unit/plist; leaves config and logs | `DESIGN.md` §10.8 | `service.rs::uninstall` | `-P functional: daemon_uninstall`; `-P unit: service::tests::service_uninstall_is_idempotent` | semantic | match | Mock runner; no real service manager in tests. |
+| **Total** | **3 service rows** | — | — | — | — | **3 match / 0 unverified** | `init` is unit-proven; `install`/`uninstall` are proven by the goldens and the mock-runner tests; the operator install is the separate §8 item 7. |
 
 ### 6.7 Daemon verification matrix and cutover criterion
 
@@ -1117,7 +1118,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 | CLI raw-action primitives | 12 | 11 | 1 | 0 | 0 |
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
-| Daemon self-spec (§6) | 40 | 37 | 0 | 0 | 3 |
+| Daemon self-spec (§6) | 40 | 39 | 0 | 0 | 1 |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
@@ -1130,10 +1131,10 @@ under §7.3). `paths` counts among RE7's 43 but is `fixed`, not `match`, under `
 self-spec gate is separate and still **open**: RE10 promoted 18 of its 40 rows (`match`) on
 2026-12-08 — 13 §6.1 config + 5 §6.2 ladder — RE11's Phase 0 promoted the delivered §6.6 `init` row,
 RE11 promoted the three policy rows it could prove (threshold, cooldown, cap), RE12 promoted the
-manual-reboot policy row plus all eight §6.4 control rows, and RE9 promoted the six §6.5 CLI rows,
-leaving 3 (1 policy Kani + 2 service) for RE13/RE15. The arithmetic:
+manual-reboot policy row plus all eight §6.4 control rows, RE9 promoted the six §6.5 CLI rows, and
+RE13 promoted the two §6.6 service rows, leaving 1 (the policy Kani row) for RE15. The arithmetic:
 156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1 for the CLI subtotal, and
-40 = 37 + 0 + 0 + 3 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
+40 = 39 + 0 + 0 + 1 for the daemon. The matrix is the contract the `/plan-run` epics must satisfy;
 it is not a claim that the port is done.
 
 ---

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{CommandFactory, Parser};
 use tempfile::TempDir;
 
-use super::{Cli, Command, ExitStatus, RunContext, run};
+use super::{Cli, Command, ExitStatus, RunContext, process_command, remove_password_env, run};
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {
@@ -175,4 +175,49 @@ fn test_cli_init_force_overwrites() -> Result<(), Box<dyn Error>> {
     assert_eq!(status, ExitStatus::Success);
     assert!(fs::read_to_string(&path)?.starts_with('#'));
     Ok(())
+}
+
+#[test]
+fn test_cli_process_command_rejects_an_empty_command() {
+    // Act
+    let result = process_command(&[]).map_err(|error| error.kind());
+
+    // Assert
+    assert_eq!(result, Err(std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn test_cli_process_command_accepts_a_zero_status() {
+    // Act
+    let result = process_command(&["/usr/bin/true"]).map_err(|error| error.kind());
+
+    // Assert
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn test_cli_process_command_rejects_a_nonzero_status() {
+    // Act
+    let result = process_command(&["/usr/bin/false"]).map_err(|error| error.kind());
+
+    // Assert
+    assert_eq!(result, Err(std::io::ErrorKind::Other));
+}
+
+#[test]
+fn test_cli_remove_password_env_keeps_the_secret_from_the_child() {
+    // Arrange — a command that would otherwise inherit the password.
+    let mut command = std::process::Command::new("/usr/bin/env");
+    command
+        .env("SAGEMCOM_PASSWORD", "hunter2")
+        .env("SAGEMCOM_PW", "hunter2");
+
+    // Act
+    remove_password_env(&mut command);
+    let output = command.output().expect("env runs");
+
+    // Assert
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("SAGEMCOM_PASSWORD="), "env: {text}");
+    assert!(!text.contains("SAGEMCOM_PW="), "env: {text}");
 }

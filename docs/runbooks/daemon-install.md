@@ -1,17 +1,17 @@
 # Runbook — install and remove the `sagemcom-daemon` service
 
-**Status:** specification. The binary and `init` exist and the monitor loop is implemented (RE11);
-the service templates and the `install`/`uninstall` subcommands land with RE13 (`DESIGN.md` §16.1).
-This runbook is written to be executed as soon as that PR merges.
+**Status:** implemented (RE13). `init`, `install` and `uninstall` exist, the monitor loop is
+implemented (RE11), and the templates ship under `packaging/`. The operator acceptance on macOS ARM
+and Linux is still pending; see §10, which carries the blocker.
 
-**Decides:** the platform payload paths, file modes, service definitions and the enable/disable
-commands for `sagemcom-daemon` on macOS ARM and on Linux ARM/x86.
+**Decides:** the platform payload paths, file modes, service definitions, the template data
+directory, and the enable/disable commands for `sagemcom-daemon` on macOS ARM and on Linux ARM/x86.
 
 **Applies to:** the operator who installs the monitor on the machine that stays on the network with
 the modem.
 
 **Companions:** `docs/CI-AND-RELEASE.md` §7 (packaging), `docs/ARCHITECTURE.md` §8 (deployment),
-`docs/DESIGN.md` §10 (daemon, config, service subcommands), `docs/runbooks/release.md`.
+`docs/DESIGN.md` §10.8 (service subcommands), `docs/runbooks/release.md`.
 
 ---
 
@@ -85,6 +85,20 @@ tar -xzf sagemcom-${V}-aarch64-apple-darwin.tar.gz
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+From a local build (no package needed; use this for the operator acceptance before RE15 ships
+packages):
+
+```sh
+cargo build --release
+export SAGEMCOM_DATA_DIR="$PWD/packaging"     # the two *.in templates
+./target/release/sagemcom-daemon --version
+./target/release/sagemcom-daemon install
+```
+
+`install` resolves the template from `SAGEMCOM_DATA_DIR` first, then from
+`<dir(binary)>/../share/sagemcom/packaging/`, then from `$XDG_DATA_DIRS`. A release package installs
+the templates under `share/sagemcom/packaging/`, so the override is only needed for a local build.
+
 ### 2.2 Create the config
 
 ```sh
@@ -149,8 +163,8 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sag
 launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon" | head -30
 ```
 
-The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077`, and absolute `ProgramArguments` with
-`--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
+The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077` (stored as the decimal integer `63`), and
+absolute `ProgramArguments` with `--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
 environment: the daemon refuses to start with it. `SAGEMCOM_ALLOW_AGENT=1` is the deliberate
 override.
 
@@ -336,3 +350,29 @@ The paths, modes, unit keys and commands here change in the same PR as the packa
 `install`/`uninstall` renderer, or `CI-AND-RELEASE.md` §7. If a template key changes, this runbook and
 the round-trip assertions in `CI-AND-RELEASE.md` §6.7 change together — the round-trip is what proves
 this runbook is still executable.
+
+---
+
+## 10. Operator record
+
+This runbook is executable; the acceptance has not run. The operator install on macOS ARM and on
+Linux ARM/x86 is the RE13.P2 gate, and it is deferred with the same constraint as the live reboot:
+the operator and the target machines are not available in this cycle.
+
+`BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
+
+When the operator runs it, record one row per machine:
+
+| Date | Platform | `sagemcom daemon status` observed | Service stopped and `uninstall` run | Nothing left running |
+|---|---|---|---|---|
+| _pending_ | macOS ARM | | | |
+| _pending_ | Linux ARM/x86 | | | |
+
+Rules for the record:
+
+- Never start the ladder on a machine that can reach the real modem unless the operator has read §5
+  and accepts the reboot policy. Use a `modem.host` that cannot reach a modem for the install check,
+  or stop the service immediately after the status check.
+- Redact anything sensitive; the record carries a date and an observed state, never a password.
+- If the operator declines, this line stays open and RE13 stays `blocked` on P2; the agent-delivered
+  P1 (`install`, `uninstall`, the goldens) is already proven by the test suite.

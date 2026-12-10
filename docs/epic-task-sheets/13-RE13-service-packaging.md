@@ -7,7 +7,7 @@
 | Milestone | `M8` |
 | Size | S (3 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `senior-software-developer` (RT117); operator |
-| Status | `pending` |
+| Status | `in-progress` |
 | Topic branch | `topic/re13-service-packaging` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE13, §4 RE13, §4.0 (`RFR-71`, `RFR-74`); `PARITY.md` §6.6, §6.7; `DESIGN.md` §10.8; `ARCHITECTURE.md` §8 |
 
@@ -18,8 +18,11 @@ An operator can install, inspect and remove the daemon as a user service on macO
 unit and prints the enable command without starting the service, and `uninstall` stops and removes the
 unit/plist while leaving config and logs. The operator then records the install on both platforms.
 
-Exact ownership: `crates/sagemcom-daemon/src/service.rs`, the static plist/systemd templates, and
+Exact ownership: `crates/sagemcom-daemon/src/service.rs`, the `packaging/*.in` templates (shipped to
+`share/sagemcom/packaging/`), their goldens under `crates/sagemcom-daemon/tests/service/golden/`, and
 `docs/runbooks/daemon-install.md`.
+
+The templates are **runtime data**, not crate-embedded strings; tests set `$SAGEMCOM_DATA_DIR`.
 
 Non-goals: no root service by default (ADR-007), no `plist` crate, no `sd-notify`, no service start
 by the agent, no 24/7 claim.
@@ -30,54 +33,67 @@ by the agent, no 24/7 claim.
   daemon group exists — RT117's `sagemcom daemon status` is RE9's surface).
 - `RE13.P2` entry: target machines available (macOS ARM; Linux ARM/x86) and the operator available.
   If they are not, RT117 records the `BLOCKING:` and the epic stops before claiming the acceptance.
-- Scope guards: no root, no `sudo`, no service left running after the operator test; the rendered unit
+- Scope guards: no root service, no `sudo` for the daemon/service (package installation and removal
+  by the operator may use `sudo`), no service left running after the operator test; the rendered unit
   is a static template with substituted paths, not a generated dependency.
 
 ## 3 Task breakdown
 
-### RT115 — `init`, `install`, `uninstall` [PORT]
+### RT115 — `install` and `uninstall` [PORT]
 
-- **Build:** The three subcommands; `install` renders a static LaunchAgent plist (macOS ARM) or a
-  `systemd --user` unit (Linux), writes it, prints the enable command, and never starts the service;
-  `uninstall` stops and removes the unit/plist, leaving config and logs.
+- **Build:** The two subcommands. `install` resolves the platform template through
+  `CI-AND-RELEASE.md` §7.1 (`$SAGEMCOM_DATA_DIR` → exe-relative `share/sagemcom/packaging` →
+  `$XDG_DATA_DIRS`), renders it once against a placeholder table, writes it to the platform target
+  with mode 0644, prints the enable command, and never starts the service. `uninstall` runs the
+  platform stop through an injected closure, ignores its status, removes the unit/plist, and exits 0
+  when the file is absent; it leaves config and logs. `init` already exists (its §6.6 row is `match`);
+  this epic only makes its mode explicitly 0644.
 - **Dev-steps:**
-  - Red: one functional test per subcommand with a temp home.
-  - Green: implement the three.
-  - Refactor: one path resolver per platform.
-  - Validate: `init` refuses to overwrite without `--force`.
-- **Acceptance:** each subcommand has a functional test with a temp home; `init` refuses to overwrite
-  without `--force`; no `plist` crate and no `sd-notify` are used (`DESIGN.md` §10.8, §8).
-- **RFR-trace:** `RFR-71` — §6.6 `init`, `install`, `uninstall`.
+  - Red: unit tests for the resolver, both renderers, install/uninstall, the error paths and the
+    `init` mode; functional tests with a temp home and `$SAGEMCOM_DATA_DIR`.
+  - Green: implement.
+  - Refactor: one resolver, one single-scan renderer.
+  - Validate: `init` still refuses to overwrite without `--force`; no test runs a real service
+    manager.
+- **Acceptance:** each subcommand has a functional test with a temp home; the resolver rejects a
+  missing, unreadable or other-platform template and an unresolvable HOME with exit 2; no `plist`
+  crate and no `sd-notify` (`DESIGN.md` §10.8).
+- **RFR-trace:** `RFR-71` — §6.6 `install`, `uninstall`.
 - **Agent:** `tdd-rust-writer`.
 
 ### RT116 — Template-rendering suite [TEST]
 
-- **Build:** Golden-test both rendered templates with substituted paths and assert the keys
-  (`RunAtLoad`, `KeepAlive`, `Umask`, `ProgramArguments`; `Restart=on-failure`, `TimeoutStopSec=10`,
-  `Type=simple`).
+- **Build:** Golden-test both rendered templates with substituted paths. Assert the full
+  `CI-AND-RELEASE.md` §7.2/§7.3 key set: plist `Label`, `ProgramArguments`, `RunAtLoad`,
+  `KeepAlive`, `Umask 077`, `StandardOutPath`, `StandardErrorPath`; unit `Description`, `After=`/
+  `Wants=network-online.target`, `Type=simple`, `ExecStart=<binary> --config %h/…`, `Restart=on-failure`,
+  `RestartSec=10`, `TimeoutStopSec=10`, `UMask=0077`, `WantedBy=default.target`; neither file
+  contains a password.
 - **Dev-steps:**
   - Red: mac and Linux goldens as failing tests.
   - Green: wire the goldens to RT115's renderer.
   - Refactor: one substitution table.
   - Validate: a changed path fails the golden.
-- **Acceptance:** mac and Linux goldens are in the gate; a changed path fails the golden; the unit
-  passes `systemd-analyze verify` where available (`ARCHITECTURE.md` §8).
+- **Acceptance:** mac and Linux goldens are byte-exact and in the gate; a changed path fails the
+  golden; the unit passes `systemd-analyze verify` where available (`ARCHITECTURE.md` §8).
 - **RFR-trace:** `RFR-71` — §6.6 install row.
 - **Agent:** `tdd-rust-writer`.
 
 ### RT117 — Operator install runbook and record [DOC]
 
-- **Build:** `docs/runbooks/daemon-install.md` with the exact commands for macOS ARM and Linux
-  ARM/x86, the log/socket paths, the enable command, and the uninstall/rollback path; record the
-  operator's execution.
+- **Build:** Finalize `docs/runbooks/daemon-install.md` (it exists as a draft): the exact commands for
+  macOS ARM and Linux ARM/x86 including the local-build path with `SAGEMCOM_DATA_DIR`, the
+  log/socket paths, the enable command, the template-resolution rule, and the uninstall/rollback
+  path; add the operator-record section.
 - **Dev-steps:**
   - Red: follow the draft on a temp home; record where it fails.
   - Green: write the commands that work.
   - Refactor: one command block per platform.
   - Validate: nothing is left running after the test.
 - **Acceptance:** the operator installs, inspects with `sagemcom daemon status`, stops and uninstalls
-  on both platforms; the record names the date and the observed status; nothing is left running
-  (`PARITY.md` §6.7).
+  on both platforms; the record names the date and the observed status; nothing is left running.
+  When the operator or a target is unavailable, §10's `BLOCKING:` stands and the acceptance is not
+  claimed.
 - **RFR-trace:** `RFR-71`, `RFR-74` — §6.6 rows; the runbook set.
 - **Agent:** `senior-software-developer` (operator executes).
 
@@ -90,22 +106,28 @@ by the agent, no 24/7 claim.
 
 ## 4 TDD protocol
 
-Functional tests (`-P functional`) own the three subcommands with a temp home; golden files own the two
-templates. No test starts a service; `systemd-analyze verify` runs only where the tool exists and is
-recorded as available/unavailable.
+Functional tests (`-P functional`) own `install` and `uninstall` with a temp home and
+`$SAGEMCOM_DATA_DIR`; golden files own the two templates. No test starts a service and no test runs a
+real service manager: `uninstall` takes a recorder closure. `systemd-analyze verify` runs only where
+the tool exists and is recorded as available/unavailable.
 
-Fixture sourcing: the templates are static files in the crate; the goldens are the rendered outputs
-with a fixed temp path. The plist/systemd keys are asserted individually.
+Fixture sourcing: the templates are runtime data under `packaging/*.in` (`CI-AND-RELEASE.md` §7.1);
+the goldens are the rendered outputs with a fixed temp path. The plist/systemd keys are asserted
+individually.
 
-Negative matrix: `init` existing file without `--force`; unknown platform; a changed path fails the
-golden; uninstall leaves config/logs; install never starts the service; no `plist`/`sd-notify`.
+Negative matrix: `init` existing file without `--force`; missing/unreadable/other-platform template;
+HOME unset; parent that cannot be created; unresolved placeholder; a changed path fails the golden;
+uninstall leaves config/logs and is idempotent; install never starts the service; no
+`plist`/`sd-notify`.
 
 Coverage: 90/90 line+branch, non-zero count, only `src/main\.rs$` excluded.
 
 ## 5 CI updates
 
-No new workflow or context. The `functional` profile grows; the release gate runs it locally. Golden
-files are committed. `Gate success` remains the only required context.
+No new workflow or context. The committed `coverage` job already runs `-P functional`
+(`.github/workflows/gate.yml:70-82`), so the new tests are in `Gate success`; the extra
+supply-chain commands are the local gate and RE15 wires them into CI. Golden files are committed.
+`Gate success` remains the only required context.
 
 ## 6 Coding standards
 
@@ -171,14 +193,19 @@ Epic-specific:
 
 ```sh
 test -f crates/sagemcom-daemon/src/service.rs
+test -f packaging/com.mbuckaway.sagemcom-daemon.plist.in
+test -f packaging/sagemcom-daemon.service.in
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/service.rs
 ! rg -n 'plist::|sd_notify' crates/sagemcom-daemon/src
-test -f docs/runbooks/daemon-install.md
+rg -q '^## 2\. Install — macOS' docs/runbooks/daemon-install.md
+rg -q '^## 3\. Install — Linux' docs/runbooks/daemon-install.md
+rg -q '^## 10\. Operator record' docs/runbooks/daemon-install.md
 ```
 
-All must exit 0; both files must exist; the two `rg` checks must find no match. The bare `! rg` on
-`service.rs` alone cannot fail when the file is absent, which is why `test -f` runs first.
-`systemd-analyze verify` is run where available and the PR records whether it was available.
+All must exit 0; the files must exist; the two `rg` checks must find no match; the three runbook
+checks must find their headings. The `test -f` lines run first because a bare `! rg` on an absent
+file exits 0. `systemd-analyze verify` is run where available and the PR records whether it was
+available.
 
 ## 8 Agents used
 
@@ -209,30 +236,31 @@ runs the enable command.
 
 `RE13.P1` Exit:
 
-- [ ] Template-rendering tests pass on both platforms (golden files).
-- [ ] No `plist` crate, no `sd-notify`.
-- [ ] The rendered unit passes `systemd-analyze verify` where available.
+- [x] Template-rendering tests pass on both platforms (golden files).
+- [x] No `plist` crate, no `sd-notify`.
+- [x] The rendered unit passes `systemd-analyze verify` where available (unavailable on the macOS
+  authoring host; recorded in the PR).
 
 `RE13.P2` Exit:
 
 - [ ] `docs/runbooks/daemon-install.md` records both platforms.
 - [ ] The service is not left running after the test.
-- [ ] `PARITY.md` §6.7 operator condition is checked.
+- [ ] The operator record exists: date, platform, observed `sagemcom daemon status`, and nothing
+  left running; otherwise the `BLOCKING:` below stands.
 
 Status line: `2026-12-06 — RE13 pending; the operator install is M8 evidence.`
-
+Status line: `2026-12-09 — RE13 started on topic/re13-service-packaging; RE9 is merged (072a823), so the entry condition holds. The templates are runtime data per CI-AND-RELEASE §7.1; init is already delivered and this epic only pins its 0644 mode.`
+Status line: `2026-12-10 — RE13.P1 green after the five-way review: 1385 unit / 325 functional; coverage 95.68 % lines / 91.70 % branches (1084 branches); both goldens byte-exact; the plist Umask is decimal 63 (0o077); install writes atomically, resolves a relative --config, and never starts; uninstall is idempotent and stops through a mock runner; no real service manager was invoked. systemd-analyze is unavailable on this host.`
+Status line: `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: LaunchAgent label and plist path — ARCHITECTURE.md §8.1 names
-  com.mbuckaway.sagemcom-daemon.plist under ~/Library/LaunchAgents; the plan's RT115 does not restate
-  it — options: use the architecture label verbatim, or a repo-versioned label — evidence:
-  ARCHITECTURE.md §8.1.` Fallback: the label and path from §8.1; record the choice.
-- `OPEN: macOS install artifact — CI-AND-RELEASE.md §6.3/§7 describes a .pkg while DESIGN.md §10.8
-  has the install subcommand writing a plist; the plan's RT115 only requires the plist — options:
-  plist only in this epic, pkg in RE15 — evidence: DESIGN.md §10.8, CI-AND-RELEASE.md §6.3.`
-  Fallback: plist only; the pkg is a release artifact in RT124; record the split.
+- `CLOSED 2026-12-09: LaunchAgent label and plist path.` Use `com.mbuckaway.sagemcom-daemon` and
+  `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist` verbatim (`ARCHITECTURE.md` §8.1,
+  `CI-AND-RELEASE.md` §7.2); no repo-versioned variant.
+- `CLOSED 2026-12-09: macOS install artifact.` The `.pkg` is RE15's distribution artifact; `install`
+  writes the user plist. The two are not in conflict (`DESIGN.md` §10.8, `CI-AND-RELEASE.md` §7).
 
 **Risks**
 

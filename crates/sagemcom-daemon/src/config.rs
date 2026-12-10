@@ -463,19 +463,19 @@ pub fn default_env_file(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
 }
 
 /// Return the home directory when the environment supplies one.
-fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub(crate) fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
 #[cfg(target_os = "macos")]
-const fn current_platform() -> Platform {
+pub(crate) const fn current_platform() -> Platform {
     Platform::MacOs
 }
 
 #[cfg(not(target_os = "macos"))]
-const fn current_platform() -> Platform {
+pub(crate) const fn current_platform() -> Platform {
     Platform::Linux
 }
 
@@ -1085,7 +1085,7 @@ fn require_private_env_file(path: &Path) -> Result<(), SecretError> {
 pub fn init_config(path: &Path, force: bool) -> Result<(), InitError> {
     create_parent(path)?;
     let mut options = fs::OpenOptions::new();
-    options.write(true);
+    options.write(true).mode(0o644);
     if force {
         options.create(true).truncate(true);
     } else {
@@ -1099,7 +1099,14 @@ pub fn init_config(path: &Path, force: bool) -> Result<(), InitError> {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
-    Ok(())
+    drop(file);
+    // A create and an existing-file truncate both defer to the process umask,
+    // and `--force` keeps the old mode. Set 0644 explicitly so init is
+    // deterministic.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|error| InitError::Write {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
 }
 
 /// Create the parent directory with mode 0700 when it is absent.
