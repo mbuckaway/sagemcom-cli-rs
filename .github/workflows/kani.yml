@@ -19,10 +19,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the workspace toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal
+        run: rustup toolchain install --profile minimal
       - name: Install the Kani verifier
         run: cargo install --locked kani-verifier --version 0.68.0
       - name: Set up Kani
         run: cargo kani setup
-      - name: Run the daemon harnesses
-        run: cargo kani -p sagemcom-daemon
+      - name: Verify config_validate_never_panics
+        run: cargo kani -p sagemcom-daemon --harness config_validate_never_panics
+      - name: Verify config_validate_rejects_non_positive_interval
+        run: cargo kani -p sagemcom-daemon --harness config_validate_rejects_non_positive_interval
+      - name: Verify config_validate_rejects_non_positive_timeout
+        run: cargo kani -p sagemcom-daemon --harness config_validate_rejects_non_positive_timeout
+      - name: Verify config_validate_rejects_non_positive_threshold
+        run: cargo kani -p sagemcom-daemon --harness config_validate_rejects_non_positive_threshold
+      - name: Verify config_validate_rejects_port_zero
+        run: cargo kani -p sagemcom-daemon --harness config_validate_rejects_port_zero
+      - name: Verify config_validate_rejects_port_above_max
+        run: cargo kani -p sagemcom-daemon --harness config_validate_rejects_port_above_max
+      - name: Verify config_validate_accepts_base_config
+        run: cargo kani -p sagemcom-daemon --harness config_validate_accepts_base_config
+      - name: Verify kani_policy_decide_total
+        run: cargo kani -p sagemcom-daemon --harness kani_policy_decide_total
+      - name: Verify kani_policy_no_reboot_while_cooling_or_at_cap
+        run: cargo kani -p sagemcom-daemon --harness kani_policy_no_reboot_while_cooling_or_at_cap
+      - name: Verify decamelize_shape
+        run: cargo kani -p sagemcom-api --harness decamelize_shape

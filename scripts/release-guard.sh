@@ -93,7 +93,12 @@ check_root_version() {
 # members must inherit with `version.workspace = true`.
 check_member_versions() {
   local file line n
-  for file in crates/*/Cargo.toml; do
+  set -- crates/*/Cargo.toml
+  if [ ! -e "$1" ]; then
+    err 'no member manifests found under crates/'
+    return 1
+  fi
+  for file in "$@"; do
     [[ -e "${file}" ]] || continue
     n=0
     while IFS= read -r line || [[ -n "${line}" ]]; do
@@ -133,16 +138,20 @@ check_ancestor() {
   ok "commit ${commit} is an ancestor of ${remote}"
 }
 
-# Run the guard in a scratch repo and assert its exit class. Arguments:
-# expected class (zero|nonzero), label, repo directory, then guard arguments.
+# Run the guard in a scratch repo and assert its exit class, and that its
+# output contains a needle when one is given. Arguments: expected class
+# (zero|nonzero), label, repo directory, output needle ("" for none), then
+# guard arguments.
 expect() {
   local want="$1"
   local label="$2"
   local repo="$3"
+  local needle="$4"
   local rc=0
   local out
   local good=0
-  shift 3
+  local why
+  shift 4
   out="${SELFTEST_TMP}/expect.out"
   if ( cd "${repo}" && bash "${SELFTEST_BIN}" "$@" ) >"${out}" 2>&1; then
     rc=0
@@ -155,10 +164,14 @@ expect() {
   if [[ "${want}" == "nonzero" ]] && (( rc != 0 )); then
     good=1
   fi
-  if (( good == 1 )); then
+  if (( good == 1 )) \
+    && { [[ -z "${needle}" ]] || grep -qF -- "${needle}" "${out}"; }
+  then
     ok "selftest: ${label}"
   else
-    fail "selftest: ${label} (exit ${rc}, expected ${want})"
+    why="exit ${rc}, expected ${want}"
+    [[ -z "${needle}" ]] || why="${why}, output without '${needle}'"
+    fail "selftest: ${label} (${why})"
     sed 's/^/    /' "${out}" >&2
     SELFTEST_FAILS=$((SELFTEST_FAILS + 1))
   fi
@@ -173,7 +186,8 @@ selftest() {
   trap cleanup_selftest EXIT
   SELFTEST_BIN="${SCRIPT_DIR}/${SCRIPT_NAME}"
   repo="${SELFTEST_TMP}/repo"
-  mkdir -p "${repo}/crates/demo" || { err "cannot create scratch repo"; return 1; }
+  mkdir -p "${repo}/crates/demo" \
+    || { err "cannot create scratch repo"; return 1; }
   if ! git -C "${repo}" init -q; then
     err "selftest: git init failed"
     return 1
@@ -221,21 +235,21 @@ selftest() {
     || { err "selftest: cannot resolve topic"; return 1; }
 
   expect zero "passing case accepted" \
-    "${repo}" --tag 0.1.0 --commit "${main_sha}"
+    "${repo}" "" --tag 0.1.0 --commit "${main_sha}"
   expect nonzero "bad semver rejected" \
-    "${repo}" --tag 0.1 --commit "${main_sha}"
+    "${repo}" "is not semver" --tag 0.1 --commit "${main_sha}"
   expect nonzero "version mismatch rejected" \
-    "${repo}" --tag 0.1.1 --commit "${main_sha}"
+    "${repo}" "" --tag 0.1.1 --commit "${main_sha}"
 
   printf 'version = "0.1.0"\n' >> "${repo}/crates/demo/Cargo.toml" \
     || { err "selftest: cannot add literal version"; return 1; }
   expect nonzero "member literal version rejected" \
-    "${repo}" --tag 0.1.0 --commit "${main_sha}"
+    "${repo}" "" --tag 0.1.0 --commit "${main_sha}"
   git -C "${repo}" checkout -q -- crates/demo/Cargo.toml \
     || { err "selftest: cannot restore member manifest"; return 1; }
 
   expect nonzero "non-ancestor commit rejected" \
-    "${repo}" --tag 0.1.0 --commit "${topic_sha}"
+    "${repo}" "" --tag 0.1.0 --commit "${topic_sha}"
 
   if (( SELFTEST_FAILS != 0 )); then
     err "selftest failed: ${SELFTEST_FAILS} case(s)"

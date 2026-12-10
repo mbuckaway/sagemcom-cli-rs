@@ -40,11 +40,13 @@ name = "sagemcom"
 maintainer = "Mark Buckaway <mbuckaway@users.noreply.github.com>"
 copyright = "2026, Mark Buckaway"
 license-file = ["../../LICENSE", "0"]
+changelog = "../../packaging/debian-changelog"
 assets = [
   ["target/release/sagemcom", "usr/bin/", "755"],
   ["target/release/sagemcom-daemon", "usr/bin/", "755"],
   ["../../packaging/com.mbuckaway.sagemcom-daemon.plist.in", "usr/share/sagemcom/packaging/", "644"],
   ["../../packaging/sagemcom-daemon.service.in", "usr/share/sagemcom/packaging/", "644"],
+  ["../../packaging/sagemcom.lintian-overrides", "usr/share/lintian/overrides/sagemcom", "644"],
 ]
 depends = "$auto"
 section = "net"

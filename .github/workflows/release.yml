@@ -52,6 +52,13 @@ jobs:
           set -euo pipefail
 
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            case "${GITHUB_REF_NAME}" in
+              v*) ;;
+              *)
+                echo "release tag ${GITHUB_REF_NAME} does not start with v" >&2
+                exit 1
+                ;;
+            esac
             tag="${GITHUB_REF_NAME#v}"
             commit="${GITHUB_SHA}"
           else
@@ -65,7 +72,7 @@ jobs:
 
           # The full gate must be green on this exact commit.
           test "$(gh api \
-            "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
+            "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success&filter=latest" \
             --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
 
           # A tag publishes, so it needs the operator's live acceptance for this commit.
@@ -81,7 +88,7 @@ jobs:
 
           base="${tag%%-*}"
           pkg_version="$base"
-          deb_version="${tag/-/\~}"
+          deb_version="${tag//-/\~}"
           prerelease=false
           if [ "$tag" != "$base" ]; then
             prerelease=true
@@ -110,6 +117,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - name: Assert an Apple Silicon runner
         run: |
           set -euo pipefail
@@ -225,6 +233,12 @@ jobs:
             dist/sagemcom-${{ needs.prepare.outputs.version }}.pkg
             dist/sagemcom-${{ needs.prepare.outputs.version }}.dmg
           if-no-files-found: error
+      - name: Remove the signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/AuthKey.p8"
 
   build-linux:
     name: Build Linux (${{ matrix.arch }})
@@ -245,6 +259,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - name: Assert the native architecture
         run: |
           set -euo pipefail
@@ -256,6 +271,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
+            -e DEB_VERSION="$DEB_VERSION" \
             "$BUILD_IMAGE_UBUNTU" \
             bash -euc '
               apt-get update
@@ -265,7 +281,7 @@ jobs:
               . "$HOME/.cargo/env"
               cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
               cargo build --release --locked
-              cargo deb --no-build -p sagemcom-cli --target-dir target
+              cargo deb --no-build -p sagemcom-cli --target-dir target --deb-version "$DEB_VERSION"
             '
       - name: Name the package
         # cargo-deb writes a Debian revision suffix; the release name is the
@@ -322,6 +338,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - name: Download every artifact
         uses: actions/download-artifact@v4
         with:
@@ -357,6 +374,11 @@ jobs:
             dist/SHA256SUMS
             dist/SHA256SUMS.minisig
           if-no-files-found: error
+      - name: Remove the signing key
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/minisign.key"
 
   publish:
     name: Publish
@@ -369,6 +391,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
+      LIVE_ACCEPTANCE_SHA: ${{ vars.LIVE_ACCEPTANCE_SHA }}
     steps:
       - name: Download every artifact
         uses: actions/download-artifact@v4
@@ -381,7 +404,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --title "$TAG" \
               --generate-notes \
-              --notes "live acceptance: LIVE_ACCEPTANCE_SHA=${{ vars.LIVE_ACCEPTANCE_SHA }}"
+              --notes "live acceptance: LIVE_ACCEPTANCE_SHA=$LIVE_ACCEPTANCE_SHA"
           fi
       - name: Upload the assets without clobbering
         # Same name and same digest skips; a different digest fails. A released
@@ -392,7 +415,8 @@ jobs:
           mkdir -p "$remote"
           for file in dist/*; do
             name="$(basename "$file")"
-            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if printf '%s\n' "$names" | grep -Fxq "$name"; then
               gh release download "$TAG" --pattern "$name" --dir "$remote" --clobber
               local_sha="$(sha256sum "$file" | cut -d' ' -f1)"
               remote_sha="$(sha256sum "$remote/$name" | cut -d' ' -f1)"
@@ -613,6 +637,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y minisign
+      - name: Verify the draft assets
+        # The release goes public only after this draft check passes.
+        run: |
+          set -euo pipefail
+          mkdir -p draft
+          gh release download "$TAG" --dir draft --clobber \
+            --pattern SHA256SUMS --pattern SHA256SUMS.minisig \
+            --pattern "sagemcom_${DEB_VERSION}_amd64.deb"
+          minisign -Vm draft/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          grep -F " sagemcom_${DEB_VERSION}_amd64.deb" draft/SHA256SUMS \
+            > "$RUNNER_TEMP/draft.sha256"
+          (cd draft && sha256sum -c "$RUNNER_TEMP/draft.sha256")
       - name: Publish the draft release
         run: |
           set -euo pipefail

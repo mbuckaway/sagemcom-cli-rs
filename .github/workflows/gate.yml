@@ -9,6 +9,8 @@ on:
 permissions:
   contents: read
 
+concurrency: { group: 'gate-${{ github.ref }}', cancel-in-progress: true }
+
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -156,7 +158,7 @@ jobs:
         # grep status 0 (a match) fails the step, status 1 (no match) passes,
         # and any other status (unreadable tree, bad pattern) also fails.
         run: |
-          if grep -RInE '#\[ignore\]|autotests *= *false|required-features *=' crates/; then
+          if grep -RIn --exclude-dir=target -E '#\[[[:space:]]*ignore\b|autotests *= *false|required-features *=' crates/; then
             echo 'skip marker found under crates/; the gate does not accept a skipped test' >&2
             exit 1
           else

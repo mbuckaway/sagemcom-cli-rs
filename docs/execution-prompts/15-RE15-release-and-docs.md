@@ -44,8 +44,8 @@ Deliver, in order:
 
 1. **RT123** — full CI gate. Trace `RFR-73`. Add `secret-scan` (gitleaks), `supply-chain`
    (`cargo deny` + `cargo audit` + `cargo machete`), `msrv` (`cargo hack --rust-version`), `drift`
-   (`scripts/fixtures-verify.sh`, `scripts/parity-tests-verify.sh --check`, the no-skip check and the
-   live-reboot grep), and extend the `if: always()` aggregator to every job. Create
+   (`scripts/fixtures-verify.sh`, `scripts/parity-tests-verify.sh --check` and the no-skip check), the
+   live-reboot grep in `lint`, and extend the `if: always()` aggregator to every job. Create
    `scripts/validate-rust.sh`. Acceptance: a failing test fails the gate; a skipped heavy job fails
    the aggregator; the required contexts match `CI-AND-RELEASE.md`; coverage below 90/90 or a zero
    branch count fails.

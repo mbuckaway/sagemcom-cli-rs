@@ -262,8 +262,8 @@ notarized macOS `.pkg` (binaries, service templates, `LICENSE`, `README.txt`,
 
 **Live blocker.**
 
-- `BLOCKING: release dry run — the operator must populate the vars (APPLE_TEAM_ID,
-  DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
+- `BLOCKING: release dry run — the operator must populate the vars
+  (DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
   APPSTORE_API_ISSUER_ID, BUILD_IMAGE_UBUNTU, CARGO_DEB_VERSION) and secrets
   (APPLE_SIGNING_CERTIFICATES_P12, APPLE_SIGNING_CERTIFICATES_PASSWORD, APPSTORE_API_PRIVATE_KEY,
   MINISIGN_SECRET_KEY), generate and commit packaging/minisign.pub, then run the pre-release dry run.
@@ -285,3 +285,43 @@ Re-derived from the tree, not copied:
 
 **ID-integrity row: GREEN.** The only open item is the release-dry-run blocker above, which is not
 an id defect.
+
+### RE15 five-way review (2026-12-10)
+
+Standards, security, performance, simplicity and test reviewers read `main...HEAD` and the two
+negative CI runs. Dispositions:
+
+**Fixed in this PR.**
+
+- `release.yml`: `deb_version` now replaces every hyphen and is passed to `cargo deb --deb-version`;
+  a non-`v*` tag fails `prepare`; the check-run query uses `filter=latest`; publish's idempotency
+  check no longer breaks under `pipefail`; `LIVE_ACCEPTANCE_SHA` reaches the notes through `env`;
+  build/integrity checkouts set `persist-credentials: false`; the keychain, `.p12`, `.p8` and
+  minisign key are removed on an `if: always()` step; `promote` verifies the draft assets before it
+  flips the release public.
+- `.deb`: a Debian changelog (fixes the `no-changelog` error) and a reasoned
+  `no-manual-page` override are shipped.
+- The no-skip guard catches `#[ignore = "reason"]` (pattern `#\[[[:space:]]*ignore\b`) in the gate,
+  the docs and the local script; the local script also runs the live-reboot grep it was missing.
+- `kani.yml` runs one harness per invocation (nine daemon proofs plus the API proof) and takes the
+  toolchain from `rust-toolchain.toml`.
+- `gate.yml` cancels a superseded run for the same ref.
+- `release-guard.sh`'s selftest now asserts the semver failure message, and the member-version check
+  fails closed when no member manifest matches.
+
+**Carried as OPEN, with reasons.**
+
+- Actions are pinned to major tags, not commit SHAs (`actions/checkout@v4` et al.). Repo-wide
+  practice; a SHA-pinning policy is its own change.
+- No dependency cache, and `drift` recompiles to enumerate testcases. CI cost, not correctness; a
+  cache key and a `--list-dir` hand-off are follow-up work.
+- The signing jobs have no protected `environment:`. That is a repository setting; the release
+  runbook's checklist now requires it before the first real run.
+- The minisign public key is committed in the same repository it signs. The runbook now requires the
+  key fingerprint in the release notes and an out-of-band comparison.
+- `parity-tests-verify.sh` does not resolve tests for `unverified` rows, and the ledger is generated
+  but not compared. Both rows are blockers by design; hardening the checker is a separate task.
+- The package declares no minimum macOS version, and a prerelease `.deb` needs its own changelog
+  entry at that tag. Both are recorded in the runbook.
+- The local `cargo audit` failed once on a malformed `~/.cargo/advisory-db` cache; the CI
+  `supply-chain` job is green, and the local fix is to refetch the cache.

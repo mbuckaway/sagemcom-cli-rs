@@ -288,9 +288,6 @@ sudo pkgutil --forget com.mbuckaway.sagemcom
 # optional: rm -rf ~/.config/sagemcom ~/Library/Logs/sagemcom-daemon.*.log
 ```
 
-Tarball install: `sagemcom-daemon uninstall`, then remove `$PREFIX/bin/sagemcom*` and
-`$PREFIX/share/sagemcom`.
-
 Linux:
 
 ```sh

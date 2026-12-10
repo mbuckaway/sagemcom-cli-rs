@@ -319,7 +319,7 @@ The job installs `cargo-nextest@0.9.152` with the pinned install action, then ru
 ```sh
 bash scripts/fixtures-verify.sh
 bash scripts/parity-tests-verify.sh --check
-if grep -RInE '#\[ignore\]|autotests *= *false|required-features *=' crates/; then
+if grep -RIn --exclude-dir=target -E '#\[[[:space:]]*ignore\b|autotests *= *false|required-features *=' crates/; then
   echo 'skip marker found under crates/; the gate does not accept a skipped test' >&2
   exit 1
 else
@@ -1018,11 +1018,13 @@ cargo hack check --rust-version --workspace --all-targets --locked
 
 bash scripts/fixtures-verify.sh
 bash scripts/parity-tests-verify.sh --check
-grep -RIn --exclude-dir=target -E '#\[ignore\]|autotests *= *false|required-features *=' crates/
+grep -RIn --exclude-dir=target -E '#\[[[:space:]]*ignore\b|autotests *= *false|required-features *=' crates/
+grep -RIn --exclude-dir=target -E 'operator_live_reboot|live_reboot' crates/
 ```
 
-The no-skip step is fail-closed: grep status 1 (no match) passes, status 0 (a match) fails, and any
-other status also fails. The release gate additionally runs the integration profile:
+The no-skip and live-reboot steps are fail-closed: grep status 1 (no match) passes, status 0 (a
+match) fails, and any other status also fails. The release gate additionally runs the integration
+profile:
 
 ```sh
 cargo nextest run -P integration --locked --no-fail-fast

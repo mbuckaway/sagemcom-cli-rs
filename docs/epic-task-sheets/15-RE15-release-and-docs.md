@@ -40,9 +40,10 @@ run is a dry run on a pre-release tag; the live acceptance is the operator's.
 ### RT123 — Full CI gate [INFRA]
 
 - **Build:** Add the remaining jobs (`gitleaks`, `cargo deny`, `cargo audit`, `cargo machete`, MSRV,
-  `drift` wiring `scripts/fixtures-verify.sh` and `scripts/parity-tests-verify.sh --check`, the
-  no-skip check and the live-reboot grep) and an `if: always()` aggregator that fails when a heavy job
-  was skipped; ban trigger-level `paths:`. Create `scripts/validate-rust.sh` from the same job list.
+  `drift` wiring `scripts/fixtures-verify.sh` and `scripts/parity-tests-verify.sh --check` and the
+  no-skip check, the live-reboot grep in `lint`) and an `if: always()` aggregator that fails when a
+  heavy job was skipped; ban trigger-level `paths:`. Create `scripts/validate-rust.sh` from the same
+  job list.
 - **Dev-steps:**
   - Red: push a branch with a failing test; observe the gate fail.
   - Green: add the jobs and the aggregator.
@@ -270,7 +271,7 @@ separate (`runbooks/live-acceptance.md`) and is not run by this epic; no agent r
 - [ ] No doc states a not-yet-built guard as a fact.
 - [ ] Every `unverified` parity row maps to a named open blocker or exclusion.
 
-Status line: `2026-12-10 — RE15 delivered on topic/re15-release-and-docs (PR #32) and blocked on P2: gate.yml runs eight jobs plus the aggregator (all green, including the failing-test and skipped-job negative proofs at runs 48618727885 and 48619887728); kani.yml is the weekly lane; release.yml builds the signed pkg-in-dmg and both debs; the guard, install and parity scripts selftest; the release dry run has not run — operator signing material and a tag are required. No reboot was run.`
+Status line: `2026-12-10 — RE15 delivered on topic/re15-release-and-docs (PR #32) and blocked on P2: gate.yml runs eight jobs plus the aggregator (green on HEAD, run 48620435264; the negative proofs are run 48618727885 (failing test) and 48619887728 (skipped unit)); kani.yml is the weekly lane; release.yml builds the signed pkg-in-dmg and both debs; the guard, install and parity scripts selftest; the release dry run has not run — operator signing material and a tag are required. No reboot was run.`
 
 ## 12 Open questions & risks
 
@@ -281,8 +282,8 @@ Status line: `2026-12-10 — RE15 delivered on topic/re15-release-and-docs (PR #
 - `DECIDED: release artifact set — signed/notarized macOS .pkg (full payload) inside a
   signed/notarized .dmg; arm64/amd64 Ubuntu .deb; SHA256SUMS + minisign. No tarball, no installer
   bootstrap.`
-- `BLOCKING: release dry run — the operator must populate the vars (APPLE_TEAM_ID,
-  DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
+- `BLOCKING: release dry run — the operator must populate the vars
+  (DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
   APPSTORE_API_ISSUER_ID, BUILD_IMAGE_UBUNTU, CARGO_DEB_VERSION) and secrets
   (APPLE_SIGNING_CERTIFICATES_P12, APPLE_SIGNING_CERTIFICATES_PASSWORD, APPSTORE_API_PRIVATE_KEY,
   MINISIGN_SECRET_KEY), generate and commit packaging/minisign.pub, then run the dry run. No agent

@@ -130,6 +130,17 @@ gh pr create --base main --head topic/release-minisign-key \
   --body "Publishes the release checksum key."
 ```
 
+Record the public key fingerprint in the release notes, and verify it out of band:
+
+```sh
+sha256sum packaging/minisign.pub        # Linux
+shasum -a 256 packaging/minisign.pub    # macOS
+```
+
+Put that digest in the release notes. A consumer compares it against a copy of
+`packaging/minisign.pub` from the repository or from the maintainer, never from the download that
+carried the signature: a fingerprint read from the same release proves nothing.
+
 Confirm the sets before going further:
 
 ```sh
@@ -204,7 +215,7 @@ gh run view <run-id> --log-failed
 | `prepare` | tag/version/ancestry/gate/acceptance/pins all hold |
 | `build-macos` | arm64 runner; both identities imported; binaries built and signed; pkg built, signed, notarized, stapled, verified; dmg built, signed, notarized, stapled |
 | `build-linux` (×2) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
-| `integrity` | `SHA256SUMS` covers the six artifacts; the signature verifies |
+| `integrity` | `SHA256SUMS` covers the four installable artifacts (pkg, dmg, arm64 deb, amd64 deb); the signature verifies |
 | `publish` | draft created; every asset uploaded; no asset overwritten |
 | `roundtrip-macos` | public download; signature and digest verified; `spctl` accepts the dmg; pkg installed; versions match; daemon service rendered and removed |
 | `roundtrip-deb` (×2) | downloaded; signature and digest verified; installed; versions match; unit rendered and removed; purged |
@@ -284,6 +295,8 @@ plainly.
 
 - [ ] `release.yml` is on `main`, and `packaging/minisign.pub` is committed.
 - [ ] All variables and secrets are set.
+- [ ] The signing jobs are protected: a GitHub environment with required reviewers, or dispatch
+  restricted to named people.
 - [ ] The rehearsal dispatch is green (`prepare`, both builds, `integrity`).
 - [ ] The gate is green on `origin/main` HEAD under `Gate success`.
 - [ ] The version was bumped by a merged PR; every member inherits.

@@ -18,7 +18,8 @@ readonly SCRIPT_NAME
 
 readonly COVERAGE_IGNORE='src/main\.rs$'
 readonly NIGHTLY='+nightly-2026-11-05'
-readonly NO_SKIP_PATTERN='#\[ignore\]|autotests *= *false|required-features *='
+readonly NO_SKIP_PATTERN='#\[[[:space:]]*ignore\b|autotests *= *false|required-features *='
+readonly NO_REBOOT_PATTERN='operator_live_reboot|live_reboot'
 readonly MIN_PERCENT=90
 
 failures=0
@@ -48,8 +49,9 @@ warnings), doctests, nextest list asserts (unit, functional), nextest
 runs (unit, functional), llvm-cov clean + unit/functional coverage,
 llvm-cov report and the >= ${MIN_PERCENT}% lines/branches assert, cargo
 deny, cargo audit, cargo machete, cargo hack --rust-version,
-scripts/fixtures-verify.sh, scripts/parity-tests-verify.sh --check, and
-the fail-closed no-skip grep over crates/.
+scripts/fixtures-verify.sh, scripts/parity-tests-verify.sh --check, the
+fail-closed no-skip grep over crates/, and the fail-closed live-reboot
+grep over crates/.
 
 Options:
   -h, --help     Show this help message
@@ -147,6 +149,32 @@ no_skipped_tests() {
   return 1
 }
 
+#######################################
+# Fail-closed live-reboot check, mirroring the gate's lint job: a match
+# fails the step, grep status 1 (no match) passes, and any other status
+# (bad pattern, unreadable tree) also fails.
+# Globals:
+#   NO_REBOOT_PATTERN
+# Arguments:
+#   None
+# Returns:
+#   0 when nothing matched, 1 otherwise
+#######################################
+no_live_reboot() {
+  local status
+  grep -RIn --exclude-dir=target -E "${NO_REBOOT_PATTERN}" crates/
+  status=$?
+  if (( status == 1 )); then
+    return 0
+  fi
+  if (( status == 0 )); then
+    err "live-reboot identifier found under crates/; PARITY.md §8 item 10 forbids it"
+  else
+    err "live-reboot grep failed with status ${status}"
+  fi
+  return 1
+}
+
 main() {
   local arg
 
@@ -208,6 +236,7 @@ main() {
   run 'parity-tests-verify --check' \
     bash scripts/parity-tests-verify.sh --check
   run 'no skipped tests under crates/' no_skipped_tests
+  run 'no live reboot under crates/' no_live_reboot
 
   if (( failures > 0 )); then
     err "${failures} gate step(s) failed"
