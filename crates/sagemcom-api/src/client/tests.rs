@@ -6268,8 +6268,3 @@ fn router_error_does_not_fall_back_to_rest() {
     // Assert
     assert!(!fallback);
 }
-
-#[test]
-fn re15_gate_probe_fails() {
-    assert_eq!(1, 2, "RE15 gate negative proof");
-}
