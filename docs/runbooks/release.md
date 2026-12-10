@@ -1,8 +1,8 @@
 # Runbook — cut and verify a `sagemcom-cli-rs` release
 
-**Status:** specification. `release.yml` does not exist yet (it lands with epic G, `DESIGN.md` §16.1);
-this runbook is the procedure the pipeline implements. The current repo is documentation-only, so no
-tag has ever been cut.
+**Status:** procedure for `release.yml`, planned in RE15/RT124. The repo is not documentation-only:
+`gate.yml` and the three crates exist. `release.yml` is absent, so no tag has been cut; the first
+tag-driven run will be the RT124 dry run on a pre-release tag.
 
 **Decides:** the operator's step order from "main is ready" to "the published artifact installs",
 including the operator-only live acceptance that gates the tag.

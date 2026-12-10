@@ -40,8 +40,8 @@ the current state, not a pre-edit snapshot.
   local-release-gate test.
 - `CI-AND-RELEASE.md:293–307` — §4.9 no longer records a `DESIGN.md` conflict; §13 (`:953–957`) is
   now `Resolved — test-category schedule` (unit-only merge gate).
-- `PROJECTPLAN.md:1450` — RT123 owns `scripts/parity-tests-verify.sh`; `CI-AND-RELEASE.md:286`
-  records the same owner.
+- `PROJECTPLAN.md:1512–1521` — RT123 owns the `scripts/parity-tests-verify.sh` drift wiring (the
+  script itself landed in RE14); `CI-AND-RELEASE.md:286` records the same owner.
 
 **Coverage metric**
 - `PROJECTPLAN.md:1532` and `DESIGN.md:1046` — replaced `--fail-under-regions` with

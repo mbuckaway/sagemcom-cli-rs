@@ -1,10 +1,11 @@
 # CI-AND-RELEASE.md — the gate, the pipeline, and the packaging
 
-Status: **specification for workflows that do not exist yet.** The repository is documentation-only
-today: there is no `Cargo.toml`, no `crates/`, no `.github/workflows/`, and no `scripts/`. The gate
-workflow lands with the first code PR (epic A); the release workflow lands with epic G (`DESIGN.md`
-§16.1). Every workflow, job, context, label, secret and command below is written so that it can be
-copied into that PR; nothing here claims a pipeline that is already running.
+Status: **the gate contract plus the current-tree record.** `Cargo.toml`, `crates/`, `scripts/`,
+`docs/runbooks/` and `.github/workflows/gate.yml` exist; `gate.yml` runs five jobs (`lint`, `docs`,
+`unit`, `coverage`, `gate-success`). `kani.yml` and `release.yml` are planned for RE15 and are absent
+today, as is `scripts/validate-rust.sh`. Every other workflow, job, context, label, secret and command
+below is the contract those files must meet; where this document and a committed workflow disagree,
+the workflow file wins and RT125 reconciles the difference.
 
 Authority: `ARCHITECTURE.md` (crates, deployment, ADR-001…ADR-010), `DESIGN.md` (manifests, daemon,
 control plane, testing), `PARITY.md` (cutover gate and the test names the gate must carry), `PINS.md`
@@ -76,7 +77,7 @@ Rules:
   image, so a visibility or label change cannot silently ship x86 bytes. An x86 build that reaches
   `pkgbuild` is a broken release, not a slow one.
 - **OPEN:** confirm that the `ubuntu-24.04-arm` GitHub-hosted label is enabled for this account
-  before epic G. If it is not, the fallback is a self-hosted runner declaring the full set
+  before RT124. If it is not, the fallback is a self-hosted runner declaring the full set
   `[self-hosted, linux, ARM64]`; the job id, commands and assertions do not change.
 - No matrix `include:` entry may carry a floating image tag.
 
@@ -88,7 +89,7 @@ this table in the same PR.
 
 | Tool | Pin | Source |
 |---|---|---|
-| Rust channel | `stable`, profile `minimal`, components `rustfmt`, `clippy`, `llvm-tools` | RS toolchain rule; `rust-toolchain.toml` |
+| Rust channel | `1.100.1` (pinned by `rust-toolchain.toml`), components `rustfmt`, `clippy`; `llvm-tools` installed by the coverage job | RS toolchain rule; `rust-toolchain.toml` |
 | Rust MSRV | `1.88` (`rust-version` in `[workspace.package]`) | `DESIGN.md` §2 |
 | Dated nightly (coverage, Kani) | `nightly-2026-11-05` | vendored tool table, Trial T0 |
 | `cargo-nextest` | `0.9.152` | vendored tool table; matches `gate.yml` |
@@ -96,13 +97,13 @@ this table in the same PR.
 | `cargo-hack` | `0.6.46` | vendored tool table |
 | `cargo-deny` | `0.20.2` | vendored tool table |
 | `cargo-machete` | `0.9.2` | vendored tool table |
-| `cargo-audit` | `0.22.2` | vendored tool table |
-| `kani-verifier` | `0.67.0` | vendored tool table |
+| `cargo-audit` | `0.23.0` (installed; 0.22.2 was the earlier pin) | `README.md`; RT123 re-pins the CI install |
+| `kani-verifier` | `0.68.0` (installed locally; CI pin set in RT123) | vendored tool table |
 | `gitleaks` | `8.30.1` | `rivercrossing-rs` gate precedent |
 | `jq` | `1.7` | vendored tool table |
 | `minisign` | distro package; version printed by the job | `OPEN: record the exact minisign version at the first release in this table` |
-| `cargo-deb` | `vars.CARGO_DEB_VERSION`, semver-asserted by `prepare` | `OPEN: choose the version at epic G` |
-| Linux build image | `vars.BUILD_IMAGE_UBUNTU` = `ubuntu:22.04@sha256:<64 hex>` | `OPEN: record the digest at epic G; the guard rejects a tag without a digest` |
+| `cargo-deb` | `vars.CARGO_DEB_VERSION`, semver-asserted by `prepare` | `OPEN: choose the version in RT124` |
+| Linux build image | `vars.BUILD_IMAGE_UBUNTU` = `ubuntu:22.04@sha256:<64 hex>` | `OPEN: record the digest in RT124; the guard rejects a tag without a digest` |
 
 Install tool versions explicitly (`cargo install --locked --version` or the pinned install action).
 A floating `cargo install cargo-nextest` is the same defect as `ubuntu-latest`.
@@ -249,8 +250,8 @@ Rules:
 - `cargo-llvm-cov 0.9.2` may not expose a branch fail-under flag; the `jq` assert above is the
   portable form and is not optional. If a later version gains `--fail-under-branches`, use it **in
   addition**, never instead.
-- The coverage job never edits the floor in a release PR. The floor lives here and in
-  `scripts/validate-rust.sh`; changing it is its own PR with a recorded reason.
+- The coverage job never edits the floor in a release PR. The floor lives here and, once RT123 lands,
+  in `scripts/validate-rust.sh` (absent today); changing it is its own PR with a recorded reason.
 
 ### 4.6 `supply-chain`
 
@@ -903,7 +904,7 @@ Do not tag until every box is true.
 
 ---
 
-## 11. Local gate (identical to CI)
+## 11. Local gate (the full validation set; CI reaches parity in RT123)
 
 Run before opening a PR; a local pass is not a substitute for the required context.
 
@@ -980,17 +981,16 @@ quietly diverged is how a required check rots.
 
 Recorded gaps and decisions:
 
-- **Resolved — test-category schedule.** `DESIGN.md` §15.3 was amended to match this document: the
-  merge gate is unit-only, and functional/integration are local release gates (§4.9). The vendored
-  `CODINGSTANDARDS-RUST.md` forbids integration tests in CI, so no `integration` job is added. This
-  is the owner decision; a future change is option (B) — a new `integration` job plus §4.9 and an
-  explicit recorded deviation — never a silent edit.
+- **Resolved — test-category schedule.** `DESIGN.md` §15.3 was amended to match this document; the
+  `coverage` job merges `-P unit` and `-P functional` into one report, and `-P integration` resolves
+  to the same `kind(test)` set (`CI-AND-RELEASE.md` §4.9). The vendored `CODINGSTANDARDS-RUST.md`
+  forbids a separate CI integration job, so none is added.
 - **OPEN — arm64 GitHub-hosted runner.** The `ubuntu-24.04-arm` label is not yet confirmed for this
-  account. Confirm at epic G, or provide a self-hosted `[self-hosted, linux, ARM64]` runner. The
+  account. Confirm in RT124, or provide a self-hosted `[self-hosted, linux, ARM64]` runner. The
   build must be native arm64; a cross-build is not a substitute.
 - **OPEN — build-image digest and `cargo-deb` version.** The `ubuntu:22.04` digest and the
   `cargo-deb` version are not yet chosen. Both are required `vars`; `prepare` rejects an unpinned
-  value. Record them here at epic G.
+  value. Record them here in RT124.
 - **OPEN — `minisign` version.** The version is the distro package, not a pin. Record the version
   printed by the first release job.
 - **OPEN — macOS minimum OS version.** Not declared. The `.pkg` enforces `arm64`; it does not yet

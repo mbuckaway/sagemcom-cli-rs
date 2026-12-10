@@ -9,11 +9,11 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE13 are merged (RE13 P1 at `b9df370`; the operator install
-RE13.P2 is blocked); RE14 is in progress on `topic/re14-parity-cutover` (fixtures, ledger and the
-cutover audit). The three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the
-cutover gate stays CLOSED until every in-scope row is `match` or a named `fixed`/exclusion
-(`PARITY.md` §8).
+**Status:** Phase 4 (execution) — RE0–RE14 are merged (RE13 P1 at `b9df370`; the operator install
+RE13.P2 is blocked; RE14 at `82beb2e`, PR #31, its cutover audit NOT GREEN with five named open
+blockers); RE15 is in progress on `topic/re15-release-and-docs`. The three crates exist
+(`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the cutover gate stays CLOSED until every
+in-scope row is `match` or a named `fixed`/exclusion (`PARITY.md` §8).
 
 **Companion specs:**
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DESIGN.md`](DESIGN.md) · [`PARITY.md`](PARITY.md) ·
@@ -93,7 +93,8 @@ RT05 provenance probe clears it; otherwise `paths` is a named exclusion with a c
 unavailable" error and the command still exists.
 
 **Carried `BLOCKING:` contracts** (each recorded in `PARITY.md` §7.3, which is authoritative; repeated
-here with the task it gates, never resolved by guessing). Status as of RE14:
+here with the task it gates, never resolved by guessing). Status as of the RE14 merge (`82beb2e`,
+PR #31):
 
 - `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06). **Open.**
 - `BLOCKING: PortMapping has no oracle fixture or test — operator captures a read-only live reply, or the row becomes a semantic exclusion with that reason.` Gates the flip of `RFR-29`; RT41 proceeds with a synthesized fixture marked `oracle: false`. **Open.**
@@ -169,13 +170,15 @@ no diagram; the phase order is the critical path in §7.
 
 ### 2.3 Status
 
-Epics `RE0`–`RE13` are merged (RE13 P1; P2 is blocked); `RE14` is in progress and `RE15` is planned.
+Epics `RE0`–`RE14` are merged (RE13 P1; P2 is blocked; RE14's audit lists ten named blockers, five
+open); `RE15` is in progress and is the last epic.
 Status advances only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated
 in the PR that owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8
 item 9).
 
 The kickoff register's `E0`–`E15` are `RE0`–`RE15` here; the `RE`/`RT`/`RFR` prefixes are the frozen
-port namespace (`id-namespaces.md`) and the source's own `E`/`T`/`FR` ids are never aliased.
+port namespace (`docs/00-README.md` §ID namespace) and the source's own `E`/`T`/`FR` ids are never
+aliased.
 
 ---
 
@@ -691,8 +694,8 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-70` | CLI `daemon` group (6 commands) | §6.5 all 6 rows | RT90–RT94 |
 | `RFR-71` | Service `init`/`install`/`uninstall` | §6.6 all 3 rows | RT115, RT116, RT117 |
 | `RFR-72` | Fixture manifest, capture harness, promotion ledger | `PARITY.md` §5 (procedure, not rows) | RT07, RT118–RT122 |
-| `RFR-73` | CI gate and release pipeline | `CI-AND-RELEASE.md` contract (doc-contracts §5) | RT10, RT123, RT124 |
-| `RFR-74` | Repository documentation set and operator runbooks | `docs/README.md`; doc-contracts §1–§7 | RT19, RT117, RT125, RT126 |
+| `RFR-73` | CI gate and release pipeline | `CI-AND-RELEASE.md` contract (§3–§11) | RT10, RT123, RT124 |
+| `RFR-74` | Repository documentation set and operator runbooks | `docs/README.md`; `CI-AND-RELEASE.md` §3–§11 | RT19, RT117, RT125, RT126 |
 
 **Row-coverage arithmetic (checked at authoring; re-checked in RT122):**
 
@@ -1507,33 +1510,39 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 
 #### RE15.P1 — CI gate
 
-- **RT123 [INFRA]** Full CI gate. Add the remaining jobs (`gitleaks`, `cargo deny`, `cargo machete`,
-  MSRV, coverage with a non-zero count), `scripts/parity-tests-verify.sh` in the drift job, and an
-  `if: always()` aggregator that fails when the path filter fired and the heavy job was skipped; ban
-  trigger-level `paths:`. *Acceptance:* a failing test fails the gate; a skipped heavy job fails the
-  aggregator; the parity-test verifier fails when a `match`/`fixed` row names a test that
-  `cargo nextest list -P <profile>` does not contain; the required contexts match
-  `CI-AND-RELEASE.md`; coverage below 90/90 fails (`doc-contracts.md` §5). *RFR-73.*
-  `config-writer`.
+- **RT123 [INFRA]** Full CI gate. Add the remaining jobs (`gitleaks`, `cargo deny`, `cargo audit`,
+  `cargo machete`, MSRV, `drift` wiring `scripts/fixtures-verify.sh` and
+  `scripts/parity-tests-verify.sh --check`, the no-skip check and the live-reboot grep) and an
+  `if: always()` aggregator that fails when a heavy job was skipped; ban trigger-level `paths:`.
+  Create `scripts/validate-rust.sh` from the same job list. *Acceptance:* a failing test fails the
+  gate; a skipped heavy job fails the aggregator; the parity-test verifier fails when a
+  `match`/`fixed` row names a test that `cargo nextest list -P <profile>` does not contain; the
+  required contexts match `CI-AND-RELEASE.md`; coverage below 90/90 or a zero branch count fails
+  (`CI-AND-RELEASE.md` §3–§5). *RFR-73.* `config-writer`.
 
 #### RE15.P2 — Release and docs
 
 - **RT124 [INFRA]** Release pipeline. Add the tag-driven workflow with tag == workspace version, tag
-  ancestor of `main`, a pinned glibc build with a `GLIBC <=` assert, `SHA256SUMS` + minisign, and a
-  round-trip re-download/verify job. *Acceptance:* a dry run on a pre-release tag passes; a tag that
-  is not an ancestor of `main` fails; the round-trip job verifies the published artifact
-  (`doc-contracts.md` §5). *RFR-73.* `config-writer`.
+  ancestor of `main`, a pinned glibc build with a `GLIBC <=` assert, the full artifact set from
+  `CI-AND-RELEASE.md` §6.9 (`SHA256SUMS` + minisign, macOS `.pkg`, Linux `.tar.gz` and
+  `sagemcom-installer.sh`, arm64/amd64 `.deb`), and a round-trip re-download/verify job. *Acceptance:*
+  a dry run on a pre-release tag passes; a tag that is not an ancestor of `main` fails; the
+  round-trip job verifies the published artifact (`CI-AND-RELEASE.md` §6–§7). *RFR-73.*
+  `config-writer`.
 - **RT125 [DOC]** `CI-AND-RELEASE.md` and runbooks. Write the gate and release doc from the workflows,
   the porting/daemon runbooks, and the operator reboot/install procedures index. *Acceptance:* every
   workflow job is described; a not-yet-built guard is marked planned, never stated as present; the
-  failure table and release checklist are complete (`doc-contracts.md` §5-§7). *RFR-74.*
+  failure table and release checklist are complete (`CI-AND-RELEASE.md` §3–§11). *RFR-74.*
   `senior-software-developer`.
 - **RT126 [DOC]** README, epic sheets and execution prompts. Update the README (install, usage,
   platform support, daemon caveat), produce one 12-section sheet and one execution prompt per epic
-  using the frozen IDs, and record the ID-integrity check in `REVIEW-FINDINGS.md`. *Acceptance:*
-  every epic has a sheet and a prompt that cite this plan's IDs without renumbering; the README
-  commands run; the ID-integrity row is green (`id-namespaces.md`; `epic-prompt-contract.md`).
-  *RFR-74.* `senior-software-developer`.
+  using the frozen IDs, record the ID-integrity check in `REVIEW-FINDINGS.md`, and correct the cutover
+  blocker inventory: a named `BLOCKING:` or exclusion for `get_logs`, `run_speed_test`,
+  `get_wan_status`/`WanStatus` and the legacy `login`/`logout` halves, the `logout` profile citation,
+  and `PARITY.md` §8.1's "all 12 API rows" sentence. *Acceptance:* every epic has a sheet and a prompt
+  that cite this plan's IDs without renumbering; the README commands run; the ID-integrity row is
+  green (`docs/00-README.md` §ID namespace; `PROJECTPLAN.md` §5.8); every `unverified` row maps to a
+  named open blocker or exclusion. *RFR-74.* `senior-software-developer`.
 
 ---
 

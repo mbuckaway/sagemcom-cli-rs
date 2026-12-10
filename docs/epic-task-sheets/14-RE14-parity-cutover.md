@@ -7,7 +7,7 @@
 | Milestone | `M9` |
 | Size | M (5 tasks) |
 | Owner role(s) | `shell-code-writer`; `config-writer`; `tdd-rust-writer`; `senior-software-developer`; operator (captures) |
-| Status | `in-progress` |
+| Status | `merged (audit NOT GREEN)` |
 | Topic branch | `topic/re14-parity-cutover` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE14, §4 RE14, §4.0 (`RFR-72`, `RFR-29`, `RFR-30`); `PARITY.md` §5, §7, §8; `DESIGN.md` §15.5 |
 

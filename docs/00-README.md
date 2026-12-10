@@ -37,8 +37,8 @@ the oracle pins themselves.
 | 11 | [`epic-task-sheets/11-RE11-daemon-runtime-policy.md`](epic-task-sheets/11-RE11-daemon-runtime-policy.md) | [`execution-prompts/11-RE11-daemon-runtime-policy.md`](execution-prompts/11-RE11-daemon-runtime-policy.md) | `RE11` | P1, P2 | M6 | `merged` | `topic/re11-daemon-runtime-policy` (deleted) |
 | 12 | [`epic-task-sheets/12-RE12-control-plane.md`](epic-task-sheets/12-RE12-control-plane.md) | [`execution-prompts/12-RE12-control-plane.md`](execution-prompts/12-RE12-control-plane.md) | `RE12` | P1, P2 | M7 | `merged` | `topic/re12-control-plane` (deleted) |
 | 13 | [`epic-task-sheets/13-RE13-service-packaging.md`](epic-task-sheets/13-RE13-service-packaging.md) | [`execution-prompts/13-RE13-service-packaging.md`](execution-prompts/13-RE13-service-packaging.md) | `RE13` | P1, P2 | M8 | `blocked (P1 merged)` | `topic/re13-service-packaging` (deleted) |
-| 14 | [`epic-task-sheets/14-RE14-parity-cutover.md`](epic-task-sheets/14-RE14-parity-cutover.md) | [`execution-prompts/14-RE14-parity-cutover.md`](execution-prompts/14-RE14-parity-cutover.md) | `RE14` | P1, P2 | M9 | `in-progress` | `topic/re14-parity-cutover` |
-| 15 | [`epic-task-sheets/15-RE15-release-and-docs.md`](epic-task-sheets/15-RE15-release-and-docs.md) | [`execution-prompts/15-RE15-release-and-docs.md`](execution-prompts/15-RE15-release-and-docs.md) | `RE15` | P1, P2 | M10 | `pending` | `topic/re15-release-and-docs` |
+| 14 | [`epic-task-sheets/14-RE14-parity-cutover.md`](epic-task-sheets/14-RE14-parity-cutover.md) | [`execution-prompts/14-RE14-parity-cutover.md`](execution-prompts/14-RE14-parity-cutover.md) | `RE14` | P1, P2 | M9 | `merged (audit NOT GREEN)` | `topic/re14-parity-cutover` (deleted) |
+| 15 | [`epic-task-sheets/15-RE15-release-and-docs.md`](epic-task-sheets/15-RE15-release-and-docs.md) | [`execution-prompts/15-RE15-release-and-docs.md`](execution-prompts/15-RE15-release-and-docs.md) | `RE15` | P1, P2 | M10 | `in-progress` | `topic/re15-release-and-docs` |
 
 Every pair is 1:1: the same epic, the same `RTnn` list, the same `RFR-n` traces, the same gate.
 A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
@@ -63,8 +63,8 @@ A prompt whose tasks differ from its sheet is a defect to fix in the same PR.
 | `RE11` | `merged` | [#27](https://github.com/mbuckaway/sagemcom-cli-rs/pull/27) (squash `e0c7bfd`, branch deleted) | `yes` (`RE3`, `RE4`, `RE10`) |
 | `RE12` | `merged` | [#28](https://github.com/mbuckaway/sagemcom-cli-rs/pull/28) (squash `c3de00b`, branch deleted) | `yes` (`RE11`) |
 | `RE13` | `blocked` | [#30](https://github.com/mbuckaway/sagemcom-cli-rs/pull/30) (squash `b9df370`, P1 merged; P2 `BLOCKING: operator install targets unavailable`) | `yes` (`RE9`, `RE11`, `RE12`) |
-| `RE14` | `in-progress` | `topic/re14-parity-cutover` | `yes` (`RE1`–`RE13.P1`; RE13.P2 is a cutover blocker) |
-| `RE15` | `pending` | — | `no` (`RE0`–`RE14`) |
+| `RE14` | `merged (audit NOT GREEN)` | [#31](https://github.com/mbuckaway/sagemcom-cli-rs/pull/31) (squash `82beb2e`, branch deleted) | `yes` (`RE1`–`RE13.P1`; five open blockers: REST, PortMapping, live reboot, RE13.P2, Kani) |
+| `RE15` | `in-progress` | `topic/re15-release-and-docs` | `yes` (`RE0`–`RE14`; the RE14 audit lists every named blocker) |
 
 Post-merge corrections: [#25](https://github.com/mbuckaway/sagemcom-cli-rs/pull/25) (RE8 audit findings).
 
