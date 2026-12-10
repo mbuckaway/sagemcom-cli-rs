@@ -1,0 +1,647 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to rehearse, e.g. 0.1.0'
+        required: true
+      ref:
+        description: 'Commit on main to rehearse'
+        required: true
+
+concurrency:
+  group: 'release-${{ github.ref_name }}'
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LIVE_ACCEPTANCE_SHA: ${{ vars.LIVE_ACCEPTANCE_SHA }}
+      BUILD_IMAGE_UBUNTU: ${{ vars.BUILD_IMAGE_UBUNTU }}
+      CARGO_DEB_VERSION: ${{ vars.CARGO_DEB_VERSION }}
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      pkg_version: ${{ steps.resolve.outputs.pkg_version }}
+      deb_version: ${{ steps.resolve.outputs.deb_version }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - name: Check out the full history
+        # A shallow clone cannot prove that the tagged commit is on main.
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Resolve and guard the release
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            commit="${GITHUB_SHA}"
+          else
+            tag="$INPUT_VERSION"
+            commit="$(git rev-parse --verify "${INPUT_REF}^{commit}")"
+          fi
+
+          # The guard never fetches, so give it the remote main ref first.
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          bash scripts/release-guard.sh --tag "$tag" --commit "$commit"
+
+          # The full gate must be green on this exact commit.
+          test "$(gh api \
+            "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
+            --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
+
+          # A tag publishes, so it needs the operator's live acceptance for this commit.
+          # A dispatch is a rehearsal and publishes nothing.
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            test -n "${LIVE_ACCEPTANCE_SHA:-}"
+            test "$LIVE_ACCEPTANCE_SHA" = "$commit"
+          fi
+
+          # Reject an unpinned image and an empty cargo-deb version before any build.
+          printf '%s' "$BUILD_IMAGE_UBUNTU" | grep -Eqx 'ubuntu:22\.04@sha256:[0-9a-f]{64}'
+          printf '%s' "$CARGO_DEB_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+
+          base="${tag%%-*}"
+          pkg_version="$base"
+          deb_version="${tag/-/\~}"
+          prerelease=false
+          if [ "$tag" != "$base" ]; then
+            prerelease=true
+          fi
+
+          {
+            printf 'version=%s\n' "$tag"
+            printf 'pkg_version=%s\n' "$pkg_version"
+            printf 'deb_version=%s\n' "$deb_version"
+            printf 'prerelease=%s\n' "$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build macOS
+    needs: prepare
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
+      DEVELOPER_ID_APPLICATION_IDENTITY: ${{ vars.DEVELOPER_ID_APPLICATION_IDENTITY }}
+      DEVELOPER_ID_INSTALLER_IDENTITY: ${{ vars.DEVELOPER_ID_INSTALLER_IDENTITY }}
+      APPSTORE_API_KEY_ID: ${{ vars.APPSTORE_API_KEY_ID }}
+      APPSTORE_API_ISSUER_ID: ${{ vars.APPSTORE_API_ISSUER_ID }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Assert an Apple Silicon runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+      - name: Import the signing certificates
+        env:
+          APPLE_SIGNING_CERTIFICATES_P12: ${{ secrets.APPLE_SIGNING_CERTIFICATES_P12 }}
+          APPLE_SIGNING_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATES_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_SIGNING_CERTIFICATES_P12" \
+            | tr -d '\n\r' | openssl base64 -d -A > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -f pkcs12 \
+            -P "$APPLE_SIGNING_CERTIFICATES_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/productbuild
+          security set-key-partition-list \
+            -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          existing="$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$keychain" $existing
+          identities="$(security find-identity -v "$keychain")"
+          printf '%s\n' "$identities" | grep -F "$DEVELOPER_ID_APPLICATION_IDENTITY"
+          printf '%s\n' "$identities" | grep -F "$DEVELOPER_ID_INSTALLER_IDENTITY"
+          rm -f "$RUNNER_TEMP/signing.p12"
+      - name: Build the binaries
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p sagemcom-cli -p sagemcom-daemon
+      - name: Sign the binaries
+        # Sign each binary before the package is built around it.
+        run: |
+          set -euo pipefail
+          codesign --force --options runtime --timestamp \
+            --sign "$DEVELOPER_ID_APPLICATION_IDENTITY" target/release/sagemcom
+          codesign --force --options runtime --timestamp \
+            --sign "$DEVELOPER_ID_APPLICATION_IDENTITY" target/release/sagemcom-daemon
+      - name: Stage the package root
+        run: |
+          set -euo pipefail
+          root=dist/pkgroot
+          install -d -m 755 "$root/usr/local/bin"
+          install -m 755 target/release/sagemcom "$root/usr/local/bin/sagemcom"
+          install -m 755 target/release/sagemcom-daemon "$root/usr/local/bin/sagemcom-daemon"
+          install -d -m 755 "$root/usr/local/share/sagemcom/packaging"
+          install -m 644 packaging/com.mbuckaway.sagemcom-daemon.plist.in \
+            "$root/usr/local/share/sagemcom/packaging/"
+          install -m 644 packaging/sagemcom-daemon.service.in \
+            "$root/usr/local/share/sagemcom/packaging/"
+          install -d -m 755 "$root/usr/local/share/doc/sagemcom"
+          install -m 644 LICENSE "$root/usr/local/share/doc/sagemcom/LICENSE"
+          install -m 644 packaging/README.txt \
+            "$root/usr/local/share/doc/sagemcom/README.txt"
+          install -m 644 packaging/daemon.toml.example \
+            "$root/usr/local/share/doc/sagemcom/daemon.toml.example"
+      - name: Build and sign the pkg
+        run: |
+          set -euo pipefail
+          pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom \
+            --version "$PKG_VERSION" --install-location / dist/sagemcom-component.pkg
+          productbuild --distribution packaging/Distribution.xml \
+            --package-path dist dist/sagemcom-unsigned.pkg
+          productsign --sign "$DEVELOPER_ID_INSTALLER_IDENTITY" \
+            dist/sagemcom-unsigned.pkg "dist/sagemcom-${VERSION}.pkg"
+      - name: Write the notary key
+        env:
+          APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$APPSTORE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+      - name: Notarize and staple the pkg
+        run: |
+          set -euo pipefail
+          xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" \
+            --issuer "$APPSTORE_API_ISSUER_ID" --wait
+          xcrun stapler staple "dist/sagemcom-${VERSION}.pkg"
+      - name: Build and sign the dmg
+        run: |
+          set -euo pipefail
+          mkdir -p dist/dmg
+          cp "dist/sagemcom-${VERSION}.pkg" dist/dmg/
+          cp packaging/README.txt dist/dmg/README.txt
+          hdiutil create -volname "sagemcom ${VERSION}" -srcfolder dist/dmg \
+            -ov -format UDZO "dist/sagemcom-${VERSION}.dmg"
+          codesign --force --timestamp \
+            --sign "$DEVELOPER_ID_APPLICATION_IDENTITY" "dist/sagemcom-${VERSION}.dmg"
+      - name: Notarize and staple the dmg
+        run: |
+          set -euo pipefail
+          xcrun notarytool submit "dist/sagemcom-${VERSION}.dmg" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" \
+            --issuer "$APPSTORE_API_ISSUER_ID" --wait
+          xcrun stapler staple "dist/sagemcom-${VERSION}.dmg"
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - name: Verify the signed pkg
+        run: |
+          set -euo pipefail
+          pkgutil --check-signature "dist/sagemcom-${VERSION}.pkg"
+          spctl --assess --type install "dist/sagemcom-${VERSION}.pkg"
+      - name: Upload the macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ needs.prepare.outputs.version }}
+          path: |
+            dist/sagemcom-${{ needs.prepare.outputs.version }}.pkg
+            dist/sagemcom-${{ needs.prepare.outputs.version }}.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Assert the native architecture
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
+      - name: Build the package in the pinned image
+        env:
+          BUILD_IMAGE_UBUNTU: ${{ vars.BUILD_IMAGE_UBUNTU }}
+          CARGO_DEB_VERSION: ${{ vars.CARGO_DEB_VERSION }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
+            "$BUILD_IMAGE_UBUNTU" \
+            bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential curl ca-certificates pkg-config
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              . "$HOME/.cargo/env"
+              cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
+              cargo build --release --locked
+              cargo deb --no-build -p sagemcom-cli --target-dir target
+            '
+      - name: Name the package
+        # cargo-deb writes a Debian revision suffix; the release name is the
+        # package version alone, so copy it to the contract name.
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          built="$(find target/debian -maxdepth 1 -name "sagemcom_*_${ARCH}.deb" -print -quit)"
+          test -n "$built"
+          cp "$built" "sagemcom_${DEB_VERSION}_${ARCH}.deb"
+      - name: Assert the glibc floor
+        run: |
+          set -euo pipefail
+          for binary in target/release/sagemcom target/release/sagemcom-daemon; do
+            max="$(readelf --version-info "$binary" \
+              | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -1)"
+            test "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = "2.35"
+          done
+      - name: Install the policy tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lintian minisign
+      - name: Lint the package
+        run: |
+          set -euo pipefail
+          lintian --fail-on warning "sagemcom_${DEB_VERSION}_${{ matrix.arch }}.deb"
+      - name: Assert the package contents
+        run: |
+          set -euo pipefail
+          listing="$(dpkg-deb -c "sagemcom_${DEB_VERSION}_${{ matrix.arch }}.deb")"
+          printf '%s\n' "$listing" | grep -E '/usr/bin/sagemcom$'
+          printf '%s\n' "$listing" | grep -E '/usr/bin/sagemcom-daemon$'
+          printf '%s\n' "$listing" \
+            | grep -E '/usr/share/sagemcom/packaging/com\.mbuckaway\.sagemcom-daemon\.plist\.in$'
+          printf '%s\n' "$listing" \
+            | grep -E '/usr/share/sagemcom/packaging/sagemcom-daemon\.service\.in$'
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-${{ matrix.arch }}
+          path: sagemcom_${{ needs.prepare.outputs.deb_version }}_${{ matrix.arch }}.deb
+          if-no-files-found: error
+
+  integrity:
+    name: Integrity
+    needs: [prepare, build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Download every artifact
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum "sagemcom-${VERSION}.pkg" "sagemcom-${VERSION}.dmg" \
+            "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" > SHA256SUMS
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Sign and verify SHA256SUMS
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/minisign.key"
+          printf '%s' "$MINISIGN_SECRET_KEY" > "$key"
+          chmod 600 "$key"
+          minisign -Sm dist/SHA256SUMS -s "$key"
+          minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          rm -f "$key"
+      - name: Upload the checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrity-${{ needs.prepare.outputs.version }}
+          path: |
+            dist/SHA256SUMS
+            dist/SHA256SUMS.minisig
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: integrity
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download every artifact
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "$TAG" \
+              --generate-notes \
+              --notes "live acceptance: LIVE_ACCEPTANCE_SHA=${{ vars.LIVE_ACCEPTANCE_SHA }}"
+          fi
+      - name: Upload the assets without clobbering
+        # Same name and same digest skips; a different digest fails. A released
+        # version is immutable, so the fix is a new version.
+        run: |
+          set -euo pipefail
+          remote="$RUNNER_TEMP/remote-assets"
+          mkdir -p "$remote"
+          for file in dist/*; do
+            name="$(basename "$file")"
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              gh release download "$TAG" --pattern "$name" --dir "$remote" --clobber
+              local_sha="$(sha256sum "$file" | cut -d' ' -f1)"
+              remote_sha="$(sha256sum "$remote/$name" | cut -d' ' -f1)"
+              if [ "$local_sha" != "$remote_sha" ]; then
+                echo "asset $name exists with different bytes; refusing to overwrite" >&2
+                exit 1
+              fi
+              echo "skip $name: identical bytes"
+            else
+              gh release upload "$TAG" "$file"
+            fi
+          done
+
+  roundtrip-macos:
+    name: Round-trip macOS
+    needs: [prepare, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+      - name: Install minisign
+        run: brew install minisign
+      - name: Download the draft release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber
+      - name: Verify the signature and the dmg digest
+        run: |
+          set -euo pipefail
+          minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          grep -F " sagemcom-${VERSION}.dmg" dist/SHA256SUMS > "$RUNNER_TEMP/dmg.sha256"
+          (cd dist && shasum -a 256 -c "$RUNNER_TEMP/dmg.sha256")
+          spctl --assess --type open --context context:primary-signature \
+            "dist/sagemcom-${VERSION}.dmg"
+      - name: Install from the dmg
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/sagemcom-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" \
+            "dist/sagemcom-${VERSION}.dmg"
+          pkgutil --check-signature "$mount/sagemcom-${VERSION}.pkg"
+          spctl --assess --type install "$mount/sagemcom-${VERSION}.pkg"
+          sudo installer -pkg "$mount/sagemcom-${VERSION}.pkg" -target /
+      - name: Check the installed versions
+        run: |
+          set -euo pipefail
+          /usr/local/bin/sagemcom --version | grep -Fx "sagemcom ${VERSION}"
+          /usr/local/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
+      - name: Prove the daemon service round-trip
+        # The service file is rendered, never loaded: the daemon must not run
+        # and must never contact a modem.
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/roundtrip-home"
+          rm -rf "$home"
+          mkdir -p "$home"
+          config="$home/.config/sagemcom/daemon.toml"
+          plist="$home/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
+
+          HOME="$home" /usr/local/bin/sagemcom-daemon init
+          test "$(stat -f '%Lp' "$config")" = "644"
+          if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
+            echo 'daemon.toml contains a password key' >&2
+            exit 1
+          fi
+          if HOME="$home" /usr/local/bin/sagemcom-daemon init; then
+            echo 'init overwrote daemon.toml without --force' >&2
+            exit 1
+          fi
+
+          HOME="$home" /usr/local/bin/sagemcom-daemon install
+          for key in Label ProgramArguments RunAtLoad KeepAlive Umask \
+            StandardOutPath StandardErrorPath; do
+            grep -q "<key>$key</key>" "$plist"
+          done
+          grep -q '<integer>63</integer>' "$plist"
+          if grep -q 'SAGEMCOM_PASSWORD' "$plist"; then
+            echo 'the plist contains a password' >&2
+            exit 1
+          fi
+
+          HOME="$home" /usr/local/bin/sagemcom-daemon uninstall
+          test ! -e "$plist"
+          test -f "$config"
+      - name: Remove the installed package
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo pkgutil --forget com.mbuckaway.sagemcom || true
+          sudo rm -f /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon
+          sudo rm -rf /usr/local/share/sagemcom /usr/local/share/doc/sagemcom
+          hdiutil detach "$RUNNER_TEMP/sagemcom-dmg" || true
+
+  roundtrip-deb:
+    name: Round-trip .deb (${{ matrix.arch }})
+    needs: [prepare, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Download the published package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber \
+            --pattern SHA256SUMS --pattern SHA256SUMS.minisig \
+            --pattern "sagemcom_${DEB_VERSION}_${ARCH}.deb"
+      - name: Verify the signature and the package digest
+        run: |
+          set -euo pipefail
+          minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          grep -F " sagemcom_${DEB_VERSION}_${ARCH}.deb" dist/SHA256SUMS \
+            > "$RUNNER_TEMP/deb.sha256"
+          (cd dist && sha256sum -c "$RUNNER_TEMP/deb.sha256")
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y "./dist/sagemcom_${DEB_VERSION}_${ARCH}.deb"
+          /usr/bin/sagemcom --version | grep -Fx "sagemcom ${VERSION}"
+          /usr/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
+      - name: Assert the installed files
+        run: |
+          set -euo pipefail
+          dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom
+          dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom-daemon
+          dpkg -L sagemcom \
+            | grep -Fx /usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in
+          dpkg -L sagemcom \
+            | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
+      - name: Prove the daemon unit round-trip
+        # The unit is rendered, never started: the daemon must not run and
+        # must never contact a modem.
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/roundtrip-home"
+          rm -rf "$home"
+          mkdir -p "$home"
+          config="$home/.config/sagemcom/daemon.toml"
+          unit="$home/.config/systemd/user/sagemcom-daemon.service"
+
+          HOME="$home" /usr/bin/sagemcom-daemon init
+          test "$(stat -c '%a' "$config")" = "644"
+          if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
+            echo 'daemon.toml contains a password key' >&2
+            exit 1
+          fi
+          if HOME="$home" /usr/bin/sagemcom-daemon init; then
+            echo 'init overwrote daemon.toml without --force' >&2
+            exit 1
+          fi
+
+          HOME="$home" /usr/bin/sagemcom-daemon install
+          grep -F 'ExecStart="/usr/bin/sagemcom-daemon" --config "%h/.config/sagemcom/daemon.toml"' \
+            "$unit"
+          grep -Fx 'Restart=on-failure' "$unit"
+          grep -Fx 'TimeoutStopSec=10' "$unit"
+          grep -Fx 'Type=simple' "$unit"
+          grep -Fx 'WantedBy=default.target' "$unit"
+          grep -Fx 'UMask=0077' "$unit"
+          if grep -q 'SAGEMCOM_PASSWORD' "$unit"; then
+            echo 'the unit contains a password' >&2
+            exit 1
+          fi
+
+          HOME="$home" /usr/bin/sagemcom-daemon uninstall
+          test ! -e "$unit"
+          test -f "$config"
+      - name: Purge the package
+        run: |
+          set -euo pipefail
+          sudo apt-get purge -y sagemcom
+
+  promote:
+    name: Promote
+    needs: [prepare, roundtrip-macos, roundtrip-deb]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Publish the draft release
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
+      - name: Verify the public assets
+        # Re-fetch as a consumer would: the signature and the digest must hold
+        # on the public URL, not only through the API.
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/public"
+          mkdir -p "$work"
+          cd "$work"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          fetch() {
+            name="$1"
+            if curl -fsSL -o "$name" "$base/$name"; then
+              return 0
+            fi
+            id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              --jq ".assets[] | select(.name == \"$name\") | .id")"
+            curl -fsSL -H 'Accept: application/octet-stream' \
+              -H "Authorization: token ${GH_TOKEN}" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${id}" \
+              -o "$name"
+          }
+          fetch SHA256SUMS
+          fetch SHA256SUMS.minisig
+          artifact="sagemcom_${DEB_VERSION}_amd64.deb"
+          fetch "$artifact"
+          minisign -Vm SHA256SUMS -P "$(tail -n1 "$GITHUB_WORKSPACE/packaging/minisign.pub")"
+          grep -F " $artifact" SHA256SUMS > one.sha256
+          sha256sum -c one.sha256
