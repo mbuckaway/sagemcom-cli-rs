@@ -6,29 +6,31 @@
 | Phase(s) | `RE14.P1`, `RE14.P2` |
 | Milestone | `M9` |
 | Size | M (5 tasks) |
-| Owner role(s) | `shell-code-writer`; `tdd-rust-writer`; `senior-software-developer`; operator (captures) |
-| Status | `pending` |
+| Owner role(s) | `shell-code-writer`; `config-writer`; `tdd-rust-writer`; `senior-software-developer`; operator (captures) |
+| Status | `in-progress` |
 | Topic branch | `topic/re14-parity-cutover` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE14, §4 RE14, §4.0 (`RFR-72`, `RFR-29`, `RFR-30`); `PARITY.md` §5, §7, §8; `DESIGN.md` §15.5 |
 
 ## 1 Objective & outcome
 
-A reviewer can prove every parity row is `match`, `fixed`, or a named exclusion. This epic finalizes
-the fixture manifest and offline verifier, the agent-safe capture harness, the synthesized fixtures
-for the three unsupported models, the promotion ledger, and the cutover audit that re-counts 156 oracle
-rows and 40 daemon rows and runs the "no agent reboot" grep.
+A reviewer can prove every parity row is `match`, `fixed`, or a named exclusion, and can see every
+row that is still open. This epic finalizes the fixture manifest and offline verifier, checks the
+agent-safe capture harness, labels the three model fixtures, delivers the promotion ledger, and runs
+the cutover audit that re-counts 156 oracle rows and 40 daemon rows and runs the "no agent reboot"
+grep. The audit reports the blockers; it does not claim a green cutover.
 
 Exact ownership: `fixtures/python-sagemcom-api/manifest.json`, `scripts/fixtures-verify.sh`,
-`tools/capture/` scripts, the synthesized fixtures, the promotion ledger, and `REVIEW-FINDINGS.md`.
+`scripts/parity-tests-verify.sh`, `docs/PARITY-LEDGER.md`, and `docs/REVIEW-FINDINGS.md`.
 
 Non-goals: no new feature code, no live reboot, no row flipped without its gate test in the same PR.
 The operator performs any read-only live capture; the live reboot remains operator-only.
 
 ## 2 Prerequisites & entry criteria
 
-- `RE1`–`RE13` every feeder green; RT07's manifest/procedure result available.
-- The eight carried `BLOCKING:` items are either closed by evidence or recorded as cutover blockers;
-  this epic does not silently close one.
+- `RE1`–`RE13.P1` every feeder green; RT07's manifest/procedure result available. `RE13.P2` (the
+  operator install) is a **cutover blocker**, not an entry gate.
+- The carried `BLOCKING:` items in `PARITY.md` §7.3 are either closed by evidence or recorded as
+  cutover blockers; this epic does not silently close one.
 - Scope guards: no fixture from memory; no secret in any fixture or transcript; a synthesized fixture
   never flips a `match` row alone.
 
@@ -36,75 +38,83 @@ The operator performs any read-only live capture; the live reboot remains operat
 
 ### RT118 — Fixture manifest and offline verifier [INFRA]
 
-- **Build:** Finalize `fixtures/python-sagemcom-api/manifest.json` (SHA-256, capture command, pin,
-  kind per fixture) and `scripts/fixtures-verify.sh`; include the synthesized fixtures with
-  `oracle: false`.
+- **Build:** Finalize `fixtures/python-sagemcom-api/manifest.json` (SHA-256, bytes, capture command,
+  kind, and an `oracle` boolean per fixture; a `supplemental` map for the two root fixtures) and
+  `scripts/fixtures-verify.sh` (verify the 90 rows, the supplemental entries, the `oracle` key and
+  the pins against `docs/PINS.md`; add `--selftest`).
 - **Dev-steps:**
-  - Red: write the verifier's failing expectation for a missing row.
-  - Green: generate the manifest from the committed files.
-  - Refactor: fail on missing, extra, or changed files.
-  - Validate: a single-byte change fails it.
-- **Acceptance:** the verifier re-computes every hash offline and exits 0; a single-byte change fails
-  it; `PARITY.md` §8 item 2 is satisfied.
+  - Red: `--selftest` fails before the verifier handles a one-byte change and an extra file.
+  - Green: normalize the manifest and extend the verifier.
+  - Refactor: one `jq` read of the manifest.
+  - Validate: a single-byte change and an extra file both fail.
+- **Acceptance:** the verifier re-computes every hash offline and exits 0; a single-byte change and
+  an extra file fail it; every row carries `oracle`; the manifest pins equal `docs/PINS.md`;
+  `PARITY.md` §8 item 2 is satisfied.
 - **RFR-trace:** `RFR-72` — `PARITY.md` §5 procedure; §8 item 2.
-- **Agent:** `shell-code-writer`.
+- **Agent:** `config-writer` (manifest); `shell-code-writer` (script).
 
 ### RT119 — Capture harness [TEST]
 
-- **Build:** Finalize the agent-safe capture script (login, getValue, WAN, dry-run reboot) with
-  redaction and the secret-hygiene checklist; the operator-only live reboot is a separate script
-  (RT52).
+- **Build:** Verify the committed agent-safe harness `scripts/capture/live-read.sh` (login, getValue,
+  WAN, dry-run reboot) with redaction and the secret-hygiene checklist; the operator-only live reboot
+  is a separate script (RT52). No new Python tool.
 - **Dev-steps:**
-  - Red: the dry-run test that asserts zero network calls.
-  - Green: implement the captures and redaction.
-  - Refactor: one redaction function shared with the fixture writer.
-  - Validate: it refuses to write a value matching the secret regex.
-- **Acceptance:** a dry-run of the harness exits 0 and sends nothing; it refuses to write a value
-  matching the secret regex; every captured file is listed in the manifest (`PARITY.md`
+  - Red: the dry-run assertion that no transcript is written and no network call is made.
+  - Green: run `--selftest` and the dry-run.
+  - Refactor: one redaction function.
+  - Validate: a secret-like value is redacted, never written.
+- **Acceptance:** a dry-run of the harness exits 0, writes nothing and sends nothing; it redacts a
+  value matching the secret regex; every captured file is listed in the manifest (`PARITY.md`
   §5.4–§5.7).
 - **RFR-trace:** `RFR-72` — `PARITY.md` §5.2–§5.4.
 - **Agent:** `shell-code-writer`.
 
-### RT120 — Synthesized fixtures for the three unsupported models [TEST]
+### RT120 — The three model fixtures [TEST]
 
-- **Build:** Add PortMapping, SpeedTestResult and WanStatus fixtures derived from the oracle shapes,
-  labelled `oracle: false`, with a manifest row and a test that parses them.
+- **Build:** Finish the labels for the already-committed `PortMapping` and `SpeedTestResult`
+  synthesized fixtures and the live-readonly `WanStatus` capture: `oracle: false` on each and an
+  existing parse test named. WanStatus is not synthesized.
 - **Dev-steps:**
-  - Red: one parse test per fixture.
-  - Green: write the fixtures from the documented shapes.
+  - Red: the three parse tests are the assertion (`port_mappings_synthetic_parses`,
+    `model_speedtest_synthetic`, `model_wan_status_fixture`).
+  - Green: label the manifest entries.
   - Refactor: one manifest entry per fixture.
-  - Validate: the manifest marks each non-oracle.
+  - Validate: the ledger shows the three rows did not move.
 - **Acceptance:** each fixture parses into its model; the manifest marks it non-oracle; no row is
   promoted to `match` on a synthesized fixture alone (`PARITY.md` §5.6, §7.3).
 - **RFR-trace:** `RFR-72`, `RFR-29`, `RFR-30` — §5.6; `PortMapping`, `SpeedTestResult`, `WanStatus`.
-- **Agent:** `tdd-rust-writer`.
+- **Agent:** `config-writer`.
 
 ### RT121 — Parity promotion ledger [DOC]
 
-- **Build:** A ledger mapping each parity row to its gate test and the PR that flipped it; a row flips
-  only in the same PR as its test.
+- **Build:** `scripts/parity-tests-verify.sh` (the name `CI-AND-RELEASE.md` §4.8 promises) with
+  `--check` (every `match`/`fixed` row names a test that exists in its declared profile) and
+  `--write` (emit `docs/PARITY-LEDGER.md`: section, row, status, named tests, owning epic, PR); a
+  row flips only in the same PR as its test.
 - **Dev-steps:**
-  - Red: list the rows still `unverified`.
-  - Green: add a ledger line per flipped row.
+  - Red: `--check` fails on the ten stale §4.1 names and the stale `login` test.
+  - Green: implement the parser and the ledger.
   - Refactor: re-derive from `PARITY.md`, never copy.
-  - Validate: every `match` row has a line and a named test.
-- **Acceptance:** every `match` row has a ledger line and a named test; no row flips in a different
-  PR; the ledger is re-derived from `PARITY.md` (`PARITY.md` §2.3, §8 item 9).
+  - Validate: every `match` row has a line and a named test; `--write` is reproducible.
+- **Acceptance:** every `match`/`fixed` row has a ledger line and a named test in its declared
+  profile; no row flips in a different PR; `--check` exits 0 (`PARITY.md` §2.3, §8 item 9).
 - **RFR-trace:** `RFR-72` — §8 item 9.
-- **Agent:** `senior-software-developer`.
+- **Agent:** `senior-software-developer` (review); `shell-code-writer` (script).
 
 ### RT122 — Cutover audit [DOC]
 
-- **Build:** Re-count 156 oracle rows and 40 daemon rows, verify zero `unverified`/`mismatch` outside
-  named exclusions, close or restate the eight carried `BLOCKING:` items, run the "no agent reboot"
-  grep, and record the result in `REVIEW-FINDINGS.md`.
+- **Build:** Re-count 156 oracle rows and 40 daemon rows, list every `unverified`/`mismatch` row and
+  every carried `BLOCKING:` item with its status (including RE13.P2 and the Kani row), run the "no
+  agent reboot" sweep, and record the result in `docs/REVIEW-FINDINGS.md`. The audit is green only if
+  no blocker is open; otherwise it lists them.
 - **Dev-steps:**
-  - Red: run the count and the grep; record the current delta.
+  - Red: run the count and the sweep; record the current delta.
   - Green: re-derive the gate totals table.
   - Refactor: one findings row per open blocker.
-  - Validate: the grep finds only mocks, dry-runs and the operator script.
+  - Validate: the sweep finds only mocks, dry-runs and the operator script.
 - **Acceptance:** the gate totals table is re-derived; every exclusion is in §7.2; a `grep -R reboot`
   over tests/CI finds only mocks, dry-runs and the operator script; the audit is green or lists the
+  named blockers.
   blockers.
 - **RFR-trace:** `RFR-72` — §8 items 1–10.
 - **Agent:** `senior-software-developer`.
@@ -164,8 +174,8 @@ Repeat verbatim:
 - **Deferral** — not allowed; `BLOCKING:` instead.
 - **Change control** — a scope change updates the plan and the design decision list in the same PR.
 
-Shell standards: `set -eu`, quoted paths, no secret in output, a refusal guard before any network call.
-Fixture files are UTF-8 JSON, one object, with no credential material.
+Shell standards: `set -uo pipefail`, quoted paths, no secret in output, a guard before any network
+call. Fixture files are UTF-8 JSON, one object, with no credential material.
 
 ## 7 Validation required
 
@@ -174,46 +184,59 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
-./scripts/fixtures-verify.sh
 ```
 
-Epic-specific:
+Epic-specific (one `fixtures-verify` run, not two):
 
 ```sh
 ./scripts/fixtures-verify.sh
-python tools/capture/api_cases.py --dry-run
+./scripts/fixtures-verify.sh --selftest
+./scripts/capture/live-read.sh --dry-run
+./scripts/capture/live-read.sh --selftest
+./scripts/parity-tests-verify.sh --check
 git -C vendor/python-sagemcom-api rev-parse HEAD   # 3759c4c7c9d17a7d104587655f59173128aa16d1
 git -C vendor/saltrouter-cli rev-parse HEAD       # 2a1303c0e5c1b9fd779a87623be5ab954aae6255
+! rg -n '#\[ignore\]|autotests *= *false|required-features *=' crates/
 ```
 
-All must exit 0. The audit additionally runs `grep -R reboot` over tests/CI and records every
-occurrence in `REVIEW-FINDINGS.md`; the only allowed occurrences are a mock, a `--dry-run`, or the
-operator script.
+All must exit 0. The audit additionally runs `grep -R reboot` over `crates/`, `scripts/` and
+`.github/` and records every occurrence in `docs/REVIEW-FINDINGS.md`; the only allowed occurrences
+are a mock, a `--dry-run`, or the operator script.
 
 ## 8 Agents used
 
 | Agent | Tasks |
 |---|---|
-| `shell-code-writer` | RT118, RT119 |
-| `tdd-rust-writer` | RT120 |
-| `senior-software-developer` | RT121, RT122 |
+| `shell-code-writer` | RT118 (script), RT119, RT121 (script) |
+| `config-writer` | RT118 (manifest), RT120 |
+| `tdd-rust-writer` | RT120 only if a named parse test is genuinely absent |
+| `senior-software-developer` | RT121 (review), RT122 |
 | operator (human) | performs any read-only live capture; never a reboot |
 
-Sequential-writer rule: RT118 → RT119 (harness depends on the manifest); RT120 after RT118; RT121 and
-RT122 after RT120 and after the feeder epics' tests are green. No two writers edit the same manifest.
+Sequential-writer rule: RT118's manifest to `config-writer` and its script to `shell-code-writer`;
+RT119 after RT118; RT120 after RT118; RT121 and RT122 after RT120 and after the feeder epics' tests
+are green. No two writers edit the same manifest.
 
 ## 9 PR & merge
 
@@ -232,31 +255,32 @@ The repository is cutover-ready only when the audit is green or lists the blocke
 
 `RE14.P1` Exit:
 
-- [ ] `fixtures-verify` exits 0 with no network.
-- [ ] Every committed fixture has a manifest row.
+- [ ] `fixtures-verify` exits 0 offline, and `--selftest` proves a one-byte change and an extra file
+  fail.
+- [ ] Every committed fixture has a manifest row (including the two `supplemental` root fixtures).
 - [ ] No secret appears in any fixture or transcript.
 
 `RE14.P2` Exit:
 
-- [ ] Every row reads `match`, `fixed`, or a §7.2 exclusion.
-- [ ] The eight carried `BLOCKING:` items are each closed by evidence or recorded as cutover blockers.
+- [ ] The audit is green **or** lists every named blocker; it does not claim a cutover while REST,
+  PortMapping, the live reboot, the operator install or the Kani row remain open.
+- [ ] Every carried `BLOCKING:` item in `PARITY.md` §7.3 is closed by evidence or recorded as a
+  cutover blocker, including RE13.P2 and the Kani row.
 - [ ] The gate totals table is re-derived, not copied.
-- [ ] The "no agent reboot" grep passes.
+- [ ] `parity-tests-verify.sh --check` is clean; the "no agent reboot" sweep passes.
 
 Status line: `2026-12-06 — RE14 pending; the oracle gate is closed until the feeder tests are green.`
+Status line: `2026-12-10 — RE14 started on topic/re14-parity-cutover; RE13.P1 is merged (b9df370) and RE13.P2 is a cutover blocker. The audit will report the open rows, not a green cutover.`
 
 ## 12 Open questions & risks
 
 **Open questions**
 
-- `OPEN: audit artefact location — PROJECTPLAN §4 RT122 names REVIEW-FINDINGS.md but the repo has no
-  such file today — options: create it at the repo root next to the standards, or under docs/ —
-  evidence: RT122, docs/README.md (Phase 2 list).` Fallback: repo root `REVIEW-FINDINGS.md`, matching
-  the plan's name; record the choice.
-- `OPEN: capture harness path — PARITY.md §5.2 names tools/capture/; RT07/RT119 do not restate a path —
-  options: tools/capture/api_cases.py per §5.2, or scripts/capture/ — evidence: PARITY.md §5.2,
-  §5.3.` Fallback: `tools/capture/` as §5.2 names; record the choice and update the plan reference if
-  needed.
+- `CLOSED 2026-12-10: audit artefact location.` The audit lands in `docs/REVIEW-FINDINGS.md`, which
+  exists and is indexed (`docs/README.md:27`); no root duplicate is created.
+- `CLOSED 2026-12-10: capture harness path.` The committed harness is `scripts/capture/live-read.sh`
+  (`--dry-run`, `--selftest`); there is no `tools/` and none is created. `PARITY.md` §5.2/§5.4 point
+  at it.
 
 **Risks**
 

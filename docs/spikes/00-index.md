@@ -49,9 +49,9 @@ These facts are still true and stay in the index.
 
 - The host toolchain is rustc/cargo 1.100.1, recorded in [`GROUND.md`](../GROUND.md). Probe
   `01-toolchain` observed the same stable version.
-- `fixtures/python-sagemcom-api/` holds the 11 committed fixtures. The pins are in
-  [`PINS.md`](../PINS.md).
-- `fixtures/python-sagemcom-api/manifest.json` exists and records the 11 fixtures. Probe
+- `fixtures/python-sagemcom-api/` holds the 90 committed fixtures (11 oracle-copied, 78 synthesized,
+  1 live-readonly; re-derived in RE14). The pins are in [`PINS.md`](../PINS.md).
+- `fixtures/python-sagemcom-api/manifest.json` exists and records the 90 fixtures. Probe
   `07-fixture-manifest` drafted it; `scripts/fixtures-verify.sh` verifies it offline.
 - The seven probe files are a RE0.P0 deliverable ([`PROJECTPLAN.md`](../PROJECTPLAN.md) RE0.P0).
   This index only tracks them.

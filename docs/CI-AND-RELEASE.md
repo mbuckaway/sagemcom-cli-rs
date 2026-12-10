@@ -290,13 +290,15 @@ that toolchain on first use.
 generated artifact other than the fixture manifest. That absence is stated so a reader does not
 hunt for a gate that was never meant to exist.
 
-`fixtures-verify.sh` is a hard gate from the first code PR. `manifest.json` exists and records all
-90 fixtures (11 oracle + 78 synthesized + 1 live-readonly; `PARITY.md` §5.1, §8 item 2), so the
-script verifies them offline; a new fixture must land with its manifest entry in the same PR.
+`fixtures-verify.sh` and `parity-tests-verify.sh` are run in the local release gate from RE14; the
+committed `gate.yml` does not yet run them in CI. RT123 (RE15) adds the `drift` job that wires both
+in. `manifest.json` records all 90 fixtures (11 oracle + 78 synthesized + 1 live-readonly;
+`PARITY.md` §5.1, §8 item 2), so the script verifies them offline; a new fixture must land with its
+manifest entry in the same PR.
 
-`parity-tests-verify.sh` is owned by RT123, the full-CI-gate task; it lands with that PR and reads
-the row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from
-`cargo nextest list -P <profile>` is a red drift job.
+`parity-tests-verify.sh` is delivered by RE14 and wired into the `drift` job by RT123; it reads the
+row's declared profile from `docs/PARITY.md`, so a `match`/`fixed` row whose test is absent from
+`cargo nextest list -P <profile>` is a red check.
 
 ### 4.9 Suites outside the merge gate
 
