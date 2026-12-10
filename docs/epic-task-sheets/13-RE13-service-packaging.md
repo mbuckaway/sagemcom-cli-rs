@@ -7,8 +7,8 @@
 | Milestone | `M8` |
 | Size | S (3 tasks) |
 | Owner role(s) | `tdd-rust-writer`; `senior-software-developer` (RT117); operator |
-| Status | `in-progress` |
-| Topic branch | `topic/re13-service-packaging` |
+| Status | `blocked (P1 merged)` |
+| Topic branch | `topic/re13-service-packaging` (deleted; squash `b9df370`, PR #30) |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE13, §4 RE13, §4.0 (`RFR-71`, `RFR-74`); `PARITY.md` §6.6, §6.7; `DESIGN.md` §10.8; `ARCHITECTURE.md` §8 |
 
 ## 1 Objective & outcome
@@ -252,6 +252,7 @@ Status line: `2026-12-06 — RE13 pending; the operator install is M8 evidence.`
 Status line: `2026-12-09 — RE13 started on topic/re13-service-packaging; RE9 is merged (072a823), so the entry condition holds. The templates are runtime data per CI-AND-RELEASE §7.1; init is already delivered and this epic only pins its 0644 mode.`
 Status line: `2026-12-10 — RE13.P1 green after the five-way review: 1385 unit / 325 functional; coverage 95.68 % lines / 91.70 % branches (1084 branches); both goldens byte-exact; the plist Umask is decimal 63 (0o077); install writes atomically, resolves a relative --config, and never starts; uninstall is idempotent and stops through a mock runner; no real service manager was invoked. systemd-analyze is unavailable on this host.`
 Status line: `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
+Status line: `2026-12-10 — RE13 merged as P1 (squash b9df370, PR #30, branch deleted) and closed blocked on P2. The gate totals are recorded above; the operator install remains the §8 item 7 blocker.`
 ## 12 Open questions & risks
 
 **Open questions**

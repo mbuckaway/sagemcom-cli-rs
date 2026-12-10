@@ -1,0 +1,12 @@
+{
+  "rust-suites": {
+    "parity-fixture": {
+      "testcases": {
+        "config::tests::present_test": {
+          "kind": "test",
+          "ignored": false
+        }
+      }
+    }
+  }
+}

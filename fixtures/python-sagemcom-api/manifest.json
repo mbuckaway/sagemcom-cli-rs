@@ -5,95 +5,835 @@
     "saltrouter-cli": "2a1303c0e5c1b9fd779a87623be5ab954aae6255"
   },
   "fixtures": {
-    "login_success.json": {"sha256": "7f98cd16537c5c470b08bde706e6c3d4ddd48465ebc8c0d889444972f23c3f4b", "bytes": 658, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:229 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:229", "tier": "byte"},
-    "login_auth_error.json": {"sha256": "8239671a24b938870f08636553eea702580c0d126b48e0f43d429080fb1ea0c3", "bytes": 604, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:258 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:258", "tier": "byte"},
-    "login_invalid_session.json": {"sha256": "bcc6e0cb49e6b336e3fd1223b078f210deb5beb17eb74763fd7ad502ce689298", "bytes": 136, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1208 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1208", "tier": "semantic"},
-    "login_retry_error.json": {"sha256": "deaab67bb18e62c9ab82679f13589815e38769615823156576ee455a24d082f6", "bytes": 361, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1246 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1246", "tier": "semantic"},
-    "xpath_value.json": {"sha256": "d9c92530069dc9584ee58d7d8ab82a99dc1a58246344611737e69a635920c316", "bytes": 1965, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:285 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:285", "tier": "byte"},
-    "xpath_invalid_path.json": {"sha256": "4c8e6676a6aaffd0bfc72be8754d83f6c28c9b9f08538a1ea62b7b7ae5af736e", "bytes": 617, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:323 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:323", "tier": "semantic"},
-    "xpath_unknown_path_error.json": {"sha256": "da1fb51e254e86c0cd8af342f10aabfe30be27c485c04e563b78c87f40170664", "bytes": 362, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:997 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:997", "tier": "semantic"},
-    "xpaths_mixed_errors.json": {"sha256": "806b3088471a414324a0741fa558e1d0c99290ac69bc0b540d69d9c8f0fde4f2", "bytes": 840, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1056 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1056", "tier": "byte"},
-    "device_info.json": {"sha256": "9617e4f235533b15d8b8d82fec28690671ab76f8ee60ac8529778aba712f7c34", "bytes": 37654, "kind": "oracle", "capture": "python-sagemcom-api tests/conftest.py:56 (defined, unasserted) @ v1.6.0", "source_assertion": "none", "tier": "semantic"},
-    "device_info_fallback_partial.json": {"sha256": "a969ae0e9d293eebd3cbb81d67a3824db8cf0af4c6db94cc827f86667b3a9093", "bytes": 2721, "kind": "oracle", "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1108 @ v1.6.0", "source_assertion": "tests/unit/test_client_basic.py:1108", "tier": "semantic"},
-    "hosts.json": {"sha256": "3af43eea8bab154b5db4329cdf4fca903054565bf8b9496310ae31281e821a6b", "bytes": 4431, "kind": "oracle", "capture": "python-sagemcom-api tests/conftest.py:62 (defined, unasserted) @ v1.6.0", "source_assertion": "none", "tier": "semantic"},
-    "port_mappings_synthetic.json": {"sha256": "f0c1a4de7674c23efac6ec500caca842a1081062607f344d4d96ff8f2978a301", "bytes": 1144, "kind": "synthesized", "capture": "synthesized for RE3", "source_assertion": "none", "tier": "semantic"},
-    "speed_test_results_synthetic.json": {"sha256": "989173314a550a0b7901ce2330320accdb97cbfb59ba794da02ae8f382380ab8", "bytes": 184, "kind": "synthesized", "capture": "synthesized for RE3", "source_assertion": "none", "tier": "semantic"},
-    "logs_shape.json": {"sha256": "ae91204ea12b4308b6b2768c1875f73372aa4baa00344efc046b9b936e3f07e0", "bytes": 465, "kind": "synthesized", "capture": "synthesized for RE4", "source_assertion": "none", "tier": "semantic"},
-    "wan_ip_data.json": {"sha256": "7d7c9daf676fd6b9680d8e17215cad5057a4c0a3b9bc1603586ab588b90e9262", "bytes": 7765, "kind": "live-readonly", "capture": "docs/captures/live-read-20261206T160458.txt:34 (redacted)", "source_assertion": "docs/captures/live-read-20261206T160458.txt:34", "tier": "semantic"},
-    "cli_status.json": {"sha256": "2ec3fca893832485be9f21291c4032971bd44dac09b2fd83b40004e0a2b8d3b2", "bytes": 3740, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:515 status_cmd (RE7.P1)", "source_assertion": "cli.py:515-555", "tier": "semantic"},
-    "cli_info.json": {"sha256": "67590e09fbea23442e73030d48d76283dc7056d1907241f230858a92450eaf77", "bytes": 1496, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:570 info_cmd (RE7.P1)", "source_assertion": "cli.py:570-589", "tier": "semantic"},
-    "cli_hosts.json": {"sha256": "eb22f9fd4b436081f00c1fe210a61dc318896d9b5ec56f04c0e19f6df89908d8", "bytes": 1854, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:591 hosts_cmd (RE7.P1)", "source_assertion": "cli.py:591-615", "tier": "semantic"},
-    "cli_fiber.json": {"sha256": "90c2777ca8035ea279fbb595e79936b1c250cd3913b07f77ad0bf8eac10a3b5a", "bytes": 2005, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:920 fiber_cmd (RE7.P1)", "source_assertion": "cli.py:920-957", "tier": "semantic"},
-    "cli_fiber_missing.json": {"sha256": "b3646da1207612745a2344932d5497c232d670ea0d159729df281c1b07659dc9", "bytes": 918, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:920 fiber_cmd (RE8 parity)", "source_assertion": "cli.py:920-957", "tier": "semantic"},
-    "cli_lan.json": {"sha256": "4ae295c77602cdf4e710f848f675a78a5f383fdd8db1c80878b949098644dcf0", "bytes": 2290, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:974 lan_cmd (RE7.P1)", "source_assertion": "cli.py:974-997", "tier": "semantic"},
-    "cli_dns.json": {"sha256": "5195cb1e4aed98f977f89abbba83c413dbe44bdb1d41c3c35c11be6480ee4719", "bytes": 1327, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1337 dns_cmd (RE7.P1)", "source_assertion": "cli.py:1337-1355", "tier": "semantic"},
-    "cli_time.json": {"sha256": "bb0d4aa2a06060fa8d41aba94647110406423c077045d8898dd62b003317f6fd", "bytes": 915, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1443 time_cmd (RE7.P1)", "source_assertion": "cli.py:1443-1449", "tier": "semantic"},
-    "cli_voice.json": {"sha256": "080c1f3e738242daf2b1911ca39513fd2632a58286ea802ffb5f681a8ee19116", "bytes": 1655, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1450 voice_cmd (RE7.P1)", "source_assertion": "cli.py:1450-1468", "tier": "semantic"},
-    "cli_usb.json": {"sha256": "765cec6459a0c4e680f606aa7b6f5542f3efe9e4ef428da5123e384050f178d5", "bytes": 1103, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1469 usb_cmd (RE7.P1)", "source_assertion": "cli.py:1469-1475", "tier": "semantic"},
-    "cli_leds.json": {"sha256": "16915dcb85907800da2e4631fd861474c34c2869531efce14047d6eae245db0d", "bytes": 1126, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd read form (RE7.P1)", "source_assertion": "cli.py:1476-1493", "tier": "semantic"},
-    "cli_host_show.json": {"sha256": "f1a5924e71f226e1dc9968519d85235dd801c26bcaa27de37b1b6a0aef65df54", "bytes": 1617, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:622 host_show (RE7.P2)", "source_assertion": "cli.py:622-625", "tier": "semantic"},
-    "cli_wifi_list.json": {"sha256": "3abc66173065bd9d8e2e18589caf4fb8aa1c36e00aba45ff7f353ecbd1c5c4d6", "bytes": 2904, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:714 wifi_list (RE7.P2)", "source_assertion": "cli.py:714-717", "tier": "semantic"},
-    "cli_wifi_show.json": {"sha256": "1f0afce78f87d8fd409c4ea884667db30585bd3ad9a8cb2400c0aa8eb00896c4", "bytes": 3716, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:721 wifi_show (RE7.P2)", "source_assertion": "cli.py:721-724", "tier": "semantic"},
-    "cli_wifi_radios.json": {"sha256": "ac5f397bf0c7e2832b7d9972e7a8e619f6bd7e33b5d8ecd903613f85770d7094", "bytes": 1788, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:765 wifi_radios (RE7.P2)", "source_assertion": "cli.py:765-786", "tier": "semantic"},
-    "cli_wifi_clients.json": {"sha256": "ed3525f5e1cf00775e2757db7d7d98a0f9c73a5ac3c0af251ae62ab3caa961dc", "bytes": 2638, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:816 wifi_clients (RE7.P2)", "source_assertion": "cli.py:816-849", "tier": "semantic"},
-    "cli_wifi_neighbors.json": {"sha256": "e1b3999e809fec477085ea1bbfaf76a882f2ac439b6d8885221694ca14e2acd7", "bytes": 881, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:866 wifi_neighbors (RE7.P2)", "source_assertion": "cli.py:866-868", "tier": "semantic"},
-    "cli_dhcp_leases.json": {"sha256": "5ada23535e3331e6bbaabe67ec4cb9411f57b387c8a585f59ac455afb16121f9", "bytes": 1832, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1004 dhcp_leases (RE7.P2)", "source_assertion": "cli.py:1004-1028", "tier": "semantic"},
-    "cli_dhcp_reservations.json": {"sha256": "7c0fb11896057aa75ccfcde24ffab7825efaa79f258e83206caf272d1c9e8149", "bytes": 1119, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1034 dhcp_reservations (RE7.P2)", "source_assertion": "cli.py:1034-1043", "tier": "semantic"},
-    "cli_portfw_list.json": {"sha256": "af4c6e91777e8fbb89e1ffe1250a72eab0850f8b1bc736ac31ff801fbb1d1168", "bytes": 2221, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1148 portfw_list (RE7.P2)", "source_assertion": "cli.py:1148-1158", "tier": "semantic"},
-    "cli_dmz_show.json": {"sha256": "96c0876138ce72bf650030d76191a650deefca1f48e78084b3a36ceefc1e0178", "bytes": 959, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1242 dmz_show (RE7.P2)", "source_assertion": "cli.py:1242-1252", "tier": "semantic"},
-    "cli_firewall_show.json": {"sha256": "2ae851a8f5ecf5713638713833375113056d19ab4ca035d7a5179965d84ef84f", "bytes": 1387, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1283 firewall_show (RE7.P2)", "source_assertion": "cli.py:1283-1305", "tier": "semantic"},
-    "cli_ddns_show.json": {"sha256": "20a2757669ccac6b1b8bae2001a90525f630381b8f3ac8ecc556201605712d53", "bytes": 1170, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1360 ddns_show (RE7.P2)", "source_assertion": "cli.py:1360-1371", "tier": "semantic"},
-    "cli_upnp_show.json": {"sha256": "7cde4069205cac43177de5600b4576216214f4d936e7373bc448f403b5fc62b9", "bytes": 1679, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1410 upnp_show (RE7.P2)", "source_assertion": "cli.py:1410-1422", "tier": "semantic"},
-    "cli_diag_arp.json": {"sha256": "809df9bd212c4809fbe7965daf1948731904d4f7c6c96692c42b8c29aed07a1d", "bytes": 960, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1584 diag_arp (RE7.P2)", "source_assertion": "cli.py:1584-1592", "tier": "semantic"},
-    "cli_diag_speedtest_results.json": {"sha256": "e0d03bc5f48b3f96ddda980b2287e16c2fb39ac5e3aab75e558b8415b0f9315e", "bytes": 1431, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1604 diag_speedtest_results (RE7.P2)", "source_assertion": "cli.py:1604-1608", "tier": "semantic"},
-    "cli_system_logs.json": {"sha256": "a49e0b93ff8c39d0c318b1a6ee2d72e9a05fdf2ad1a7a6509be0337d0fe795f7", "bytes": 758, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1667 system_logs (RE7.P2)", "source_assertion": "cli.py:1667-1691", "tier": "semantic"},
-    "cli_system_accounts.json": {"sha256": "e83e3d601d091a45d04b2d031b9f87e2aa2c227763b7d2d337dcd0aab85255b7", "bytes": 1448, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1692 system_accounts (RE7.P2)", "source_assertion": "cli.py:1692-1710", "tier": "semantic"},
-    "cli_get_single.json": {"sha256": "7671d2cc79c8fa6b086ffee49419b5b082e3ddc2962bb2fdeb6d8c880774434c", "bytes": 640, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd single-xpath (RE7.P3)", "source_assertion": "cli.py:319-333", "tier": "semantic"},
-    "cli_get_multi.json": {"sha256": "274be70f083901c5d93d6539065635aeb7bc499dd221da05bd6ecfeffeaa5437", "bytes": 1010, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd multi-xpath (RE7.P3)", "source_assertion": "cli.py:319-333", "tier": "semantic"},
-    "cli_get_predicate.json": {"sha256": "990b67add2bef8039848b44a51907be3b6a3e062190be539c2504bc40ac0cce5", "bytes": 925, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd predicate matches (RE7.P3)", "source_assertion": "cli.py:319-333", "tier": "semantic"},
-    "cli_get_multi_error.json": {"sha256": "22cc7aaabca1d82c4a3630de8bcbe68bf8779535072e55ccc9a3375b6282c88e", "bytes": 828, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd multi error branch (RE7.P3)", "source_assertion": "cli.py:319-333", "tier": "semantic"},
-    "cli_tree.json": {"sha256": "aeaccee172195832f686816a4d8d4f2cc55b379c979b1420427f0a9447095726", "bytes": 992, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:335 tree_cmd and output.py:145 summarize (RE7.P3)", "source_assertion": "cli.py:335-342; output.py:145-161", "tier": "semantic"},
-    "cli_describe.json": {"sha256": "b9ab05594d4c3186adfa55d47fcc818bd5f5bc5aa291ea70742640c3ac8ec20b", "bytes": 1299, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:344 describe_cmd (RE7.P3)", "source_assertion": "cli.py:344-374", "tier": "semantic"},
-    "cli_describe_multi.json": {"sha256": "306e080c034106e934117653fe18b918db7f8b39cd1a32fe669c16ef6c3c2e77", "bytes": 993, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:344 describe_cmd list branch (RE7.P3)", "source_assertion": "cli.py:344-374", "tier": "semantic"},
-    "cli_set_dry_run.json": {"sha256": "7d669f0c4e4885c4770b64e3e4543db05829603dc00aa4b779bc0486afcc5045", "bytes": 334, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:376 set_cmd and run_write:129-133 (RE8.P1)", "source_assertion": "cli.py:376-394; cli.py:129-133", "tier": "byte"},
-    "cli_rpc_reboot_dry_run.json": {"sha256": "15ce896910ba910e00209c86875d649dc93ed2b5d9d349583db814abdd904922", "bytes": 316, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:416 rpc_cmd and run_write:129-133 (RE8.P1)", "source_assertion": "cli.py:416-441; cli.py:129-133", "tier": "byte"},
-    "cli_batch_dry_run.json": {"sha256": "54f86c4834f0d6443b7a08e98793228cc3494a785a58955ad643100a0ccef00a", "bytes": 446, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:442 batch_cmd and run_write:129-133 (RE8.P1)", "source_assertion": "cli.py:442-462; cli.py:129-133", "tier": "byte"},
-    "cli_firewall_interfaces.json": {"sha256": "23b3f0905e3dcff78543a8ea398bc7934ef33616c15a096906ebdcea51927122", "bytes": 1261, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1319 firewall_ping (RE8.P2)", "source_assertion": "cli.py:1319-1334", "tier": "semantic"},
-    "cli_diag_iface_uid.json": {"sha256": "39722afbe8dffedc40179077785f7df2c3709c6b4383fbf10ca7ec4358b19a2e", "bytes": 675, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1499 _iface_ref (RE8.P2)", "source_assertion": "cli.py:1499-1501; cli.py:1509-1531", "tier": "semantic"},
-    "cli_host_rename_dry_run.json": {"sha256": "54be1ad05494a5ab0ff236ec456a7d0a337b21c2eecc4fbc2a617a75e2572292", "bytes": 368, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:630 host_rename and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:630-638; cli.py:129-133", "tier": "byte"},
-    "cli_wifi_set_dry_run.json": {"sha256": "2c41dc2edc56dd52e6bd978cd5924da07657e297d4f0c08d071e4fdf4bfb177c", "bytes": 521, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:729 wifi_set and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:729-762; cli.py:129-133", "tier": "byte"},
-    "cli_wifi_radio_set_dry_run.json": {"sha256": "315ee6f1eb9d6d5888feed3e1538ecf0d7770bbe0f462cf43cfcf8756e1d0d43", "bytes": 402, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:788 wifi_radio_set and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:788-813; cli.py:129-133", "tier": "byte"},
-    "cli_wifi_scan_dry_run.json": {"sha256": "841cd332597760c9a9e8fb64e5c142123f2ca9ec8cb17cfa40f8e5a1b87d820d", "bytes": 323, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:861 wifi_scan and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:861-867; cli.py:129-133", "tier": "byte"},
-    "cli_portfw_add_dry_run.json": {"sha256": "c1f0ec89984799ea43e8e76da44d08d005298840382a124bc296caeeb04fa9b3", "bytes": 810, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1166 portfw_add and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1166-1199; cli.py:129-133", "tier": "byte"},
-    "cli_firewall_ping_dry_run.json": {"sha256": "de6a3a0a2d90c82c21281a3f14b67e70f33c0f0f48497a35eef6ca86e2b7a2a8", "bytes": 380, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1319 firewall_ping and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1319-1334; cli.py:129-133", "tier": "byte"},
-    "cli_diag_ping_dry_run.json": {"sha256": "747e2a4e800ad5520bdb64fa3a4fab626a36d33a3a3165c53adc99566a0d4069", "bytes": 431, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1509 diag_ping and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1509-1531; cli.py:129-133", "tier": "byte"},
-    "cli_upnp_on_dry_run.json": {"sha256": "2d1a277c9752926d4477a9012f6324e12ad6acebc29b4e5d66f5e9679d4c5530", "bytes": 468, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1425 upnp_on and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1425-1430; cli.py:129-133", "tier": "byte"},
-    "cli_dhcp_set_dry_run.json": {"sha256": "b5390639eaf302450b5d30e89bc6ce72bb529386328b5094825e048c92c10649", "bytes": 568, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1085 dhcp_set and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1085-1110; cli.py:129-133", "tier": "byte"},
-    "cli_ddns_set_dry_run.json": {"sha256": "adc538b019202fe7f0ab0557a36e8c298cb9d9ce77b705f883247a5e595624c0", "bytes": 608, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1376 ddns_set and run_write:129-133 (RE8.P2)", "source_assertion": "cli.py:1376-1402; cli.py:129-133", "tier": "byte"},
-    "cli_leds_on_dry_run.json": {"sha256": "481c90d5485086e8d2b0c215ecbef8d7b3068426f1cedfd62486c3d69d5d98d9", "bytes": 347, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd and run_write:129-133 (RE8.P3)", "source_assertion": "cli.py:1476-1493; cli.py:129-133", "tier": "byte"},
-    "cli_leds_off_dry_run.json": {"sha256": "04b5dcbaafb788b0a8dac08be9be87623694da763fa73374d708a727485517d7", "bytes": 346, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd and run_write:129-133 (RE8.P3)", "source_assertion": "cli.py:1476-1493; cli.py:129-133", "tier": "byte"},
-    "cli_system_factory_reset_dry_run.json": {"sha256": "d6fd2d3a1408ea6b17df6a9b28b817a851afc96e3fc54be88190453de56b9b4a", "bytes": 321, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1628 system_factory_reset and run_write:129-133 (RE8.P3)", "source_assertion": "cli.py:1628-1640; cli.py:129-133", "tier": "byte"},
-    "cli_system_factory_reset_mode_dry_run.json": {"sha256": "c1fce1d98c496f78edfec713c61b19182adfcbd3516d5401f4a9f2c3354aa880", "bytes": 346, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1628 system_factory_reset --mode and run_write:129-133 (RE8.P3)", "source_assertion": "cli.py:1628-1640; cli.py:129-133", "tier": "byte"},
-    "cli_system_password_dry_run.json": {"sha256": "7819c81b85530c15f2a797f24e3c1547ac132d030ab4014376938015141e7a41", "bytes": 435, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1643 system_password, run_write:129-133 and output.py:13-21 redaction (RE8.P3)", "source_assertion": "cli.py:1643-1664; cli.py:129-133; output.py:13-21", "tier": "byte"},
-    "cli_system_reboot_dry_run.json": {"sha256": "f37e1fd9a6b4433c60d7e667a8f74d2cc65b96a7c88f0c09f525a926934b5ea6", "bytes": 357, "kind": "synthesized", "capture": "captured shape from docs/spikes/06-reboot-dry-run.md; source saltrouter-cli cli.py:1619 system_reboot and run_write:129-133 (RE8.P3)", "source_assertion": "cli.py:1619-1625; cli.py:129-133; docs/spikes/06-reboot-dry-run.md", "tier": "byte"},
-    "cli_add_dry_run.json": {"sha256": "927258fc67c15e402997c24ca609110801ea64da154266645a12264b7cd2b736", "bytes": 366, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:395 add_cmd and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:395-405; cli.py:129-133", "tier": "byte"},
-    "cli_delete_dry_run.json": {"sha256": "2338cfc0f16a5320546c056879f755a13b7f0e98ded7d0b5480710f08de8f0d9", "bytes": 324, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:406 delete_cmd and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:406-415; cli.py:129-133", "tier": "byte"},
-    "cli_host_set_type_dry_run.json": {"sha256": "b7121b9a80b45c5cfa27a7e867e336712cc6b3f6c21c2d67c299ceca7b4dfcc0", "bytes": 366, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:641 host_set_type and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:641-649; cli.py:129-133", "tier": "byte"},
-    "cli_host_forget_dry_run.json": {"sha256": "94c2389bc49746e7c141d37887db3a9052fbf745fc92d636e1faac671c6c5847", "bytes": 313, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:652 host_forget and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:652-660; cli.py:129-133", "tier": "byte"},
-    "cli_wifi_wps_dry_run.json": {"sha256": "5f0a57e13e90cd14f38429b64b1e8e1b2c073452dc827450249d252b92206bcb", "bytes": 351, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:851 wifi_wps and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:851-858; cli.py:129-133", "tier": "byte"},
-    "cli_dhcp_reserve_dry_run.json": {"sha256": "d5ae00fa3c6ecf59c95181d854f5907ea4cde71d3a0c87acd37f7586b53650ac", "bytes": 573, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1046 dhcp_reserve and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1046-1063; cli.py:129-133", "tier": "byte"},
-    "cli_dhcp_unreserve_dry_run.json": {"sha256": "9f805b8c706e72046f4df1b0c2bbe844a650cf40752be4fd2cb237118b7ede29", "bytes": 384, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1066 dhcp_unreserve and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1066-1082; cli.py:129-133", "tier": "byte"},
-    "cli_portfw_rm_dry_run.json": {"sha256": "a0874590bdbed800cef87075416c4fc8c6ca70cf08b1760bd61d8b91b0c40f48", "bytes": 441, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1206 portfw_rm and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1206-1213; cli.py:129-133", "tier": "byte"},
-    "cli_portfw_enable_dry_run.json": {"sha256": "a979441a0bae0bdedabf27fb10f24f5f089104bbf6c5dbbef91a327903cd39a7", "bytes": 531, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1216 portfw_enable and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1216-1222; cli.py:129-133", "tier": "byte"},
-    "cli_portfw_disable_dry_run.json": {"sha256": "b2b2dfe5f99b388a3c3e1ab5538baa4bf91c4bf9d1886f07a72bb0a64a7735b2", "bytes": 373, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1225 portfw_disable and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1225-1231; cli.py:129-133", "tier": "byte"},
-    "cli_dmz_set_dry_run.json": {"sha256": "7386b0ab5189d05d89a26624643180c81e4c8bdedb79119daedb52e45c9e9753", "bytes": 551, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1257 dmz_set and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1257-1264; cli.py:129-133", "tier": "byte"},
-    "cli_dmz_off_dry_run.json": {"sha256": "f13f1e35a898086408c31bac3c0e6c47f5ccb1498e0c566127ed44e1ee91fd89", "bytes": 371, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1267 dmz_off and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1267-1272; cli.py:129-133", "tier": "byte"},
-    "cli_firewall_level_dry_run.json": {"sha256": "76267f4c6d9c3e6ac5df8af074542bf587b82c04f7e0507422c4389136906cc3", "bytes": 346, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1307 firewall_level and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1307-1316; cli.py:129-133", "tier": "byte"},
-    "cli_upnp_off_dry_run.json": {"sha256": "e39b37d10521b31527a735aff6ad668ed4441d459e30f7f9ba0bbc409f6c3b41", "bytes": 471, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1433 upnp_off and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1433-1440; cli.py:129-133", "tier": "byte"},
-    "cli_diag_traceroute_dry_run.json": {"sha256": "3c021d2175229bccaa0e2cdf683ac70c1824aed9359e65b031d9b9a4ff9572c2", "bytes": 443, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1534 diag_traceroute and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1534-1556; cli.py:129-133", "tier": "byte"},
-    "cli_diag_nslookup_dry_run.json": {"sha256": "e94538c4b00ce765036446793d4cdc762e0f2f7b5a3dc9ec3665bd4a411955f4", "bytes": 331, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1559 diag_nslookup and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1559-1565; cli.py:129-133", "tier": "byte"},
-    "cli_diag_arping_dry_run.json": {"sha256": "9f9b35fe33528d35e7e4f80b01f885f638379c4b587dd3722fde7fd25be498ed", "bytes": 306, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1568 diag_arping and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1568-1573; cli.py:129-133", "tier": "byte"},
-    "cli_diag_dhcp_servers_dry_run.json": {"sha256": "41e1cd2899a115bfb83c3d02448cdef1cacdc29eb84015bc31f01c07c41b8391", "bytes": 320, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1576 diag_dhcp_servers and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1576-1581; cli.py:129-133", "tier": "byte"},
-    "cli_diag_speedtest_dry_run.json": {"sha256": "acdef4703e4b2f2d81e6c2682ee1b50b98d48b9b5ba034f0962eb6fa718e281c", "bytes": 343, "kind": "synthesized", "capture": "synthesized from saltrouter-cli cli.py:1594 diag_speedtest and run_write:129-133 (RE8 audit)", "source_assertion": "cli.py:1594-1601; cli.py:129-133", "tier": "byte"}
+    "login_success.json": {
+      "sha256": "7f98cd16537c5c470b08bde706e6c3d4ddd48465ebc8c0d889444972f23c3f4b",
+      "bytes": 658,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:229 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:229",
+      "tier": "byte",
+      "oracle": true
+    },
+    "login_auth_error.json": {
+      "sha256": "8239671a24b938870f08636553eea702580c0d126b48e0f43d429080fb1ea0c3",
+      "bytes": 604,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:258 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:258",
+      "tier": "byte",
+      "oracle": true
+    },
+    "login_invalid_session.json": {
+      "sha256": "bcc6e0cb49e6b336e3fd1223b078f210deb5beb17eb74763fd7ad502ce689298",
+      "bytes": 136,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1208 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:1208",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "login_retry_error.json": {
+      "sha256": "deaab67bb18e62c9ab82679f13589815e38769615823156576ee455a24d082f6",
+      "bytes": 361,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1246 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:1246",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "xpath_value.json": {
+      "sha256": "d9c92530069dc9584ee58d7d8ab82a99dc1a58246344611737e69a635920c316",
+      "bytes": 1965,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:285 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:285",
+      "tier": "byte",
+      "oracle": true
+    },
+    "xpath_invalid_path.json": {
+      "sha256": "4c8e6676a6aaffd0bfc72be8754d83f6c28c9b9f08538a1ea62b7b7ae5af736e",
+      "bytes": 617,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:323 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:323",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "xpath_unknown_path_error.json": {
+      "sha256": "da1fb51e254e86c0cd8af342f10aabfe30be27c485c04e563b78c87f40170664",
+      "bytes": 362,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:997 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:997",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "xpaths_mixed_errors.json": {
+      "sha256": "806b3088471a414324a0741fa558e1d0c99290ac69bc0b540d69d9c8f0fde4f2",
+      "bytes": 840,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1056 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:1056",
+      "tier": "byte",
+      "oracle": true
+    },
+    "device_info.json": {
+      "sha256": "9617e4f235533b15d8b8d82fec28690671ab76f8ee60ac8529778aba712f7c34",
+      "bytes": 37654,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/conftest.py:56 (defined, unasserted) @ v1.6.0",
+      "source_assertion": "none",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "device_info_fallback_partial.json": {
+      "sha256": "a969ae0e9d293eebd3cbb81d67a3824db8cf0af4c6db94cc827f86667b3a9093",
+      "bytes": 2721,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/unit/test_client_basic.py:1108 @ v1.6.0",
+      "source_assertion": "tests/unit/test_client_basic.py:1108",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "hosts.json": {
+      "sha256": "3af43eea8bab154b5db4329cdf4fca903054565bf8b9496310ae31281e821a6b",
+      "bytes": 4431,
+      "kind": "oracle",
+      "capture": "python-sagemcom-api tests/conftest.py:62 (defined, unasserted) @ v1.6.0",
+      "source_assertion": "none",
+      "tier": "semantic",
+      "oracle": true
+    },
+    "port_mappings_synthetic.json": {
+      "sha256": "f0c1a4de7674c23efac6ec500caca842a1081062607f344d4d96ff8f2978a301",
+      "bytes": 1144,
+      "kind": "synthesized",
+      "capture": "synthesized for RE3",
+      "source_assertion": "none",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "speed_test_results_synthetic.json": {
+      "sha256": "989173314a550a0b7901ce2330320accdb97cbfb59ba794da02ae8f382380ab8",
+      "bytes": 184,
+      "kind": "synthesized",
+      "capture": "synthesized for RE3",
+      "source_assertion": "none",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "logs_shape.json": {
+      "sha256": "ae91204ea12b4308b6b2768c1875f73372aa4baa00344efc046b9b936e3f07e0",
+      "bytes": 465,
+      "kind": "synthesized",
+      "capture": "synthesized for RE4",
+      "source_assertion": "none",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "wan_ip_data.json": {
+      "sha256": "7d7c9daf676fd6b9680d8e17215cad5057a4c0a3b9bc1603586ab588b90e9262",
+      "bytes": 7765,
+      "kind": "live-readonly",
+      "capture": "docs/captures/live-read-20261206T160458.txt:34 (redacted)",
+      "source_assertion": "docs/captures/live-read-20261206T160458.txt:34",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_status.json": {
+      "sha256": "2ec3fca893832485be9f21291c4032971bd44dac09b2fd83b40004e0a2b8d3b2",
+      "bytes": 3740,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:515 status_cmd (RE7.P1)",
+      "source_assertion": "cli.py:515-555",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_info.json": {
+      "sha256": "67590e09fbea23442e73030d48d76283dc7056d1907241f230858a92450eaf77",
+      "bytes": 1496,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:570 info_cmd (RE7.P1)",
+      "source_assertion": "cli.py:570-589",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_hosts.json": {
+      "sha256": "eb22f9fd4b436081f00c1fe210a61dc318896d9b5ec56f04c0e19f6df89908d8",
+      "bytes": 1854,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:591 hosts_cmd (RE7.P1)",
+      "source_assertion": "cli.py:591-615",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_fiber.json": {
+      "sha256": "90c2777ca8035ea279fbb595e79936b1c250cd3913b07f77ad0bf8eac10a3b5a",
+      "bytes": 2005,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:920 fiber_cmd (RE7.P1)",
+      "source_assertion": "cli.py:920-957",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_fiber_missing.json": {
+      "sha256": "b3646da1207612745a2344932d5497c232d670ea0d159729df281c1b07659dc9",
+      "bytes": 918,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:920 fiber_cmd (RE8 parity)",
+      "source_assertion": "cli.py:920-957",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_lan.json": {
+      "sha256": "4ae295c77602cdf4e710f848f675a78a5f383fdd8db1c80878b949098644dcf0",
+      "bytes": 2290,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:974 lan_cmd (RE7.P1)",
+      "source_assertion": "cli.py:974-997",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_dns.json": {
+      "sha256": "5195cb1e4aed98f977f89abbba83c413dbe44bdb1d41c3c35c11be6480ee4719",
+      "bytes": 1327,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1337 dns_cmd (RE7.P1)",
+      "source_assertion": "cli.py:1337-1355",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_time.json": {
+      "sha256": "bb0d4aa2a06060fa8d41aba94647110406423c077045d8898dd62b003317f6fd",
+      "bytes": 915,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1443 time_cmd (RE7.P1)",
+      "source_assertion": "cli.py:1443-1449",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_voice.json": {
+      "sha256": "080c1f3e738242daf2b1911ca39513fd2632a58286ea802ffb5f681a8ee19116",
+      "bytes": 1655,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1450 voice_cmd (RE7.P1)",
+      "source_assertion": "cli.py:1450-1468",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_usb.json": {
+      "sha256": "765cec6459a0c4e680f606aa7b6f5542f3efe9e4ef428da5123e384050f178d5",
+      "bytes": 1103,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1469 usb_cmd (RE7.P1)",
+      "source_assertion": "cli.py:1469-1475",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_leds.json": {
+      "sha256": "16915dcb85907800da2e4631fd861474c34c2869531efce14047d6eae245db0d",
+      "bytes": 1126,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd read form (RE7.P1)",
+      "source_assertion": "cli.py:1476-1493",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_host_show.json": {
+      "sha256": "f1a5924e71f226e1dc9968519d85235dd801c26bcaa27de37b1b6a0aef65df54",
+      "bytes": 1617,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:622 host_show (RE7.P2)",
+      "source_assertion": "cli.py:622-625",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_wifi_list.json": {
+      "sha256": "3abc66173065bd9d8e2e18589caf4fb8aa1c36e00aba45ff7f353ecbd1c5c4d6",
+      "bytes": 2904,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:714 wifi_list (RE7.P2)",
+      "source_assertion": "cli.py:714-717",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_wifi_show.json": {
+      "sha256": "1f0afce78f87d8fd409c4ea884667db30585bd3ad9a8cb2400c0aa8eb00896c4",
+      "bytes": 3716,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:721 wifi_show (RE7.P2)",
+      "source_assertion": "cli.py:721-724",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_wifi_radios.json": {
+      "sha256": "ac5f397bf0c7e2832b7d9972e7a8e619f6bd7e33b5d8ecd903613f85770d7094",
+      "bytes": 1788,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:765 wifi_radios (RE7.P2)",
+      "source_assertion": "cli.py:765-786",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_wifi_clients.json": {
+      "sha256": "ed3525f5e1cf00775e2757db7d7d98a0f9c73a5ac3c0af251ae62ab3caa961dc",
+      "bytes": 2638,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:816 wifi_clients (RE7.P2)",
+      "source_assertion": "cli.py:816-849",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_wifi_neighbors.json": {
+      "sha256": "e1b3999e809fec477085ea1bbfaf76a882f2ac439b6d8885221694ca14e2acd7",
+      "bytes": 881,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:866 wifi_neighbors (RE7.P2)",
+      "source_assertion": "cli.py:866-868",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_dhcp_leases.json": {
+      "sha256": "5ada23535e3331e6bbaabe67ec4cb9411f57b387c8a585f59ac455afb16121f9",
+      "bytes": 1832,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1004 dhcp_leases (RE7.P2)",
+      "source_assertion": "cli.py:1004-1028",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_dhcp_reservations.json": {
+      "sha256": "7c0fb11896057aa75ccfcde24ffab7825efaa79f258e83206caf272d1c9e8149",
+      "bytes": 1119,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1034 dhcp_reservations (RE7.P2)",
+      "source_assertion": "cli.py:1034-1043",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_portfw_list.json": {
+      "sha256": "af4c6e91777e8fbb89e1ffe1250a72eab0850f8b1bc736ac31ff801fbb1d1168",
+      "bytes": 2221,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1148 portfw_list (RE7.P2)",
+      "source_assertion": "cli.py:1148-1158",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_dmz_show.json": {
+      "sha256": "96c0876138ce72bf650030d76191a650deefca1f48e78084b3a36ceefc1e0178",
+      "bytes": 959,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1242 dmz_show (RE7.P2)",
+      "source_assertion": "cli.py:1242-1252",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_firewall_show.json": {
+      "sha256": "2ae851a8f5ecf5713638713833375113056d19ab4ca035d7a5179965d84ef84f",
+      "bytes": 1387,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1283 firewall_show (RE7.P2)",
+      "source_assertion": "cli.py:1283-1305",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_ddns_show.json": {
+      "sha256": "20a2757669ccac6b1b8bae2001a90525f630381b8f3ac8ecc556201605712d53",
+      "bytes": 1170,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1360 ddns_show (RE7.P2)",
+      "source_assertion": "cli.py:1360-1371",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_upnp_show.json": {
+      "sha256": "7cde4069205cac43177de5600b4576216214f4d936e7373bc448f403b5fc62b9",
+      "bytes": 1679,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1410 upnp_show (RE7.P2)",
+      "source_assertion": "cli.py:1410-1422",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_diag_arp.json": {
+      "sha256": "809df9bd212c4809fbe7965daf1948731904d4f7c6c96692c42b8c29aed07a1d",
+      "bytes": 960,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1584 diag_arp (RE7.P2)",
+      "source_assertion": "cli.py:1584-1592",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_diag_speedtest_results.json": {
+      "sha256": "e0d03bc5f48b3f96ddda980b2287e16c2fb39ac5e3aab75e558b8415b0f9315e",
+      "bytes": 1431,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1604 diag_speedtest_results (RE7.P2)",
+      "source_assertion": "cli.py:1604-1608",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_system_logs.json": {
+      "sha256": "a49e0b93ff8c39d0c318b1a6ee2d72e9a05fdf2ad1a7a6509be0337d0fe795f7",
+      "bytes": 758,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1667 system_logs (RE7.P2)",
+      "source_assertion": "cli.py:1667-1691",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_system_accounts.json": {
+      "sha256": "e83e3d601d091a45d04b2d031b9f87e2aa2c227763b7d2d337dcd0aab85255b7",
+      "bytes": 1448,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1692 system_accounts (RE7.P2)",
+      "source_assertion": "cli.py:1692-1710",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_get_single.json": {
+      "sha256": "7671d2cc79c8fa6b086ffee49419b5b082e3ddc2962bb2fdeb6d8c880774434c",
+      "bytes": 640,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd single-xpath (RE7.P3)",
+      "source_assertion": "cli.py:319-333",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_get_multi.json": {
+      "sha256": "274be70f083901c5d93d6539065635aeb7bc499dd221da05bd6ecfeffeaa5437",
+      "bytes": 1010,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd multi-xpath (RE7.P3)",
+      "source_assertion": "cli.py:319-333",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_get_predicate.json": {
+      "sha256": "990b67add2bef8039848b44a51907be3b6a3e062190be539c2504bc40ac0cce5",
+      "bytes": 925,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd predicate matches (RE7.P3)",
+      "source_assertion": "cli.py:319-333",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_get_multi_error.json": {
+      "sha256": "22cc7aaabca1d82c4a3630de8bcbe68bf8779535072e55ccc9a3375b6282c88e",
+      "bytes": 828,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:319 get_cmd multi error branch (RE7.P3)",
+      "source_assertion": "cli.py:319-333",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_tree.json": {
+      "sha256": "aeaccee172195832f686816a4d8d4f2cc55b379c979b1420427f0a9447095726",
+      "bytes": 992,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:335 tree_cmd and output.py:145 summarize (RE7.P3)",
+      "source_assertion": "cli.py:335-342; output.py:145-161",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_describe.json": {
+      "sha256": "b9ab05594d4c3186adfa55d47fcc818bd5f5bc5aa291ea70742640c3ac8ec20b",
+      "bytes": 1299,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:344 describe_cmd (RE7.P3)",
+      "source_assertion": "cli.py:344-374",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_describe_multi.json": {
+      "sha256": "306e080c034106e934117653fe18b918db7f8b39cd1a32fe669c16ef6c3c2e77",
+      "bytes": 993,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:344 describe_cmd list branch (RE7.P3)",
+      "source_assertion": "cli.py:344-374",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_set_dry_run.json": {
+      "sha256": "7d669f0c4e4885c4770b64e3e4543db05829603dc00aa4b779bc0486afcc5045",
+      "bytes": 334,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:376 set_cmd and run_write:129-133 (RE8.P1)",
+      "source_assertion": "cli.py:376-394; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_rpc_reboot_dry_run.json": {
+      "sha256": "15ce896910ba910e00209c86875d649dc93ed2b5d9d349583db814abdd904922",
+      "bytes": 316,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:416 rpc_cmd and run_write:129-133 (RE8.P1)",
+      "source_assertion": "cli.py:416-441; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_batch_dry_run.json": {
+      "sha256": "54f86c4834f0d6443b7a08e98793228cc3494a785a58955ad643100a0ccef00a",
+      "bytes": 446,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:442 batch_cmd and run_write:129-133 (RE8.P1)",
+      "source_assertion": "cli.py:442-462; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_firewall_interfaces.json": {
+      "sha256": "23b3f0905e3dcff78543a8ea398bc7934ef33616c15a096906ebdcea51927122",
+      "bytes": 1261,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1319 firewall_ping (RE8.P2)",
+      "source_assertion": "cli.py:1319-1334",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_diag_iface_uid.json": {
+      "sha256": "39722afbe8dffedc40179077785f7df2c3709c6b4383fbf10ca7ec4358b19a2e",
+      "bytes": 675,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1499 _iface_ref (RE8.P2)",
+      "source_assertion": "cli.py:1499-1501; cli.py:1509-1531",
+      "tier": "semantic",
+      "oracle": false
+    },
+    "cli_host_rename_dry_run.json": {
+      "sha256": "54be1ad05494a5ab0ff236ec456a7d0a337b21c2eecc4fbc2a617a75e2572292",
+      "bytes": 368,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:630 host_rename and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:630-638; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_wifi_set_dry_run.json": {
+      "sha256": "2c41dc2edc56dd52e6bd978cd5924da07657e297d4f0c08d071e4fdf4bfb177c",
+      "bytes": 521,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:729 wifi_set and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:729-762; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_wifi_radio_set_dry_run.json": {
+      "sha256": "315ee6f1eb9d6d5888feed3e1538ecf0d7770bbe0f462cf43cfcf8756e1d0d43",
+      "bytes": 402,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:788 wifi_radio_set and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:788-813; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_wifi_scan_dry_run.json": {
+      "sha256": "841cd332597760c9a9e8fb64e5c142123f2ca9ec8cb17cfa40f8e5a1b87d820d",
+      "bytes": 323,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:861 wifi_scan and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:861-867; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_portfw_add_dry_run.json": {
+      "sha256": "c1f0ec89984799ea43e8e76da44d08d005298840382a124bc296caeeb04fa9b3",
+      "bytes": 810,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1166 portfw_add and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1166-1199; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_firewall_ping_dry_run.json": {
+      "sha256": "de6a3a0a2d90c82c21281a3f14b67e70f33c0f0f48497a35eef6ca86e2b7a2a8",
+      "bytes": 380,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1319 firewall_ping and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1319-1334; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_ping_dry_run.json": {
+      "sha256": "747e2a4e800ad5520bdb64fa3a4fab626a36d33a3a3165c53adc99566a0d4069",
+      "bytes": 431,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1509 diag_ping and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1509-1531; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_upnp_on_dry_run.json": {
+      "sha256": "2d1a277c9752926d4477a9012f6324e12ad6acebc29b4e5d66f5e9679d4c5530",
+      "bytes": 468,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1425 upnp_on and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1425-1430; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_dhcp_set_dry_run.json": {
+      "sha256": "b5390639eaf302450b5d30e89bc6ce72bb529386328b5094825e048c92c10649",
+      "bytes": 568,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1085 dhcp_set and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1085-1110; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_ddns_set_dry_run.json": {
+      "sha256": "adc538b019202fe7f0ab0557a36e8c298cb9d9ce77b705f883247a5e595624c0",
+      "bytes": 608,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1376 ddns_set and run_write:129-133 (RE8.P2)",
+      "source_assertion": "cli.py:1376-1402; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_leds_on_dry_run.json": {
+      "sha256": "481c90d5485086e8d2b0c215ecbef8d7b3068426f1cedfd62486c3d69d5d98d9",
+      "bytes": 347,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd and run_write:129-133 (RE8.P3)",
+      "source_assertion": "cli.py:1476-1493; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_leds_off_dry_run.json": {
+      "sha256": "04b5dcbaafb788b0a8dac08be9be87623694da763fa73374d708a727485517d7",
+      "bytes": 346,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1476 leds_cmd and run_write:129-133 (RE8.P3)",
+      "source_assertion": "cli.py:1476-1493; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_system_factory_reset_dry_run.json": {
+      "sha256": "d6fd2d3a1408ea6b17df6a9b28b817a851afc96e3fc54be88190453de56b9b4a",
+      "bytes": 321,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1628 system_factory_reset and run_write:129-133 (RE8.P3)",
+      "source_assertion": "cli.py:1628-1640; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_system_factory_reset_mode_dry_run.json": {
+      "sha256": "c1fce1d98c496f78edfec713c61b19182adfcbd3516d5401f4a9f2c3354aa880",
+      "bytes": 346,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1628 system_factory_reset --mode and run_write:129-133 (RE8.P3)",
+      "source_assertion": "cli.py:1628-1640; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_system_password_dry_run.json": {
+      "sha256": "7819c81b85530c15f2a797f24e3c1547ac132d030ab4014376938015141e7a41",
+      "bytes": 435,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1643 system_password, run_write:129-133 and output.py:13-21 redaction (RE8.P3)",
+      "source_assertion": "cli.py:1643-1664; cli.py:129-133; output.py:13-21",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_system_reboot_dry_run.json": {
+      "sha256": "f37e1fd9a6b4433c60d7e667a8f74d2cc65b96a7c88f0c09f525a926934b5ea6",
+      "bytes": 357,
+      "kind": "synthesized",
+      "capture": "captured shape from docs/spikes/06-reboot-dry-run.md; source saltrouter-cli cli.py:1619 system_reboot and run_write:129-133 (RE8.P3)",
+      "source_assertion": "cli.py:1619-1625; cli.py:129-133; docs/spikes/06-reboot-dry-run.md",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_add_dry_run.json": {
+      "sha256": "927258fc67c15e402997c24ca609110801ea64da154266645a12264b7cd2b736",
+      "bytes": 366,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:395 add_cmd and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:395-405; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_delete_dry_run.json": {
+      "sha256": "2338cfc0f16a5320546c056879f755a13b7f0e98ded7d0b5480710f08de8f0d9",
+      "bytes": 324,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:406 delete_cmd and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:406-415; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_host_set_type_dry_run.json": {
+      "sha256": "b7121b9a80b45c5cfa27a7e867e336712cc6b3f6c21c2d67c299ceca7b4dfcc0",
+      "bytes": 366,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:641 host_set_type and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:641-649; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_host_forget_dry_run.json": {
+      "sha256": "94c2389bc49746e7c141d37887db3a9052fbf745fc92d636e1faac671c6c5847",
+      "bytes": 313,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:652 host_forget and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:652-660; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_wifi_wps_dry_run.json": {
+      "sha256": "5f0a57e13e90cd14f38429b64b1e8e1b2c073452dc827450249d252b92206bcb",
+      "bytes": 351,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:851 wifi_wps and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:851-858; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_dhcp_reserve_dry_run.json": {
+      "sha256": "d5ae00fa3c6ecf59c95181d854f5907ea4cde71d3a0c87acd37f7586b53650ac",
+      "bytes": 573,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1046 dhcp_reserve and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1046-1063; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_dhcp_unreserve_dry_run.json": {
+      "sha256": "9f805b8c706e72046f4df1b0c2bbe844a650cf40752be4fd2cb237118b7ede29",
+      "bytes": 384,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1066 dhcp_unreserve and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1066-1082; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_portfw_rm_dry_run.json": {
+      "sha256": "a0874590bdbed800cef87075416c4fc8c6ca70cf08b1760bd61d8b91b0c40f48",
+      "bytes": 441,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1206 portfw_rm and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1206-1213; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_portfw_enable_dry_run.json": {
+      "sha256": "a979441a0bae0bdedabf27fb10f24f5f089104bbf6c5dbbef91a327903cd39a7",
+      "bytes": 531,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1216 portfw_enable and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1216-1222; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_portfw_disable_dry_run.json": {
+      "sha256": "b2b2dfe5f99b388a3c3e1ab5538baa4bf91c4bf9d1886f07a72bb0a64a7735b2",
+      "bytes": 373,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1225 portfw_disable and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1225-1231; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_dmz_set_dry_run.json": {
+      "sha256": "7386b0ab5189d05d89a26624643180c81e4c8bdedb79119daedb52e45c9e9753",
+      "bytes": 551,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1257 dmz_set and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1257-1264; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_dmz_off_dry_run.json": {
+      "sha256": "f13f1e35a898086408c31bac3c0e6c47f5ccb1498e0c566127ed44e1ee91fd89",
+      "bytes": 371,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1267 dmz_off and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1267-1272; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_firewall_level_dry_run.json": {
+      "sha256": "76267f4c6d9c3e6ac5df8af074542bf587b82c04f7e0507422c4389136906cc3",
+      "bytes": 346,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1307 firewall_level and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1307-1316; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_upnp_off_dry_run.json": {
+      "sha256": "e39b37d10521b31527a735aff6ad668ed4441d459e30f7f9ba0bbc409f6c3b41",
+      "bytes": 471,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1433 upnp_off and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1433-1440; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_traceroute_dry_run.json": {
+      "sha256": "3c021d2175229bccaa0e2cdf683ac70c1824aed9359e65b031d9b9a4ff9572c2",
+      "bytes": 443,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1534 diag_traceroute and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1534-1556; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_nslookup_dry_run.json": {
+      "sha256": "e94538c4b00ce765036446793d4cdc762e0f2f7b5a3dc9ec3665bd4a411955f4",
+      "bytes": 331,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1559 diag_nslookup and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1559-1565; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_arping_dry_run.json": {
+      "sha256": "9f9b35fe33528d35e7e4f80b01f885f638379c4b587dd3722fde7fd25be498ed",
+      "bytes": 306,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1568 diag_arping and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1568-1573; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_dhcp_servers_dry_run.json": {
+      "sha256": "41e1cd2899a115bfb83c3d02448cdef1cacdc29eb84015bc31f01c07c41b8391",
+      "bytes": 320,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1576 diag_dhcp_servers and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1576-1581; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    },
+    "cli_diag_speedtest_dry_run.json": {
+      "sha256": "acdef4703e4b2f2d81e6c2682ee1b50b98d48b9b5ba034f0962eb6fa718e281c",
+      "bytes": 343,
+      "kind": "synthesized",
+      "capture": "synthesized from saltrouter-cli cli.py:1594 diag_speedtest and run_write:129-133 (RE8 audit)",
+      "source_assertion": "cli.py:1594-1601; cli.py:129-133",
+      "tier": "byte",
+      "oracle": false
+    }
+  },
+  "supplemental": {
+    "../auth-vectors.json": {
+      "sha256": "ca296d802ed63394c0073f823a54466037a0055147293e110acd3b3da3c75a06",
+      "bytes": 1266,
+      "kind": "synthesized",
+      "oracle": false,
+      "capture": "scripts/auth-vectors.py",
+      "source_assertion": "none",
+      "tier": "semantic"
+    },
+    "../model-assertions.json": {
+      "sha256": "ae8ea0d84a13f829623064feda479cf8097fc1d81ce24168ed6243a664d309be",
+      "bytes": 1338,
+      "kind": "synthesized",
+      "oracle": false,
+      "capture": "scripts/model-fixtures.py",
+      "source_assertion": "none",
+      "tier": "semantic"
+    }
   }
 }

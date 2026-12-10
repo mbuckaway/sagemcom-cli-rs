@@ -15,6 +15,9 @@ committed bytes, writes `fixtures/python-sagemcom-api/manifest.json`, and proves
 `scripts/fixtures-verify.sh` accepts the 11 fixtures and rejects three kinds of drift. Every command
 ran offline. No modem was contacted and no network call was made.
 
+> RE14 note: the directory now holds 90 fixtures (11 oracle-copied, 78 synthesized, 1 live-readonly).
+> The probe result stands; the manifest and verifier were extended in RE14.
+
 ## 1 Red step — the verifier before the manifest exists
 
 The expectation was written before the manifest existed. With no manifest, the verifier must exit

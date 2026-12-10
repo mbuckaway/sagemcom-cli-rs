@@ -9,9 +9,9 @@ a local REST control plane.
 `file:line` fact base is `docs/source-inventory.md`; the cutover matrix is `docs/PARITY.md`.
 **Lens:** behaviour parity where an oracle exists; a named self-spec where it does not (the daemon);
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
-**Status:** Phase 4 (execution) — RE0–RE12 are merged (RE12 at `c3de00b`, RE9 at `072a823`); RE13 is
-in progress on `topic/re13-service-packaging` (the service templates, install/uninstall, and the
-operator runbook). The three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the
+**Status:** Phase 4 (execution) — RE0–RE13 are merged (RE13 P1 at `b9df370`; the operator install
+RE13.P2 is blocked); RE14 is in progress on `topic/re14-parity-cutover` (fixtures, ledger and the
+cutover audit). The three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the
 cutover gate stays CLOSED until every in-scope row is `match` or a named `fixed`/exclusion
 (`PARITY.md` §8).
 
@@ -92,17 +92,20 @@ parity (semantic); `commands` output structure (semantic). `gui_xpaths.json` is 
 RT05 provenance probe clears it; otherwise `paths` is a named exclusion with a clear "catalog
 unavailable" error and the command still exists.
 
-**Carried `BLOCKING:` contracts** (each already recorded in `PARITY.md` §7.3; repeated here with the
-task it gates, never resolved by guessing):
+**Carried `BLOCKING:` contracts** (each recorded in `PARITY.md` §7.3, which is authoritative; repeated
+here with the task it gates, never resolved by guessing). Status as of RE14:
 
-- `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06).
-- `BLOCKING: PortMapping and SpeedTestResult have no oracle fixture or test — operator captures a read-only live reply, or the rows become semantic exclusions with that reason.` Gates the flip of `RFR-29`; RT41/RT48 proceed with synthesized fixtures marked `oracle: false`.
-- **Closed 2026-12-06 (RE4): the WanStatus xpath set** — the leaf set is `cli.py:892-916` and the committed live-readonly capture `wan_ip_data.json` carries every projected leaf; unknown leaves stay `None` (`PARITY.md:955`, §7.3). This no longer gates RT50's flip or RE11's WAN step evidence; the row stays `unverified` only because no typed oracle method exists.
-- `BLOCKING: byte float formatting is unproven — run the float corpus on captured fixtures; downgrade any failing surface to semantic with a recorded reason.` RT04 decides; gates every `byte` claim in RT65/RT78/RT88.
-- `BLOCKING: gui_xpaths.json provenance is unresolved — clear the licensing assessment or make paths a named exclusion.` RT05 decides; gates RT77's bundle step.
-- `BLOCKING: pyhumps acronym mapping is unverified — pin SNMP/CLID/gui_firmware_version/guiapi_version with a uv run before locking serde.` RT03 decides; gates RT39/RT40 field names.
-- `BLOCKING: the live reboot acceptance test has not been executed — the operator must record the §5.5 transcript; no agent may run it.` Gates RT52/RT89/RT107 and M9 cutover.
-- `BLOCKING: operator availability and credentials for the live read baseline — the operator must supply a reachable modem, a rotated test password, and a non-secret getValue target.` **Cleared 2026-12-06** — the operator ran the live read; the redacted transcript is committed at `docs/captures/live-read-20261206T160458.txt`. Gates RE0.P2 (RT18) only; the walking skeleton remains mocked and independent of it.
+- `BLOCKING: REST /api/v1 parity has no hardware evidence — capture on REST firmware or amend the locked full-parity scope (plan Decision 2).` Gates only the flip of `RFR-19`–`RFR-21`; RE2.P2 proceeds under the owner's mock-only amendment (2026-12-06). **Open.**
+- `BLOCKING: PortMapping has no oracle fixture or test — operator captures a read-only live reply, or the row becomes a semantic exclusion with that reason.` Gates the flip of `RFR-29`; RT41 proceeds with a synthesized fixture marked `oracle: false`. **Open.**
+- **Resolved 2026-12-08 (RE3, RD-1/RD-3): `SpeedTestResult` has no oracle fixture or test.** The target parses the string `block_traffic` explicitly and formats the timestamp with an explicit UTC offset; the row is `fixed`, not `match`, and only a live capture would let it claim `match`.
+- **Closed 2026-12-06 (RE4): the WanStatus xpath set** — the leaf set is `cli.py:892-916` and the committed live-readonly capture `wan_ip_data.json` carries every projected leaf; unknown leaves stay `None` (`PARITY.md:955`, §7.3). The row stays `unverified` only because no typed oracle method exists.
+- **Closed 2026-12-06 (RT04): byte float formatting.** The float corpus passes; every float-bearing surface is `semantic`, so no `byte` claim depends on it (`docs/spikes/04-floats.md:6`).
+- **Closed 2026-12-07 (RT05): `gui_xpaths.json` provenance.** The asset is not bundled; `paths` is a named exclusion (`RD-9`) and returns the typed error.
+- **Closed 2026-12-06 (RT03): pyhumps acronym mapping.** The probe pins `SNMP`/`CLID`/`gui_firmware_version`/`guiapi_version`; the renames and tests are in the tree (`docs/spikes/03-pyhumps.md:6`).
+- `BLOCKING: the live reboot acceptance test has not been executed — the operator must record the §5.5 transcript; no agent may run it.` Gates RT52/RT89/RT107 and M9 cutover. **Open.**
+- **Cleared 2026-12-06: operator availability and credentials for the live read baseline** — the operator ran the live read; the redacted transcript is committed at `docs/captures/live-read-20261206T160458.txt`. Gates RE0.P2 (RT18) only.
+- `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.` RE13.P2; gates PARITY §8 item 7 and the M9 cutover. **Open.**
+- `BLOCKING: the policy Kani row is unverified until the nightly lane runs.` RE15/RT123; the two harnesses exist, the lane is not wired. **Open.**
 
 **Change control.** A scope change updates this plan and the owning spec in the same PR. Required
 work is never parked as "later", `TODO` or `TBD`; an unsettled question is `OPEN:` with options and
@@ -166,9 +169,10 @@ no diagram; the phase order is the critical path in §7.
 
 ### 2.3 Status
 
-Epics `RE0`–`RE12` are merged; `RE13` is in progress and `RE14`–`RE15` are planned. Status advances
-only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated in the PR that
-owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8 item 9).
+Epics `RE0`–`RE13` are merged (RE13 P1; P2 is blocked); `RE14` is in progress and `RE15` is planned.
+Status advances only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated
+in the PR that owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8
+item 9).
 
 The kickoff register's `E0`–`E15` are `RE0`–`RE15` here; the `RE`/`RT`/`RFR` prefixes are the frozen
 port namespace (`id-namespaces.md`) and the source's own `E`/`T`/`FR` ids are never aliased.
@@ -558,12 +562,15 @@ secret appears in any fixture or transcript.
 
 **Owner:** `senior-software-developer` (audit) with `tdd-rust-writer` (promotion PRs).
 **Entry:** RE14.P1 Exit; every epic's gate tests green.
-**Prove:** a promotion ledger records, per row, the gate test and the PR that flipped it in the same
-change; the audit re-counts 156 oracle rows + 40 daemon rows and finds zero `unverified`/`mismatch`
-outside named exclusions; a grep of tests/CI for `reboot` finds only mocks, `--dry-run`, and the
+**Prove:** a promotion ledger records, per row, the gate test in its declared profile and the PR of
+the commit that last touched the row; the audit re-counts 156 oracle rows + 40 daemon rows and lists
+every `unverified`/`mismatch` row and every carried blocker; a sweep of `crates/`, `scripts/` and
+`.github/` for `reboot` finds only mocks, `--dry-run`, field names, the production actuator and the
 operator script.
-**Exit:** every row reads `match`, `fixed`, or a §7.2 exclusion; the eight carried `BLOCKING` items are each
-closed by evidence or recorded as cutover blockers; the gate totals table is re-derived, not copied.
+**Exit:** the audit is green **or** lists every named blocker (the 13 oracle and 1 daemon
+`unverified` rows, REST, PortMapping, the live reboot, RE13.P2 and the Kani row); every carried
+`BLOCKING` item is closed by evidence or recorded as a cutover blocker; the gate totals table is
+re-derived, not copied.
 
 ### RE15.P1 — CI gate
 
@@ -1486,12 +1493,13 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   `match` row has a ledger line and a named test; no row flips in a different PR; the ledger is
   re-derived from `PARITY.md`, not copied (`PARITY.md` §2.3, §8 item 9). *RFR-72.*
   `senior-software-developer`.
-- **RT122 [DOC]** Cutover audit. Re-count 156 oracle rows and 40 daemon rows, verify zero
-  `unverified`/`mismatch` outside named exclusions, close or restate the eight carried `BLOCKING` items, run
-  the "no agent reboot" grep, and record the result in `REVIEW-FINDINGS.md`. *Acceptance:* the gate
-  totals table is re-derived; every exclusion is in §7.2; a `grep -R reboot` over tests/CI finds only
-  mocks, dry-runs and the operator script; the audit is green or lists the blockers. *RFR-72.*
-  `senior-software-developer`.
+- **RT122 [DOC]** Cutover audit. Re-count 156 oracle rows and 40 daemon rows, list every
+  `unverified`/`mismatch` row and every carried `BLOCKING` item with its status (including RE13.P2
+  and the Kani row), run the "no agent reboot" sweep, and record the result in
+  `docs/REVIEW-FINDINGS.md`. *Acceptance:* the gate totals table is re-derived; every exclusion is in
+  §7.2; the sweep over `crates/`, `scripts/` and `.github/` finds only mocks, dry-runs, field names,
+  the production actuator and the operator script; the audit is green or lists the named blockers.
+  *RFR-72.* `senior-software-developer`.
 
 ---
 

@@ -47,23 +47,29 @@ audit; 90/90 line+branch non-zero never excluded; no agent reboots the modem.
 Deliver, in order:
 
 1. **RT118** — manifest and offline verifier. Trace `RFR-72`. Acceptance: every hash recomputed
-   offline; exit 0; a one-byte change fails; §8 item 2 satisfied.
-2. **RT119** — agent-safe capture harness. Trace `RFR-72`. Acceptance: dry-run exits 0, sends nothing;
-   refuses a secret-like value; every captured file is in the manifest.
-3. **RT120** — synthesized fixtures for the three models. Traces `RFR-72`, `RFR-29`, `RFR-30`.
-   Acceptance: each parses; manifest marks non-oracle; no `match` on synthesized alone.
-4. **RT121** — promotion ledger. Trace `RFR-72`. Acceptance: every `match` row has a ledger line and a
-   named test; no row flips in a different PR; re-derived.
-5. **RT122** — cutover audit. Trace `RFR-72`. Acceptance: re-count 156 + 40; zero `unverified`
-   outside exclusions; eight blockers closed or restated; `grep reboot` clean; `REVIEW-FINDINGS.md`
-   records it.
+   offline and the pins equal `PINS.md`; exit 0; `--selftest` proves a one-byte change and an extra
+   file fail; §8 item 2 satisfied.
+2. **RT119** — agent-safe capture harness (`scripts/capture/live-read.sh`). Trace `RFR-72`.
+   Acceptance: dry-run exits 0, writes nothing and sends nothing; a secret-like value is redacted;
+   every captured file is in the manifest.
+3. **RT120** — the three model fixtures. Traces `RFR-72`, `RFR-29`, `RFR-30`. Acceptance: each parses
+   via its named test; the manifest marks it non-oracle; no `match` on synthesized alone.
+4. **RT121** — promotion ledger. Trace `RFR-72`. Acceptance: `parity-tests-verify.sh --check` passes
+   with every `match`/`fixed` row naming a test in its declared profile; `--write` reproduces
+   `docs/PARITY-LEDGER.md`; no row flips in a different PR.
+5. **RT122** — cutover audit. Trace `RFR-72`. Acceptance: re-count 156 + 40; every open row and
+   blocker listed (including RE13.P2 and the Kani row); `grep reboot` clean; `docs/REVIEW-FINDINGS.md`
+   records it and does not claim a green cutover.
 
-**Epic exit.** `RE14.P1`: verifier exits 0 offline; every fixture has a manifest row; no secret in a
-fixture or transcript. `RE14.P2`: every row is `match`/`fixed`/named exclusion; the eight blockers are
-closed or restated; totals re-derived; the no-agent-reboot grep passes.
+**Epic exit.** `RE14.P1`: verifier exits 0 offline and `--selftest` proves the negatives; every
+fixture has a manifest row; no secret in a fixture or transcript. `RE14.P2`: the audit is green **or
+lists every named blocker** (REST, PortMapping, the live reboot, RE13.P2, the Kani row); totals
+re-derived; `parity-tests-verify.sh --check` clean; the no-agent-reboot sweep passes.
 
-**Entry condition.** `RE1`–`RE13` every feeder green and RT07's result available. If a feeder epic is not
-green, stop with `BLOCKING: feeder epic <REn> not green — its parity rows cannot be promoted.`
+**Entry condition.** `RE1`–`RE13.P1` every feeder green and RT07's result available. `RE13.P2` (the
+operator install) and the open parity rows are cutover blockers, not entry gates. If a feeder epic's
+P1 is not green, stop with `BLOCKING: feeder epic <REn> not green — its parity rows cannot be
+promoted.`
 
 ## Rules of engagement
 
@@ -71,14 +77,15 @@ green, stop with `BLOCKING: feeder epic <REn> not green — its parity rows cann
   acceptance command; the manifest schema; the synthesized-shape table; the audit checklist; the
   `OPEN:` list.
 - **Topic branch:** `topic/re14-parity-cutover`; PR-only `main`; one PR; squash-merge; delete.
-- **Per-task agent tag:** RT118/RT119 `shell-code-writer`; RT120 `tdd-rust-writer`; RT121/RT122
-  `senior-software-developer`. No two writers edit the same manifest.
+- **Per-task agent tag:** RT118 manifest `config-writer`, script `shell-code-writer`; RT119
+  `shell-code-writer`; RT120 `config-writer` (`tdd-rust-writer` only if a named parse test is
+  absent); RT121/RT122 `senior-software-developer`. No two writers edit the same manifest.
 - **Do not invent fixtures.** A fixture comes from the pin, the MIT test data with a source
   assertion, or a synthesized documented shape labelled `oracle: false`. Never from memory.
 - **`OPEN:`** — `OPEN: <question> — <options> — <evidence>`; decide, record in the PR, update the
   contract in the same PR.
 - **`BLOCKING:`** — `BLOCKING: <decision/dependency> — <exact decision needed>`; stop, report. The
-  eight carried blockers are restated verbatim, not paraphrased away.
+  carried blockers in `PARITY.md` §7.3 are restated verbatim, not paraphrased away.
 - **Reboot rule:** the audit greps for `reboot`; the only allowed occurrences are a mock, a
   `--dry-run`, or the operator script. Do not execute any reboot to "prove" a row.
 
@@ -86,7 +93,7 @@ green, stop with `BLOCKING: feeder epic <REn> not green — its parity rows cann
 
 - Edition 2024, `resolver = "3"`, MSRV `1.88`, rustc 1.100.1; nightly `nightly-2026-11-05`.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in `src/`.
-- Shell: `set -eu`, quoted paths, no secret in output, a refusal guard before any network call.
+- Shell: `set -uo pipefail`, quoted paths, no secret in output, a guard before any network call.
 - Banned crates: `async-trait`, `chrono`, `ureq`, `plist`, `sd-notify`, `tonic`/`prost`, OpenSSL.
 - Pin promotion: no new production dependency; a fixture-tool dependency is exact-pinned and
   `cargo deny`-clean.
@@ -122,44 +129,57 @@ gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts="--all"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo test --doc --workspace --locked
 cargo nextest list -P unit --locked --message-format json > "${TMPDIR:-/tmp}/unit-list.json"
 jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/unit-list.json"
+cargo nextest list -P functional --locked --message-format json > "${TMPDIR:-/tmp}/functional-list.json"
+jq -e '([."rust-suites"[].testcases | length] | add // 0) > 0' "${TMPDIR:-/tmp}/functional-list.json"
 cargo nextest run -P unit --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov nextest -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 90
+cargo nextest run -P functional --locked --no-fail-fast
+cargo +nightly-2026-11-05 llvm-cov clean --workspace
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
+cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
+  --ignore-filename-regex 'src/main\.rs$'
 cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
-  target/llvm-cov.json
+  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
+jq -e '.data[0].totals.lines.percent >= 90
+  and .data[0].totals.branches.percent >= 90
+  and .data[0].totals.branches.count > 0' target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit --db /tmp/sagemcom-audit-advisory-db
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
-./scripts/fixtures-verify.sh
 ```
 
 Epic-specific:
 
 ```sh
 ./scripts/fixtures-verify.sh
-python tools/capture/api_cases.py --dry-run
+./scripts/fixtures-verify.sh --selftest
+./scripts/capture/live-read.sh --dry-run
+./scripts/capture/live-read.sh --selftest
+./scripts/parity-tests-verify.sh --check
 git -C vendor/python-sagemcom-api rev-parse HEAD   # 3759c4c7c9d17a7d104587655f59173128aa16d1
 git -C vendor/saltrouter-cli rev-parse HEAD       # 2a1303c0e5c1b9fd779a87623be5ab954aae6255
+! rg -n '#\[ignore\]|autotests *= *false|required-features *=' crates/
 ```
 
-All must exit 0. The audit additionally runs `grep -R reboot` over tests and CI and records every
-occurrence; only a mock, a `--dry-run`, or the operator script is allowed. Do not execute a reboot.
+All must exit 0. The audit additionally runs `grep -R reboot` over `crates/`, `scripts/` and
+`.github/` and records every occurrence; only a mock, a `--dry-run`, or the operator script is
+allowed. Do not execute a reboot.
 
 ## Definition of done
 
 - All 5 tasks done with acceptance demonstrated.
 - Every committed fixture has a manifest row; every synthesized fixture is marked `oracle: false`.
-- Every parity row is `match`, `fixed`, or a §7.2 exclusion; the ledger maps each `match` to its test
-  and PR.
-- The eight carried `BLOCKING:` items are each closed by evidence or restated as cutover blockers.
+- The audit is green **or** lists every named blocker (REST, PortMapping, the live reboot, RE13.P2,
+  the Kani row); the ledger maps each `match`/`fixed` row to its test, declared profile and PR.
+- Every carried `BLOCKING:` item in `PARITY.md` §7.3 is closed by evidence or restated as a cutover
+  blocker.
 - The gate totals table is re-derived (156 oracle + 40 daemon), not copied.
 - `Gate success` green (only required context).
-- `REVIEW-FINDINGS.md` records the audit, including the no-agent-reboot grep.
+- `docs/REVIEW-FINDINGS.md` records the audit, including the no-agent-reboot sweep.
 - No `todo!()`; every `OPEN:` closed with evidence.
 
 ## Finish
