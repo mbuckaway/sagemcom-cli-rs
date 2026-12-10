@@ -84,9 +84,9 @@ profile.
 
 ### 2.2 `cargo audit` note
 
-`docs/CI-AND-RELEASE.md` §11 writes `cargo audit --locked`. The installed `cargo-audit` 0.23.0 rejects
-`--locked` with exit 2 and prints `error: unexpected argument '--locked' found`. The working command
-is `cargo audit`.
+`docs/CI-AND-RELEASE.md` §11 previously wrote `cargo audit --locked`. The installed `cargo-audit`
+0.23.0 rejects `--locked` with exit 2 and prints `error: unexpected argument '--locked' found`. The
+working command is `cargo audit`, and RT123/RT125 corrected every gate block to it.
 
 On this host, `cargo audit` also fails with exit 1 because `~/.cargo/advisory-db` holds a stale
 partial clone. The run above used the valid database already present at

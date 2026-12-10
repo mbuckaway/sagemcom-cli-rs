@@ -20,8 +20,10 @@ Available now:
 - [`source-inventory.md`](source-inventory.md) — `file:line` fact base for both oracles.
 - [`CI-AND-RELEASE.md`](CI-AND-RELEASE.md) — the merge gate, the workflow inventory, the
   tag-triggered release pipeline, daemon packaging, and the operator-only live reboot release gate.
-- [`runbooks/`](runbooks/) — [`daemon-install.md`](runbooks/daemon-install.md),
-  [`release.md`](runbooks/release.md), [`live-acceptance.md`](runbooks/live-acceptance.md).
+- [`runbooks/`](runbooks/) — operator procedures, indexed in
+  [`runbooks/README.md`](runbooks/README.md): [`release.md`](runbooks/release.md),
+  [`daemon-install.md`](runbooks/daemon-install.md),
+  [`live-acceptance.md`](runbooks/live-acceptance.md).
 - [`spikes/`](spikes/) — Phase-0 de-risk record + [`00-index.md`](spikes/00-index.md).
 - [`LICENSING.md`](LICENSING.md) — MIT notices + `gui_xpaths.json` provenance risk.
 - [`REVIEW-FINDINGS.md`](REVIEW-FINDINGS.md) — adversarial-review dispositions.

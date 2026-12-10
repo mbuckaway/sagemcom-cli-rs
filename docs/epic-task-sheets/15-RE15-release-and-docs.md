@@ -7,7 +7,7 @@
 | Milestone | `M10` |
 | Size | M (4 tasks) |
 | Owner role(s) | `config-writer`; `senior-software-developer` |
-| Status | `in-progress` |
+| Status | `blocked (P2 dry run unexecuted)` |
 | Topic branch | `topic/re15-release-and-docs` |
 | Plan refs | `PROJECTPLAN.md` §2.1, §3 RE15, §4 RE15, §4.0 (`RFR-73`, `RFR-74`); `CI-AND-RELEASE.md` §3–§11; `docs/00-README.md` §ID namespace |
 
@@ -99,7 +99,7 @@ run is a dry run on a pre-release tag; the live acceptance is the operator's.
   check in `REVIEW-FINDINGS.md`, and correct the cutover blocker inventory: a named `BLOCKING:` or
   exclusion for `get_logs`, `run_speed_test`, `get_wan_status`/`WanStatus` and the legacy
   `login`/`logout` halves, the `logout` profile citation, and `PARITY.md` §8.1's "all 12 API rows"
-  sentence. Also replace `cargo audit --locked` in sheets 04/05/06/07/10 and prompts
+  sentence. Also replace `cargo audit` in sheets 04/05/06/07/10 and prompts
   00/04/05/06/07/10/11, and replace the "no .dmg at v0.x" wording with the signed `.pkg`-in-`.dmg`
   set. Exclusions go in §7.2 prose, blockers in §7.3 prose, never a new row status (the checker
   accepts only `match|fixed|unverified|mismatch`).
@@ -270,7 +270,7 @@ separate (`runbooks/live-acceptance.md`) and is not run by this epic; no agent r
 - [ ] No doc states a not-yet-built guard as a fact.
 - [ ] Every `unverified` parity row maps to a named open blocker or exclusion.
 
-Status line: `2026-12-10 — RE15 in progress at 82beb2e; gate.yml has lint/docs/unit/coverage/gate-success; kani.yml and release.yml are absent; both parity scripts exist; the RE14 audit is NOT GREEN with five open blockers; the release shape is signed pkg-in-dmg plus deb.`
+Status line: `2026-12-10 — RE15 delivered on topic/re15-release-and-docs (PR #32) and blocked on P2: gate.yml runs eight jobs plus the aggregator (all green, including the failing-test and skipped-job negative proofs at runs 48618727885 and 48619887728); kani.yml is the weekly lane; release.yml builds the signed pkg-in-dmg and both debs; the guard, install and parity scripts selftest; the release dry run has not run — operator signing material and a tag are required. No reboot was run.`
 
 ## 12 Open questions & risks
 

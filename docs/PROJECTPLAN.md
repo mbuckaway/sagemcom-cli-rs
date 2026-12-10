@@ -11,9 +11,10 @@ a local REST control plane.
 vertical slices; every reboot path mocked in agent-run tests and exercised only by the operator.
 **Status:** Phase 4 (execution) — RE0–RE14 are merged (RE13 P1 at `b9df370`; the operator install
 RE13.P2 is blocked; RE14 at `82beb2e`, PR #31, its cutover audit NOT GREEN with five named open
-blockers); RE15 is in progress on `topic/re15-release-and-docs`. The three crates exist
-(`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the cutover gate stays CLOSED until every
-in-scope row is `match` or a named `fixed`/exclusion (`PARITY.md` §8).
+blockers); RE15 is delivered on `topic/re15-release-and-docs` (PR #32) and is `blocked (P2 dry run
+unexecuted)` — the tag-driven release dry run needs the operator's signing material and a tag. The
+three crates exist (`sagemcom-api`, `sagemcom-cli`, `sagemcom-daemon`); the cutover gate stays CLOSED
+until every in-scope row is `match` or a named `fixed`/exclusion (`PARITY.md` §8).
 
 **Companion specs:**
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DESIGN.md`](DESIGN.md) · [`PARITY.md`](PARITY.md) ·
@@ -171,7 +172,8 @@ no diagram; the phase order is the critical path in §7.
 ### 2.3 Status
 
 Epics `RE0`–`RE14` are merged (RE13 P1; P2 is blocked; RE14's audit lists ten named blockers, five
-open); `RE15` is in progress and is the last epic.
+open); `RE15` is delivered in PR #32 and is `blocked (P2 dry run unexecuted)`; it is the last epic,
+and M10 is not reached while that blocker is open.
 Status advances only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated
 in the PR that owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8
 item 9).
@@ -1775,5 +1777,6 @@ a 40-row self-spec. No task lists more than one module boundary, and no phase is
 
 **Definition of plan-done.** M10 is reached only when: the gate is green on `main`; every oracle row
 is `match`/`fixed`/named exclusion; every daemon self-spec row is `match`; the operator has recorded
-the live read, live reboot (or its cutover blocker) and both installs; `REVIEW-FINDINGS.md` shows a
-clean ID-integrity row; and no `BLOCKING`/`todo!()` remains in the delivered tree.
+the live read, live reboot (or its cutover blocker) and both installs; the signed release dry run has
+run green on a pre-release tag; `REVIEW-FINDINGS.md` shows a clean ID-integrity row; and no
+`BLOCKING`/`todo!()` remains in the delivered tree.

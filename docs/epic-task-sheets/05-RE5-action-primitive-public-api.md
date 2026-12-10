@@ -215,7 +215,7 @@ cargo +nightly-2026-11-05 llvm-cov report --branch --json \
 jq -e '.data[0].totals.lines.percent >= 90 and .data[0].totals.branches.percent >= 90' \
   target/llvm-cov.json
 cargo deny --locked --config deny.toml check
-cargo audit --locked
+cargo audit
 cargo machete
 cargo hack check --rust-version --workspace --all-targets --locked
 ./scripts/fixtures-verify.sh

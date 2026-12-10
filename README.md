@@ -8,9 +8,11 @@ A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api
 
 > **Status: RE14 merged at `82beb2e` (PR #31); the cutover audit is NOT GREEN — five blockers remain
 > open (REST hardware evidence, PortMapping capture, the live reboot, the RE13.P2 operator install and
-> the Kani lane). RE15 (release and docs) is in progress. The daemon has config, probes, the pure
-> ladder, the runtime loop/policy/mocked actuator, the Unix-socket control plane, the CLI daemon group
-> and the user-service packaging (`install`/`uninstall`, plist and systemd templates).**
+> the Kani lane). RE15 (release and docs) is delivered in PR #32 and is `blocked` on its release dry
+> run: the signed pipeline needs the operator's Apple signing material, the minisign key and a tag.
+> The daemon has config, probes, the pure ladder, the runtime loop/policy/mocked actuator, the
+> Unix-socket control plane, the CLI daemon group and the user-service packaging
+> (`install`/`uninstall`, plist and systemd templates).**
 > The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
 > reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
@@ -62,6 +64,51 @@ on `127.0.0.1`, sends the real `reqwest` request, and asserts the reply bytes.
 The nextest default profile selects **no** tests (`default-filter = "none()"`), so a bare
 `cargo nextest run` exits 4 with `error: no tests to run`. Always pass `-P unit`, `-P integration` or
 `-P functional`.
+
+## Install
+
+macOS (Apple Silicon). The release ships a signed, notarized `.pkg` inside a signed, notarized
+`.dmg`. The package installs both binaries, the service templates, the licence, this README and
+`daemon.toml.example`; it installs no service and never writes a password.
+
+```sh
+hdiutil attach -nobrowse -readonly -mountpoint /tmp/sagemcom-dmg sagemcom-<version>.dmg
+pkgutil --check-signature /tmp/sagemcom-dmg/sagemcom-<version>.pkg
+spctl --assess --type install /tmp/sagemcom-dmg/sagemcom-<version>.pkg
+sudo installer -pkg /tmp/sagemcom-dmg/sagemcom-<version>.pkg -target /
+sagemcom --version
+```
+
+Linux (arm64 or amd64):
+
+```sh
+sudo apt-get install ./sagemcom_<version>_<arch>.deb
+sagemcom --version
+```
+
+From source:
+
+```sh
+cargo build --release --locked
+```
+
+Install the daemon as a user service after the package is installed. The package never starts it:
+
+```sh
+sagemcom-daemon init      # writes ~/.config/sagemcom/daemon.toml; refuses to overwrite without --force
+sagemcom-daemon install   # renders the LaunchAgent or systemd user unit; prints the enable command
+sagemcom-daemon uninstall # stops the service and removes the unit; leaves the config and logs
+```
+
+The password is not a config key. The daemon reads `SAGEMCOM_PASSWORD` (`SAGEMCOM_PW` is the
+fallback) or `~/.config/sagemcom/.env` with mode `0600`. Never pass it on a command line.
+
+## Platform support
+
+- macOS on Apple Silicon (arm64) only; no Intel build.
+- Linux arm64 and amd64 (Ubuntu 22.04 or newer, glibc 2.35 floor).
+- No Windows.
+- The package does not yet declare a minimum macOS version.
 
 ## Usage
 
@@ -119,38 +166,30 @@ printed or logged.
 
 ## Quality gate
 
-Run these before you open a pull request. They are the core `docs/CI-AND-RELEASE.md` §11 checks; the
-audit note below records one flag correction.
+One command runs the whole local gate, mirroring the CI jobs:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo test --doc --workspace --locked
-
-cargo nextest run -P unit --locked --no-fail-fast
-cargo nextest run -P functional --locked --no-fail-fast
-cargo +nightly-2026-11-05 llvm-cov clean --workspace
-cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P unit --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$'
-cargo +nightly-2026-11-05 llvm-cov nextest --no-report -P functional --locked --branch \
-  --ignore-filename-regex 'src/main\.rs$'
-cargo +nightly-2026-11-05 llvm-cov report --branch --json \
-  --ignore-filename-regex 'src/main\.rs$' --output-path target/llvm-cov.json
-jq -e '.data[0].totals.lines.percent >= 90
-  and .data[0].totals.branches.percent >= 90
-  and .data[0].totals.branches.count > 0' target/llvm-cov.json
-
-cargo deny --locked --config deny.toml check
-cargo audit
-cargo machete
-cargo hack check --rust-version --workspace --all-targets --locked
-./scripts/fixtures-verify.sh
+bash scripts/validate-rust.sh
 ```
 
-`cargo audit` takes no `--locked` flag in cargo-audit 0.23. If the local advisory database is stale
-or malformed, run `cargo audit --db <path> --no-fetch` against an existing clone, or remove
-`~/.cargo/advisory-db` and let the next run refetch it.
+It runs `gitleaks` over all history, `cargo fmt`, clippy with `-D warnings`, rustdoc with
+`-D warnings`, the doctests, the `unit` and `functional` nextest profiles (with a non-zero count
+assert), merged unit+functional branch coverage with the `>= 90` lines/branches and
+`branches.count > 0` floor, `cargo deny`, `cargo audit` (no `--locked` in 0.23), `cargo machete`,
+the MSRV check, `scripts/fixtures-verify.sh`, `scripts/parity-tests-verify.sh --check`, and the
+fail-closed no-skipped-test check over `crates/`. Each step prints `ok:` or `FAIL:`, and the script
+exits 1 if any failed. If the local advisory database is stale or malformed, run
+`cargo audit --db <path> --no-fetch` against an existing clone, or remove `~/.cargo/advisory-db` and
+let the next run refetch it.
+
+## Release
+
+Per tag `v<version>` the release workflow builds, signs and notarizes a macOS `.pkg`, wraps it in a
+signed, notarized `.dmg`, builds arm64 and amd64 Ubuntu `.deb` packages, and publishes `SHA256SUMS`
+plus `SHA256SUMS.minisig`. There is no tarball and no installer bootstrap. Verify a downloaded
+artifact against `SHA256SUMS` with `sha256sum -c` (Linux) or `shasum -a 256 -c` (macOS); the
+checksum signature is published as `SHA256SUMS.minisig`. No release has been published yet; the
+operator procedure is [`docs/runbooks/release.md`](docs/runbooks/release.md).
 
 ## Licence
 

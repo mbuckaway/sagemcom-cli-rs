@@ -270,3 +270,18 @@ notarized macOS `.pkg` (binaries, service templates, `LICENSE`, `README.txt`,
   No agent may push the tag.` Owner: operator. RE15 therefore reports
   `blocked (P2 dry run unexecuted)`; the P2 Exit is not met. The in-repo guards and scripts are
   proven locally; the signing, notarization and round-trip legs are not claimed.
+
+### RE15 ID integrity (2026-12-10)
+
+Re-derived from the tree, not copied:
+
+- Task ids: RT01–RT126 plus the letter-suffixed `RT11A` — 127 unique definitions, no duplicate, no
+  gap; each appears under exactly one `#### REn.Pm` parent (WBS 127/127 = 100%).
+- Requirement ids: `RFR-0`–`RFR-74` — 75 unique rows in `PROJECTPLAN.md` §4.0, ascending, each
+  naming at least one task.
+- Epic ids: `RE0`–`RE15` — 16 epics, 34 phases.
+- Pairs: 16 sheets and 16 prompts, 1:1 on the same `RTnn` sets in the same order (checked pairwise).
+- `docs/00-README.md` index and status board agree with the sheet statuses.
+
+**ID-integrity row: GREEN.** The only open item is the release-dry-run blocker above, which is not
+an id defect.
