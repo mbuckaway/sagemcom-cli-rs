@@ -83,17 +83,19 @@ by the agent, no 24/7 claim.
 
 ### RT117 — Operator install runbook and record [DOC]
 
-- **Build:** `docs/runbooks/daemon-install.md` with the exact commands for macOS ARM and Linux
-  ARM/x86, the log/socket paths, the enable command, and the uninstall/rollback path; record the
-  operator's execution.
+- **Build:** Finalize `docs/runbooks/daemon-install.md` (it exists as a draft): the exact commands for
+  macOS ARM and Linux ARM/x86 including the local-build path with `SAGEMCOM_DATA_DIR`, the
+  log/socket paths, the enable command, the template-resolution rule, and the uninstall/rollback
+  path; add the operator-record section.
 - **Dev-steps:**
   - Red: follow the draft on a temp home; record where it fails.
   - Green: write the commands that work.
   - Refactor: one command block per platform.
   - Validate: nothing is left running after the test.
 - **Acceptance:** the operator installs, inspects with `sagemcom daemon status`, stops and uninstalls
-  on both platforms; the record names the date and the observed status; nothing is left running
-  (`PARITY.md` §6.7).
+  on both platforms; the record names the date and the observed status; nothing is left running.
+  When the operator or a target is unavailable, §10's `BLOCKING:` stands and the acceptance is not
+  claimed.
 - **RFR-trace:** `RFR-71`, `RFR-74` — §6.6 rows; the runbook set.
 - **Agent:** `senior-software-developer` (operator executes).
 
@@ -249,8 +251,7 @@ runs the enable command.
 
 Status line: `2026-12-06 — RE13 pending; the operator install is M8 evidence.`
 Status line: `2026-12-09 — RE13 started on topic/re13-service-packaging; RE9 is merged (072a823), so the entry condition holds. The templates are runtime data per CI-AND-RELEASE §7.1; init is already delivered and this epic only pins its 0644 mode.`
-Status line (to add after merge): `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
-
+Status line: `BLOCKING: operator install targets unavailable — the macOS ARM or Linux machine (or the operator) is missing.`
 ## 12 Open questions & risks
 
 **Open questions**
