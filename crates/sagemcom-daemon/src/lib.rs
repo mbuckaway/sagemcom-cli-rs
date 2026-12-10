@@ -17,6 +17,7 @@ pub mod daemon;
 pub mod ladder;
 pub mod policy;
 pub mod probes;
+pub mod service;
 pub mod state;
 
 #[cfg(kani)]

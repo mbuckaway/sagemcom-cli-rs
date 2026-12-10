@@ -32,7 +32,9 @@ fn main() -> ExitCode {
         stderr: &mut stderr,
     };
     let status = match &cli.command {
-        Some(Command::Init { .. }) => run(&cli, &mut context),
+        Some(Command::Init { .. } | Command::Install | Command::Uninstall) => {
+            run(&cli, &mut context)
+        }
         None => run_daemon(&cli, &mut context),
     };
     match status {

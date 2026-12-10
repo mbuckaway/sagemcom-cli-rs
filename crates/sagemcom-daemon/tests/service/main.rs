@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT
+
+//! Functional tests for `install` and `uninstall`.
+//!
+//! Every test runs the built binary with a temporary `HOME`, `XDG_CONFIG_HOME`
+//! and `SAGEMCOM_DATA_DIR`. The `PATH` points at a fake service manager that
+//! does nothing, so no test runs `launchctl`, runs `systemctl`, or starts a
+//! service.
+
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use assert_cmd::Command;
+use tempfile::TempDir;
+
+/// Return the repository packaging directory that holds both templates.
+fn data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging")
+}
+
+/// Build one daemon command that reads no real user configuration.
+fn command(home: &Path, data: &Path, path_dir: &Path) -> Result<Command, Box<dyn Error>> {
+    let mut command = Command::cargo_bin("sagemcom-daemon")?;
+    command
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
+        .env("SAGEMCOM_DATA_DIR", data)
+        .env("PATH", path_dir)
+        .env_remove("SAGEMCOM_PASSWORD")
+        .env_remove("SAGEMCOM_PW");
+    Ok(command)
+}
+
+/// Write a fake `launchctl` and `systemctl` that exit zero.
+fn fake_service_manager(directory: &Path) -> Result<(), Box<dyn Error>> {
+    for name in ["launchctl", "systemctl"] {
+        let path = directory.join(name);
+        fs::write(&path, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// Return the service file that `install` writes on this platform.
+#[cfg(target_os = "macos")]
+fn target(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist")
+}
+
+/// Return the service file that `install` writes on this platform.
+#[cfg(not(target_os = "macos"))]
+fn target(home: &Path) -> PathBuf {
+    home.join("xdg/systemd/user/sagemcom-daemon.service")
+}
+
+/// Return the enable command that `install` prints on this platform.
+#[cfg(target_os = "macos")]
+fn enable_fragment() -> &'static str {
+    "launchctl bootstrap gui/"
+}
+
+/// Return the enable command that `install` prints on this platform.
+#[cfg(not(target_os = "macos"))]
+fn enable_fragment() -> &'static str {
+    "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon"
+}
+
+/// Return the template name that this platform expects.
+#[cfg(target_os = "macos")]
+fn template_name() -> &'static str {
+    "com.mbuckaway.sagemcom-daemon.plist.in"
+}
+
+/// Return the template name that this platform expects.
+#[cfg(not(target_os = "macos"))]
+fn template_name() -> &'static str {
+    "sagemcom-daemon.service.in"
+}
+
+/// Assert the rendered plist keys from `CI-AND-RELEASE.md` §7.2.
+#[cfg(target_os = "macos")]
+fn assert_keys(body: &str) {
+    assert!(body.contains("<key>Label</key>"));
+    assert!(body.contains("<key>ProgramArguments</key>"));
+    assert!(body.contains("<key>RunAtLoad</key>"));
+    assert!(body.contains("<key>KeepAlive</key>"));
+    assert!(body.contains("<key>Umask</key>"));
+    assert!(body.contains("<key>StandardOutPath</key>"));
+    assert!(body.contains("<key>StandardErrorPath</key>"));
+}
+
+/// Assert the rendered unit keys from `CI-AND-RELEASE.md` §7.3.
+#[cfg(not(target_os = "macos"))]
+fn assert_keys(body: &str) {
+    assert!(body.contains("Description=sagemcom modem connectivity monitor"));
+    assert!(body.contains("After=network-online.target"));
+    assert!(body.contains("Wants=network-online.target"));
+    assert!(body.contains("Type=simple"));
+    assert!(body.contains("--config %h/.config/sagemcom/daemon.toml"));
+    assert!(body.contains("Restart=on-failure"));
+    assert!(body.contains("RestartSec=10"));
+    assert!(body.contains("TimeoutStopSec=10"));
+    assert!(body.contains("UMask=0077"));
+    assert!(body.contains("WantedBy=default.target"));
+}
+
+/// Prepare the home, the fake manager and the command for one test.
+fn setup(dir: &TempDir) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&bin)?;
+    fake_service_manager(&bin)?;
+    Ok((home, bin))
+}
+
+#[test]
+fn daemon_install_render() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let mut command = command(&home, &data_dir(), &bin)?;
+
+    // Act
+    let output = command.arg("install").output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(enable_fragment()));
+    let body = fs::read_to_string(target(&home))?;
+    assert_keys(&body);
+    assert!(body.contains("sagemcom-daemon"));
+    assert!(!body.contains("SAGEMCOM_PASSWORD"));
+    Ok(())
+}
+
+#[test]
+fn daemon_uninstall() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let config = home.join(".config/sagemcom/daemon.toml");
+    let log = home.join("sagemcom-daemon.log");
+    fs::create_dir_all(config.parent().expect("the config path has a parent"))?;
+    fs::write(&config, "[modem]\nhost = \"192.168.1.1\"\n")?;
+    fs::write(&log, "log\n")?;
+    let mut install = command(&home, &data_dir(), &bin)?;
+    let installed = install.arg("install").output()?;
+    assert_eq!(installed.status.code(), Some(0));
+
+    // Act
+    let mut uninstall = command(&home, &data_dir(), &bin)?;
+    let output = uninstall.arg("uninstall").output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!target(&home).exists());
+    assert_eq!(
+        fs::read_to_string(&config)?,
+        "[modem]\nhost = \"192.168.1.1\"\n"
+    );
+    assert!(log.is_file());
+    Ok(())
+}
+
+#[test]
+fn daemon_install_missing_template_exits_two() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty)?;
+    let mut command = command(&home, &empty, &bin)?;
+
+    // Act
+    let output = command.arg("install").output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot find the service template"));
+    assert!(stderr.contains(template_name()));
+    Ok(())
+}

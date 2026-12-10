@@ -1470,6 +1470,21 @@ fn test_config_init_template_parses_to_defaults() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
+fn config_init_sets_mode_0644() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let path = dir.path().join("daemon.toml");
+
+    // Act
+    init_config(&path, false)?;
+
+    // Assert
+    let mode = fs::metadata(&path)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+    Ok(())
+}
+
+#[test]
 fn test_config_init_creates_parent_directories() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;

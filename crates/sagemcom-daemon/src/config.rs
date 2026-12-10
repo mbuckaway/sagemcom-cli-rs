@@ -463,19 +463,19 @@ pub fn default_env_file(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
 }
 
 /// Return the home directory when the environment supplies one.
-fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub(crate) fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }
 
 #[cfg(target_os = "macos")]
-const fn current_platform() -> Platform {
+pub(crate) const fn current_platform() -> Platform {
     Platform::MacOs
 }
 
 #[cfg(not(target_os = "macos"))]
-const fn current_platform() -> Platform {
+pub(crate) const fn current_platform() -> Platform {
     Platform::Linux
 }
 
@@ -1085,7 +1085,7 @@ fn require_private_env_file(path: &Path) -> Result<(), SecretError> {
 pub fn init_config(path: &Path, force: bool) -> Result<(), InitError> {
     create_parent(path)?;
     let mut options = fs::OpenOptions::new();
-    options.write(true);
+    options.write(true).mode(0o644);
     if force {
         options.create(true).truncate(true);
     } else {
