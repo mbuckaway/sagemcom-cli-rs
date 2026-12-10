@@ -24,7 +24,7 @@ service.
    §5.5 (rollout/rollback).
 3. `docs/ARCHITECTURE.md` — §8 (deployment, both platforms), §8.3 (permissions), §8.4 (24/7 caveat),
    §9 (ADR-007).
-4. `docs/DESIGN.md` — §10.8 (service subcommands), §8 (retry boundary), §11.1 (socket path).
+4. `docs/DESIGN.md` — §10.8 (service subcommands), §11.3 (socket discovery).
 5. `CODE_STRUCTURE.md`.
 6. `docs/PARITY.md` — §6.6 (all three rows), §6.7 (operator condition).
 7. `docs/CI-AND-RELEASE.md` — §3, §4.4–§4.5, §5, §7 (daemon packaging), §11.
@@ -40,17 +40,22 @@ service.
 
 Deliver, in order:
 
-1. **RT115** — `init`, `install`, `uninstall`. Trace `RFR-71`. Acceptance: temp-home functional test
-   each; `init` refuses overwrite without `--force`; no `plist`/`sd-notify`; install never starts.
+1. **RT115** — `install`, `uninstall`, and the `init` mode-0644 regression. Trace `RFR-71`.
+   Acceptance: temp-home functional tests; the resolver handles `$SAGEMCOM_DATA_DIR` →
+   exe-relative → `$XDG_DATA_DIRS`; missing/unreadable/other-platform template and HOME-unset are
+   exit 2; no `plist`/`sd-notify`; install never starts; uninstall is idempotent and leaves config
+   and logs.
 2. **RT116** — template-rendering goldens. Trace `RFR-71`. Acceptance: mac and Linux goldens in the
-   gate; a changed path fails; `systemd-analyze verify` where available.
+   gate with the full `CI-AND-RELEASE.md` §7.2/§7.3 key set; a changed path fails;
+   `systemd-analyze verify` where available.
 3. **RT117** — operator install runbook and record. Traces `RFR-71`, `RFR-74`. Acceptance: exact
-   commands for macOS ARM and Linux ARM/x86; log/socket paths; enable and uninstall/rollback; the
-   operator records date and observed status; nothing left running.
+   commands for macOS ARM and Linux ARM/x86 (including a local-build path); log/socket paths;
+   enable and uninstall/rollback; the operator records date and observed status; nothing left
+   running; otherwise the `BLOCKING:` stands.
 
 **Epic exit.** `RE13.P1`: both goldens pass; no `plist`/`sd-notify`; the unit verifies where the tool
-exists. `RE13.P2`: the runbook records both platforms; the service is not left running; §6.7 is
-checked.
+exists. `RE13.P2`: the runbook records both platforms; the service is not left running; the operator
+record exists or the `BLOCKING:` stands.
 
 **Entry condition.** `RE11.P2`, `RE12.P2` and `RE9.P1` Exit (RT117 inspects the daemon through
 `sagemcom daemon status`). For `RE13.P2`, confirm both target machines and the
@@ -64,25 +69,31 @@ or Linux machine (or the operator) is missing.`
 - **Topic branch:** `topic/re13-service-packaging`; PR-only `main`; one PR; squash-merge; delete.
 - **Per-task agent tag:** RT115/RT116 `tdd-rust-writer`; RT117 `senior-software-developer`; the
   install execution is the operator's. One writer inside `sagemcom-daemon`.
-- **Do not invent APIs.** Mirror `DESIGN.md` §10.8 and `ARCHITECTURE.md` §8: `init`, `install`,
-  `uninstall`, `--force`, the plist keys (`RunAtLoad`, `KeepAlive`, `Umask`, `ProgramArguments`), the
-  unit keys (`Restart=on-failure`, `TimeoutStopSec=10`, `Type=simple`), the paths in §8.1/§8.2.
+- **Do not invent APIs.** Mirror `DESIGN.md` §10.8 and `ARCHITECTURE.md` §8: `install`,
+  `uninstall`, the full `CI-AND-RELEASE.md` §7.2/§7.3 plist and unit key sets, the paths in
+  §8.1/§8.2. The templates are runtime data under `packaging/*.in` (`CI-AND-RELEASE.md` §7.1);
+  never `include_str!` them.
 - **`OPEN:`** — `OPEN: <question> — <options> — <evidence>`; decide, record in the PR, update the
   contract in the same PR.
 - **`BLOCKING:`** — `BLOCKING: <decision/dependency> — <exact decision needed>`; stop, report. The
   operator-target item is the carried blocker here.
 - **Reboot rule:** nothing in this epic reboots. The service runs the daemon; the daemon's reboot
   policy is RE11's and remains mock-only in tests.
+- **No service is started by the agent.** Every test uses a temp home and an injected command
+  closure; no test runs `launchctl`, `systemctl`, or `sagemcom-daemon` as a service.
 
 ## Development standards
 
 - Edition 2024, `resolver = "3"`, MSRV `1.88`, rustc 1.100.1; nightly `nightly-2026-11-05`.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in `src/`.
-- Typed errors: unknown platform; `init` overwrite refusal.
+- Typed errors: unknown platform; `init` overwrite refusal; missing/unreadable/other-platform
+  template; HOME unset.
 - Banned crates: `async-trait`, `chrono`, `ureq`, `plist`, `sd-notify`, `tonic`/`prost`, OpenSSL.
-- Pin promotion: no new crate; templates are static files.
-- TDD placement/naming: functional (`-P functional`) with a temp home; goldens per platform. Names
-  follow the §6.6 rows (`daemon_init`, `daemon_install_render`, `daemon_uninstall`).
+- Pin promotion: no new crate; templates are runtime data.
+- TDD placement/naming: functional (`-P functional`) with a temp home and
+  `$SAGEMCOM_DATA_DIR`; goldens per platform. Names follow the §6.6 rows
+  (`daemon_install_render`, `daemon_uninstall`) plus `daemon_templates_match_the_goldens` and the
+  `service_*` unit tests.
 - Security: no secret in a template or the runbook; file modes as `ARCHITECTURE.md` §8.3.
 - Copyright: standard header.
 
@@ -141,14 +152,18 @@ Epic-specific:
 
 ```sh
 test -f crates/sagemcom-daemon/src/service.rs
+test -f packaging/com.mbuckaway.sagemcom-daemon.plist.in
+test -f packaging/sagemcom-daemon.service.in
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/service.rs
 ! rg -n 'plist::|sd_notify' crates/sagemcom-daemon/src
-test -f docs/runbooks/daemon-install.md
+rg -q '^## 2\. Install — macOS' docs/runbooks/daemon-install.md
+rg -q '^## 3\. Install — Linux' docs/runbooks/daemon-install.md
+rg -q '^## 10\. Operator record' docs/runbooks/daemon-install.md
 ```
 
-All must exit 0; both files must exist; the `rg` checks must find no match. The `test -f` runs first
-because a bare `! rg` on an absent file exits 0. Record `systemd-analyze verify` availability in the
-PR.
+All must exit 0; the files must exist; the `rg` checks must find no match and the runbook checks must
+find their headings. The `test -f` lines run first because a bare `! rg` on an absent file exits 0.
+Record `systemd-analyze verify` availability in the PR.
 
 ## Definition of done
 

@@ -605,8 +605,9 @@ Then, in a temporary `HOME`:
 - `sagemcom-daemon init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
 - `sagemcom-daemon install` renders `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`
-  with the resolved binary and `--config` paths; assert `ProgramArguments`, `RunAtLoad`, `KeepAlive`,
-  `Umask 077`, and that the plist contains no `SAGEMCOM_PASSWORD`.
+  with the resolved binary and `--config` paths; assert the full §7.2 key set — `Label`,
+  `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask 077`, `StandardOutPath`,
+  `StandardErrorPath` — and that the plist contains no `SAGEMCOM_PASSWORD`.
 - `sagemcom-daemon uninstall` removes the plist and leaves `daemon.toml` in place. `uninstall` is
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and

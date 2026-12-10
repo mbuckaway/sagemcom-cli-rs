@@ -60,7 +60,7 @@ crates/
       policy.rs       counter, cooldown, rolling cap (pure arithmetic)
       state.rs        shared status snapshot
       control.rs      axum router over the Unix socket
-      service.rs      launchd plist and systemd unit templates, install
+      service.rs      renders the packaging/*.in templates; install and uninstall
 ```
 
 As built in RE11, the crate also holds `client.rs` (the `ModemClient` seam over the API client and

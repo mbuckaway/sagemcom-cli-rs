@@ -6,9 +6,9 @@ Native, async Rust tooling for the Sagemcom F@st modem ("XMO JSON API"): a libra
 A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api) and
 [`saltrouter-cli`](https://github.com/Flurin17/saltrouter-cli), parity-tested against both.
 
-> **Status: RE12 merged; RE9 in progress — the daemon has config, probes, the pure ladder, the
-> runtime loop/policy/mocked actuator and the Unix-socket control plane, and the CLI daemon group is
-> landing.**
+> **Status: RE9 merged; RE13 in progress — the daemon has config, probes, the pure ladder, the
+> runtime loop/policy/mocked actuator, the Unix-socket control plane and the CLI daemon group, and
+> the user-service packaging (`install`/`uninstall`, plist and systemd templates) is landing.**
 > The workspace builds, and the `sagemcom` CLI covers the oracle's 70-command surface: the flat
 > reads (`get`, `tree`, `describe`, `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`,
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
@@ -22,9 +22,10 @@ A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api
 > `portfw add/rm/enable/disable`, `dmz set/off`, `firewall level/ping`, `ddns set`, `upnp on/off`,
 > `diag ping/traceroute/nslookup/arping/dhcp-servers/speedtest`, `leds on/off`,
 > `system reboot/factory-reset/password`), every destructive command behind `--yes` and
-> `--dry-run`. The daemon (RE10) now covers the strict `daemon.toml`, the secret loader and `init`,
-> the local-link/TCP/site probes and the pure ladder `decide`; its monitor loop and reboot actuator
-> are RE11. The live-modem reboot test is deferred until every epic is complete and the operator is
+> `--dry-run`. The daemon (RE10–RE11) covers the strict `daemon.toml`, the secret loader and `init`,
+> the local-link/TCP/site probes, the pure ladder `decide`, the monitor loop and the reboot actuator;
+> RE12 added the Unix-socket control plane and RE9 the CLI daemon group. RE13 adds the user-service
+> packaging. The live-modem reboot test is deferred until every epic is complete and the operator is
 > onsite.
 
 ## Layout
