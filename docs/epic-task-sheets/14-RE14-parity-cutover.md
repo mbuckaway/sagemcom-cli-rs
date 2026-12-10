@@ -255,22 +255,23 @@ The repository is cutover-ready only when the audit is green or lists the blocke
 
 `RE14.P1` Exit:
 
-- [ ] `fixtures-verify` exits 0 offline, and `--selftest` proves a one-byte change and an extra file
+- [x] `fixtures-verify` exits 0 offline, and `--selftest` proves a one-byte change and an extra file
   fail.
-- [ ] Every committed fixture has a manifest row (including the two `supplemental` root fixtures).
-- [ ] No secret appears in any fixture or transcript.
+- [x] Every committed fixture has a manifest row (including the two `supplemental` root fixtures).
+- [x] No secret appears in any fixture or transcript (`gitleaks dir` and the harness redaction).
 
 `RE14.P2` Exit:
 
-- [ ] The audit is green **or** lists every named blocker; it does not claim a cutover while REST,
+- [x] The audit is green **or** lists every named blocker; it does not claim a cutover while REST,
   PortMapping, the live reboot, the operator install or the Kani row remain open.
-- [ ] Every carried `BLOCKING:` item in `PARITY.md` §7.3 is closed by evidence or recorded as a
+- [x] Every carried `BLOCKING:` item in `PARITY.md` §7.3 is closed by evidence or recorded as a
   cutover blocker, including RE13.P2 and the Kani row.
-- [ ] The gate totals table is re-derived, not copied.
-- [ ] `parity-tests-verify.sh --check` is clean; the "no agent reboot" sweep passes.
+- [x] The gate totals table is re-derived, not copied.
+- [x] `parity-tests-verify.sh --check` is clean; the "no agent reboot" sweep passes.
 
 Status line: `2026-12-06 — RE14 pending; the oracle gate is closed until the feeder tests are green.`
 Status line: `2026-12-10 — RE14 started on topic/re14-parity-cutover; RE13.P1 is merged (b9df370) and RE13.P2 is a cutover blocker. The audit will report the open rows, not a green cutover.`
+Status line: `2026-12-10 — RE14 green on its own terms: fixtures-verify 90 + 2 supplemental and its selftest; parity checker 197 rows / 183 match-fixed / 14 unverified / 0 errors; totals re-derived 156 = 138+5+0+13 and 40 = 39+0+0+1; audit NOT GREEN on ten blockers (REST, PortMapping, live reboot, RE13.P2, Kani, plus the closed-by-evidence entries). No reboot was run.`
 
 ## 12 Open questions & risks
 
