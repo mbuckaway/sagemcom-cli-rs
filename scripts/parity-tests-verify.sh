@@ -16,11 +16,15 @@
 #   * any other text in a `match`/`fixed` row is an error
 #   * `unverified` rows may carry prose and are counted, not enforced
 #
-# Test names resolve by exact match, then by a unique `::`-last-segment match.
+# Test names resolve by exact match first; a declared name containing `::` must
+# be a suffix of an actual name (`::<declared>`), and a bare declared name may
+# also match as `::<declared>`. More than one suffix candidate is an error.
 # Profile lists are produced once per run and cached in a temporary directory.
 #
-# The ledger's PR column is read with `git log -L` from the committed file;
-# no PR is invented. The ledger is generated and must not be hand-edited.
+# --write refuses a dirty docs/PARITY.md and parses HEAD only. The ledger's PR
+# column is the newest commit that touched the row's line (`git log -L -n 1`);
+# it prints #N when that subject contains "(#N)", otherwise `local`, and never
+# skips to an older PR. The ledger is generated and must not be hand-edited.
 #
 # Target: Bash 3.2 (stock macOS). No set -e: every command is checked.
 
@@ -56,6 +60,7 @@ MATCH_FIXED=0
 UNVERIFIED=0
 LEDGER_SECTION=()
 LEDGER_ROW=()
+LEDGER_CONTRACT=()
 LEDGER_STATUS=()
 LEDGER_TESTS=()
 LEDGER_PROFILE=()
@@ -125,6 +130,22 @@ load_doc() {
   ensure_work_dir
   local input="${WORK_DIR}/input.md"
   local work_doc="${REPO_ROOT}/${DOC_REL}"
+
+  # --write always parses the committed document: ledger line numbers must
+  # describe HEAD, never a mixed working-tree copy.
+  if [[ "${MODE}" == "write" ]]; then
+    if [[ -z "${REPO_ROOT}" ]]; then
+      die "--write requires a git repository"
+    fi
+    if ! git -C "${REPO_ROOT}" cat-file -e "HEAD:${DOC_REL}" 2>/dev/null; then
+      die "cannot read HEAD:${DOC_REL}; commit ${DOC_REL} before --write"
+    fi
+    if ! git -C "${REPO_ROOT}" show "HEAD:${DOC_REL}" > "${input}"; then
+      die "cannot read HEAD:${DOC_REL}"
+    fi
+    DOC_SOURCE_LABEL="HEAD:${DOC_REL}"
+    return 0
+  fi
 
   if [[ -n "${FILE_OVERRIDE}" ]]; then
     if [[ ! -f "${FILE_OVERRIDE}" ]]; then
@@ -211,19 +232,31 @@ ensure_profile() {
 }
 
 # Resolve a declared test name in its profile.
+#
+# Exact name first. Otherwise the declared name must be a `::`-suffix of an
+# actual name (`::<declared>`); a bare declared name may match that way too.
+# Exactly one suffix candidate resolves; more than one is ambiguous (return 2),
+# and none is a miss (return 1).
 resolve_test() {
   local cat="$1"
   local name="$2"
   local names="${PROFILE_NAMES_DIR}/${cat}.names"
-  local seg count
+  local suffix count
 
   if grep -Fqx -- "${name}" "${names}"; then
     return 0
   fi
-  seg="${name##*::}"
-  count=$(awk -v s="${seg}" -F'::' '$NF == s { n++ } END { print n+0 }' "${names}")
+
+  suffix="::${name}"
+  count=$(awk -v s="${suffix}" '
+    length($0) > length(s) && substr($0, length($0) - length(s) + 1) == s { n++ }
+    END { print n + 0 }
+  ' "${names}")
   if [[ "${count}" == "1" ]]; then
     return 0
+  fi
+  if [[ "${count}" -gt 1 ]]; then
+    return 2
   fi
   return 1
 }
@@ -242,24 +275,25 @@ resolve_kani() {
   grep -rqE "(^|[^A-Za-z0-9_])fn[[:space:]]+${name}([^A-Za-z0-9_]|$)" "${dir}"
 }
 
-# Read the first subject matching "(#N)" for a line of the committed doc.
+# Read the newest commit that touched one line of the committed doc.
+#
+# Only that commit is considered: print #N when its subject contains "(#N)",
+# otherwise `local`. Never walk to an older commit to find a PR.
 pr_for_line() {
   local line="$1"
-  local out pr
+  local subject
 
   if [[ -z "${REPO_ROOT}" ]]; then
     printf '%s' "—"
     return 0
   fi
-  out=$(git -C "${REPO_ROOT}" log -L "${line},${line}:${DOC_REL}" \
-    --format='commit:%s' -n 50 2>/dev/null) || out=""
-  pr=$(printf '%s\n' "${out}" \
-    | sed -n 's/^commit:.*(\(#[0-9][0-9]*\)).*/\1/p' \
-    | head -n 1)
-  if [[ -z "${pr}" ]]; then
-    printf '%s' "—"
+  subject=$(git -C "${REPO_ROOT}" log -L "${line},${line}:${DOC_REL}" \
+    --no-patch --format='%s' -n 1 2>/dev/null) || subject=""
+  subject=$(printf '%s\n' "${subject}" | head -n 1)
+  if [[ "${subject}" =~ \(#([0-9]+)\) ]]; then
+    printf '#%s' "${BASH_REMATCH[1]}"
   else
-    printf '%s' "${pr}"
+    printf '%s' "local"
   fi
 }
 
@@ -294,9 +328,10 @@ parse_and_check() {
   local rt_idx=-1
   local st_idx=-1
   local mod_idx=-1
+  local ct_idx=-1
   local line_no=0
   local line rest h i status enforce rt_cell row_lbl
-  local tests_disp prof_disp entry token any_token cat name
+  local tests_disp prof_disp contract_disp entry token any_token cat name rc
   local n_total=0 n_mf=0 n_unv=0 n_err=0
 
   ERROR_COUNT=0
@@ -305,6 +340,7 @@ parse_and_check() {
   UNVERIFIED=0
   LEDGER_SECTION=()
   LEDGER_ROW=()
+  LEDGER_CONTRACT=()
   LEDGER_STATUS=()
   LEDGER_TESTS=()
   LEDGER_PROFILE=()
@@ -339,12 +375,14 @@ parse_and_check() {
       rt_idx=-1
       st_idx=-1
       mod_idx=-1
+      ct_idx=-1
       for ((i = 0; i < ${#cells[@]}; i++)); do
         cells[i]=$(trim_cell "${cells[i]}")
         case "${cells[i]}" in
           rust_tests) rt_idx=$i ;;
           status) st_idx=$i ;;
           module) mod_idx=$i ;;
+          contract) ct_idx=$i ;;
         esac
       done
       if (( rt_idx >= 0 && st_idx >= 0 )); then
@@ -390,6 +428,12 @@ parse_and_check() {
       row_lbl="${row_lbl}/${cells[$mod_idx]}"
     fi
     rt_cell="${cells[$rt_idx]}"
+    contract_disp=""
+    if (( ct_idx >= 0 )); then
+      contract_disp="${cells[$ct_idx]}"
+      contract_disp="${contract_disp:0:60}"
+      contract_disp="${contract_disp//|/\\|}"
+    fi
 
     enforce=0
     case "${status}" in
@@ -418,6 +462,8 @@ parse_and_check() {
       IFS=';' read -r -a entry_list <<< "${rt_cell}"
     fi
 
+    # Bash 3.2 treats an empty-array expansion as unbound under set -u.
+    if (( ${#entry_list[@]} > 0 )); then
     for entry in "${entry_list[@]}"; do
       entry=$(trim_cell "${entry}")
       if [[ -z "${entry}" ]]; then
@@ -457,7 +503,12 @@ parse_and_check() {
           if ! ensure_profile "${cat}"; then
             die "cannot load nextest profile '${cat}'"
           fi
-          if ! resolve_test "${cat}" "${name}"; then
+          resolve_test "${cat}" "${name}"
+          rc=$?
+          if (( rc == 2 )); then
+            err "line ${line_no} ${section} row '${row_lbl}': test '${name}' is ambiguous in -P ${cat}"
+            n_err=$((n_err + 1))
+          elif (( rc != 0 )); then
             err "line ${line_no} ${section} row '${row_lbl}': test '${name}' is not in -P ${cat}"
             n_err=$((n_err + 1))
           fi
@@ -479,14 +530,16 @@ parse_and_check() {
         fi
       fi
     done
+    fi
 
     if (( enforce == 1 && any_token == 0 )); then
-      err "line ${line_no} ${section} row '${row_lbl}': no test token"
+      err "line ${line_no} ${section} row '${row_lbl}': match/fixed row names no test"
       n_err=$((n_err + 1))
     fi
 
     LEDGER_SECTION+=("${section}")
     LEDGER_ROW+=("${row_lbl}")
+    LEDGER_CONTRACT+=("${contract_disp}")
     LEDGER_STATUS+=("${status}")
     if [[ -z "${tests_disp}" ]]; then
       LEDGER_TESTS+=("—")
@@ -523,7 +576,7 @@ print_summary() {
 
 # Write the generated ledger atomically.
 write_ledger() {
-  local dir tmp i section row status tests profile pr
+  local dir tmp i section row contract status tests profile pr
 
   if [[ -n "${FILE_OVERRIDE}" ]]; then
     err "--write cannot be combined with --file"
@@ -548,18 +601,23 @@ write_ledger() {
     printf '\n'
     printf '%s\n' "Generated by \`scripts/parity-tests-verify.sh --write\`."
     printf '%s\n' '**Do not hand-edit**; re-run the script.'
+    printf '%s\n' "\`PR\` is the newest commit that touched the row's line; \`#N\` when that commit's subject contains \`(#N)\`, otherwise \`local\`. It never falls back to an older PR."
     printf '\n'
-    printf '%s\n' '| Section | Row | Status | Tests | Profile | PR |'
-    printf '%s\n' '|---|---|---|---|---|---|'
+    printf '%s\n' '| Section | Row | Contract | Status | Tests | Profile | PR |'
+    printf '%s\n' '|---|---|---|---|---|---|---|'
     for ((i = 0; i < ${#LEDGER_SECTION[@]}; i++)); do
       section="${LEDGER_SECTION[$i]}"
       row="${LEDGER_ROW[$i]}"
+      contract="${LEDGER_CONTRACT[$i]}"
+      if [[ -z "${contract}" ]]; then
+        contract="—"
+      fi
       status="${LEDGER_STATUS[$i]}"
       tests="${LEDGER_TESTS[$i]}"
       profile="${LEDGER_PROFILE[$i]}"
       pr=$(pr_for_line "${LEDGER_LINE[$i]}")
-      printf '| %s | %s | %s | %s | %s | %s |\n' \
-        "${section}" "${row}" "${status}" "${tests}" "${profile}" "${pr}"
+      printf '| %s | %s | %s | %s | %s | %s | %s |\n' \
+        "${section}" "${row}" "${contract}" "${status}" "${tests}" "${profile}" "${pr}"
     done
   } > "${tmp}" || {
     err "cannot write the ledger"
@@ -581,8 +639,8 @@ write_ledger() {
 }
 
 run_fixture_check() {
-  bash "${SCRIPT_PATH}" --check --file "$1" --list-dir "$2" --crates-dir "$3" \
-    > /dev/null 2>&1
+  "${BASH:-bash}" "${SCRIPT_PATH}" --check --file "$1" --list-dir "$2" \
+    --crates-dir "$3" > /dev/null 2>&1
 }
 
 # Prove that a missing test, a bad profile and prose all fail; valid passes.
@@ -593,15 +651,21 @@ selftest() {
   fi
   local fixtures="${SCRIPT_DIR}/tests/parity"
   local lists="${fixtures}/lists"
+  local ambiguous_lists="${fixtures}/lists-ambiguous"
   local crates="${fixtures}/crates"
-  local f
+  local f out
 
-  for f in valid.md unverified.md missing-test.md bad-profile.md prose.md; do
+  for f in valid.md unverified.md missing-test.md bad-profile.md prose.md \
+    wrong-suffix.md empty-cell.md ambiguous.md; do
     if [[ ! -f "${fixtures}/${f}" ]]; then
       err "selftest fixture missing: ${fixtures}/${f}"
       return 1
     fi
   done
+  if [[ ! -f "${ambiguous_lists}/unit.json" ]]; then
+    err "selftest fixture missing: ${ambiguous_lists}/unit.json"
+    return 1
+  fi
 
   if ! run_fixture_check "${fixtures}/valid.md" "${lists}" "${crates}"; then
     err "selftest: the valid fixture did not pass"
@@ -621,6 +685,30 @@ selftest() {
   fi
   if run_fixture_check "${fixtures}/prose.md" "${lists}" "${crates}"; then
     err "selftest: prose in a match row did not fail"
+    return 1
+  fi
+  if run_fixture_check "${fixtures}/wrong-suffix.md" "${lists}" "${crates}"; then
+    err "selftest: a wrong module prefix did not fail"
+    return 1
+  fi
+  if run_fixture_check "${fixtures}/ambiguous.md" "${ambiguous_lists}" "${crates}"; then
+    err "selftest: an ambiguous suffix did not fail"
+    return 1
+  fi
+
+  # An empty rust_tests cell must report the row error and a summary, not a
+  # Bash 3.2 unbound-variable crash before the summary.
+  if out=$("${BASH:-bash}" "${SCRIPT_PATH}" --check --file "${fixtures}/empty-cell.md" \
+    --list-dir "${lists}" --crates-dir "${crates}" 2>&1); then
+    err "selftest: an empty rust_tests cell did not fail"
+    return 1
+  fi
+  if [[ "${out}" != *"match/fixed row names no test"* ]]; then
+    err "selftest: an empty rust_tests cell did not report the row error"
+    return 1
+  fi
+  if [[ "${out}" != *"checked "*"rows:"*"errors"* ]]; then
+    err "selftest: an empty rust_tests cell printed no summary"
     return 1
   fi
 
@@ -678,6 +766,24 @@ main() {
     die "jq is required (the gate already requires it)"
   fi
   detect_repo
+  if [[ "${MODE}" == "write" ]]; then
+    if [[ -n "${FILE_OVERRIDE}" ]]; then
+      usage_error "--write cannot be combined with --file"
+    fi
+    if [[ -z "${REPO_ROOT}" ]]; then
+      die "--write requires a git repository"
+    fi
+    # Ledger line numbers must describe HEAD; never mix a dirty working tree
+    # with HEAD attribution.
+    if ! git -C "${REPO_ROOT}" diff --quiet -- "${DOC_REL}" 2>/dev/null; then
+      err "commit ${DOC_REL} before --write"
+      exit 2
+    fi
+    if ! git -C "${REPO_ROOT}" diff --cached --quiet -- "${DOC_REL}" 2>/dev/null; then
+      err "commit ${DOC_REL} before --write"
+      exit 2
+    fi
+  fi
   load_doc
   ensure_work_dir
   PROFILE_NAMES_DIR="${WORK_DIR}/lists"

@@ -562,12 +562,15 @@ secret appears in any fixture or transcript.
 
 **Owner:** `senior-software-developer` (audit) with `tdd-rust-writer` (promotion PRs).
 **Entry:** RE14.P1 Exit; every epic's gate tests green.
-**Prove:** a promotion ledger records, per row, the gate test and the PR that flipped it in the same
-change; the audit re-counts 156 oracle rows + 40 daemon rows and finds zero `unverified`/`mismatch`
-outside named exclusions; a grep of tests/CI for `reboot` finds only mocks, `--dry-run`, and the
+**Prove:** a promotion ledger records, per row, the gate test in its declared profile and the PR of
+the commit that last touched the row; the audit re-counts 156 oracle rows + 40 daemon rows and lists
+every `unverified`/`mismatch` row and every carried blocker; a sweep of `crates/`, `scripts/` and
+`.github/` for `reboot` finds only mocks, `--dry-run`, field names, the production actuator and the
 operator script.
-**Exit:** every row reads `match`, `fixed`, or a §7.2 exclusion; the eight carried `BLOCKING` items are each
-closed by evidence or recorded as cutover blockers; the gate totals table is re-derived, not copied.
+**Exit:** the audit is green **or** lists every named blocker (the 13 oracle and 1 daemon
+`unverified` rows, REST, PortMapping, the live reboot, RE13.P2 and the Kani row); every carried
+`BLOCKING` item is closed by evidence or recorded as a cutover blocker; the gate totals table is
+re-derived, not copied.
 
 ### RE15.P1 — CI gate
 
@@ -1490,12 +1493,13 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   `match` row has a ledger line and a named test; no row flips in a different PR; the ledger is
   re-derived from `PARITY.md`, not copied (`PARITY.md` §2.3, §8 item 9). *RFR-72.*
   `senior-software-developer`.
-- **RT122 [DOC]** Cutover audit. Re-count 156 oracle rows and 40 daemon rows, verify zero
-  `unverified`/`mismatch` outside named exclusions, close or restate the eight carried `BLOCKING` items, run
-  the "no agent reboot" grep, and record the result in `REVIEW-FINDINGS.md`. *Acceptance:* the gate
-  totals table is re-derived; every exclusion is in §7.2; a `grep -R reboot` over tests/CI finds only
-  mocks, dry-runs and the operator script; the audit is green or lists the blockers. *RFR-72.*
-  `senior-software-developer`.
+- **RT122 [DOC]** Cutover audit. Re-count 156 oracle rows and 40 daemon rows, list every
+  `unverified`/`mismatch` row and every carried `BLOCKING` item with its status (including RE13.P2
+  and the Kani row), run the "no agent reboot" sweep, and record the result in
+  `docs/REVIEW-FINDINGS.md`. *Acceptance:* the gate totals table is re-derived; every exclusion is in
+  §7.2; the sweep over `crates/`, `scripts/` and `.github/` finds only mocks, dry-runs, field names,
+  the production actuator and the operator script; the audit is green or lists the named blockers.
+  *RFR-72.* `senior-software-developer`.
 
 ---
 

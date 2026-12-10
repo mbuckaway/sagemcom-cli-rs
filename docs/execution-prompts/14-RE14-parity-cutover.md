@@ -174,7 +174,7 @@ allowed. Do not execute a reboot.
 - All 5 tasks done with acceptance demonstrated.
 - Every committed fixture has a manifest row; every synthesized fixture is marked `oracle: false`.
 - The audit is green **or** lists every named blocker (REST, PortMapping, the live reboot, RE13.P2,
-  the Kani row); the ledger maps each `match`/`fixed` row to its test, epic and PR.
+  the Kani row); the ledger maps each `match`/`fixed` row to its test, declared profile and PR.
 - Every carried `BLOCKING:` item in `PARITY.md` §7.3 is closed by evidence or restated as a cutover
   blocker.
 - The gate totals table is re-derived (156 oracle + 40 daemon), not copied.

@@ -639,8 +639,9 @@ edit to the oracle.
 
 ### 5.2 Capture harness rules
 
-The harness lives in the target repo under `tools/capture/` and imports the pinned oracle from an
-isolated worktree. It must obey all of the following:
+The agent-safe harness is `scripts/capture/live-read.sh` in the target repo; it performs read-only
+captures against the modem and never imports or edits the oracle. (An oracle-importing capture tool
+is not part of this repo.) It must obey all of the following:
 
 1. **Read-only source.** Never edit `vendor/python-sagemcom-api`, `vendor/saltrouter-cli`, their
    tests, their fixtures, or their dependency locks. Do not commit a monkeypatch into the oracle.
@@ -677,13 +678,16 @@ uv sync --frozen --project /tmp/oracle-cli
 `.venv` from the pinned tree.
 
 **Step 3 — Capture and assert.** Run the harness for one case at a time. The harness asserts the
-source-side contract, then writes one fixture and one manifest entry. Example:
+source-side contract, then writes one fixture and one manifest entry. A read-only live capture
+example (the committed harness; `--dry-run` proves the command list without contacting anything):
 
 ```sh
-PYTHONPATH=/tmp/oracle-api uv run --project /tmp/oracle-api \
-  python tools/capture/api_cases.py --case login_success \
-  --out fixtures/python-sagemcom-api/login_success.json
+./scripts/capture/live-read.sh --dry-run
+./scripts/capture/live-read.sh --selftest
 ```
+
+An oracle-importing capture (running the pinned Python method and recording its reply) is a separate,
+operator-run activity; this repo ships no such tool, and none is invented here.
 
 The manifest entry records at least:
 
@@ -876,9 +880,9 @@ probes; RE11 delivers the loop that runs a cycle.
 | area | contract | spec citation | rust_target | rust_tests | tier | status | rationale |
 |---|---|---|---|---|---|---|---|
 | daemon | Link gate: `!LOOPBACK && UP && (IPv4 not 169.254/16 or IPv6 not fe80::/10)`; link down **skips** the cycle | `DESIGN.md:645-657`, rule 1 `:601` | `probes.rs::link_up`; `probes.rs::local_link`; `ladder.rs::decide` | `-P unit: probes::tests::test_link_up_loopback_returns_false`; `-P unit: probes::tests::test_link_up_both_link_local_returns_false`; `-P unit: probes::tests::test_local_link_auto_picks_first_usable_returns_up`; `-P unit: probes::tests::test_local_link_explicit_loopback_returns_down`; `-P unit: probes::tests::test_local_link_explicit_link_local_only_returns_down`; `-P unit: ladder::tests::test_ladder_link_down_skips` | semantic | match | A local cable/Wi-Fi fault must never reboot. The predicate table covers loopback, both link-local families, a down interface, an explicit loopback/link-local interface and one usable record. The counter side of "leaves the counter unchanged" is the policy (§6.3, RE11); `decide` returns `Skip` and changes nothing. |
-| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:659-668`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_modem_down_short_circuit`; `-P integration: probes::test_tcp_reachable_open_listener_returns_true`; `-P integration: probes::test_tcp_reachable_closed_port_returns_false` | semantic | match | TCP only; no ICMP. The two cited tests use a loopback listener; the unroutable no-panic test dials TEST-NET-1 and proves only that a failed connect returns `false` without panicking. |
-| daemon | WAN: `client.get_wan_status()` with the API 15 s timeout; `Down` or a transport error counts; `Unknown` does not count by itself and the site step still runs | `DESIGN.md:590-596`, rules 4–5 `:604-605` | `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_wan_down`; `-P unit: ladder::tests::test_ladder_wan_transport_error`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_ok_is_success`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_failed_is_failure`; `-P unit: daemon::tests::test_wan_step_unknown_path_is_unknown`; `-P unit: daemon::tests::daemon_unknown_wan_runs_the_site_step`; `-P unit: daemon::tests::daemon_unknown_path_runs_the_site_step` | semantic | match | Depends on the API `get_wan_status` row; the ladder takes the outcome as input and never calls the client. The client call and the status-string mapping are RE11/RT103: an unknown path or a REST-only firmware is `Unknown`, and the cycle still runs the site step. |
-| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:659-668` | `probes.rs::sites_ok`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_sites_all_fail`; `-P unit: ladder::tests::test_ladder_sites_one_success`; `-P integration: probes::test_sites_ok_one_success_among_failures_returns_true`; `-P integration: probes::test_sites_ok_all_fail_returns_false`; `-P integration: probes::test_sites_ok_captive_portal_200_returns_true`; `-P integration: probes::test_sites_ok_server_error_returns_false` | semantic | match | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. The integration tests use a loopback HTTP server. |
+| daemon | Modem reachable: `TcpStream::connect(host:port)` with `probe_timeout_secs`; failure counts one failure and **short-circuits** steps 3–4 | `DESIGN.md:659-668`, rule 3 `:603` | `probes.rs::tcp_reachable`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_modem_down_short_circuit`; `-P integration: test_tcp_reachable_open_listener_returns_true`; `-P integration: test_tcp_reachable_closed_port_returns_false` | semantic | match | TCP only; no ICMP. The two cited tests use a loopback listener; the unroutable no-panic test dials TEST-NET-1 and proves only that a failed connect returns `false` without panicking. |
+| daemon | WAN: `client.get_wan_status()` with the API 15 s timeout; `Down` or a transport error counts; `Unknown` does not count by itself and the site step still runs | `DESIGN.md:590-596`, rules 4–5 `:604-605` | `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_wan_down`; `-P unit: ladder::tests::test_ladder_wan_transport_error`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_ok_is_success`; `-P unit: ladder::tests::test_ladder_wan_unknown_with_sites_failed_is_failure`; `-P unit: state::tests::test_wan_step_unknown_path_is_unknown`; `-P unit: daemon::tests::daemon_unknown_wan_runs_the_site_step`; `-P unit: daemon::tests::daemon_unknown_path_runs_the_site_step` | semantic | match | Depends on the API `get_wan_status` row; the ladder takes the outcome as input and never calls the client. The client call and the status-string mapping are RE11/RT103: an unknown path or a REST-only firmware is `Unknown`, and the cycle still runs the site step. |
+| daemon | Sites: HTTP GET each `probes.sites[]` concurrently with `probe_timeout_secs`; the step fails only if **all** fail; HTTP status < 400 is success | `DESIGN.md:659-668` | `probes.rs::sites_ok`; `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_sites_all_fail`; `-P unit: ladder::tests::test_ladder_sites_one_success`; `-P integration: test_sites_ok_one_success_among_failures_returns_true`; `-P integration: test_sites_ok_all_fail_returns_false`; `-P integration: test_sites_ok_captive_portal_200_returns_true`; `-P integration: test_sites_ok_server_error_returns_false` | semantic | match | A captive portal returning 200 passes the site step; the WAN step usually catches the fault. The integration tests use a loopback HTTP server. |
 | daemon | At most **one** failure per cycle even if WAN and sites both fail; one outcome per cycle is the only state the decision produces | `DESIGN.md:599-610` | `ladder.rs::decide` | `-P unit: ladder::tests::test_ladder_one_failure_per_cycle`; `-P unit: ladder::tests::test_ladder_success`; `-P unit: ladder::tests::test_ladder_is_pure` | semantic | match | The ladder never acts and holds no counter; success-resets-counter and the reboot decision are the policy (§6.3, RE11). Cycle non-overlap is the loop's inline await (`DESIGN.md:192-202`) and is proven by RE11's `daemon_no_overlap`. |
 | **Total** | **5 ladder rows** | — | — | — | — | **5 match / 0 unverified** | The ladder is a pure decision function plus two probes. RE10 (RT97–RT100) flipped all five rows on 2026-12-08: `decide` is clock-free, and the probes run against a loopback listener or a loopback HTTP server. |
 
@@ -1041,7 +1045,7 @@ is not a guess and not an invented fixture; it is a decision the plan owner must
   `docs/captures/live-read-20261206T160458.txt:34` carries the matching `IP_DATA` reply, so every
   projected leaf exists. Unknown leaves stay `None`; no default is invented. No typed oracle
   method exists, so the row stays `unverified`.
-- **Closed 2026-12-07 (RT04): byte float formatting.** The float corpus runs green over the captured
+- **Closed 2026-12-06 (RT04): byte float formatting.** The float corpus runs green over the captured
   fixtures; every float-bearing surface takes the `semantic` tier, so no `byte` row depends on
   Python's `float.__repr__` matching `serde_json`/`ryu` (`docs/spikes/04-floats.md:6`).
 - **Closed 2026-12-07 (RT05): `gui_xpaths.json` provenance.** 368,674 bytes, 3,419 entries

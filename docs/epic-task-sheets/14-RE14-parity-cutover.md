@@ -89,7 +89,8 @@ The operator performs any read-only live capture; the live reboot remains operat
 
 - **Build:** `scripts/parity-tests-verify.sh` (the name `CI-AND-RELEASE.md` §4.8 promises) with
   `--check` (every `match`/`fixed` row names a test that exists in its declared profile) and
-  `--write` (emit `docs/PARITY-LEDGER.md`: section, row, status, named tests, owning epic, PR); a
+  `--write` (emit `docs/PARITY-LEDGER.md`: section, row, contract, status, named tests, profile,
+  PR); a
   row flips only in the same PR as its test.
 - **Dev-steps:**
   - Red: `--check` fails on the ten stale §4.1 names and the stale `login` test.
@@ -113,9 +114,8 @@ The operator performs any read-only live capture; the live reboot remains operat
   - Refactor: one findings row per open blocker.
   - Validate: the sweep finds only mocks, dry-runs and the operator script.
 - **Acceptance:** the gate totals table is re-derived; every exclusion is in §7.2; a `grep -R reboot`
-  over tests/CI finds only mocks, dry-runs and the operator script; the audit is green or lists the
-  named blockers.
-  blockers.
+  over tests/CI finds only mocks, dry-runs, field names, the production actuator and the operator
+  script; the audit is green or lists the named blockers.
 - **RFR-trace:** `RFR-72` — §8 items 1–10.
 - **Agent:** `senior-software-developer`.
 
@@ -271,7 +271,7 @@ The repository is cutover-ready only when the audit is green or lists the blocke
 
 Status line: `2026-12-06 — RE14 pending; the oracle gate is closed until the feeder tests are green.`
 Status line: `2026-12-10 — RE14 started on topic/re14-parity-cutover; RE13.P1 is merged (b9df370) and RE13.P2 is a cutover blocker. The audit will report the open rows, not a green cutover.`
-Status line: `2026-12-10 — RE14 green on its own terms: fixtures-verify 90 + 2 supplemental and its selftest; parity checker 197 rows / 183 match-fixed / 14 unverified / 0 errors; totals re-derived 156 = 138+5+0+13 and 40 = 39+0+0+1; audit NOT GREEN on ten blockers (REST, PortMapping, live reboot, RE13.P2, Kani, plus the closed-by-evidence entries). No reboot was run.`
+Status line: `2026-12-10 — RE14 green on its own terms: fixtures-verify 90 + 2 supplemental and its selftest; parity checker 197 rows / 183 match-fixed / 14 unverified / 0 errors; totals re-derived 156 = 138+5+0+13 and 40 = 39+0+0+1; audit NOT GREEN on the five open blockers (REST, PortMapping, live reboot, RE13.P2, Kani); the other five carried items are closed by evidence. No reboot was run.`
 
 ## 12 Open questions & risks
 
