@@ -55,19 +55,25 @@ run is a dry run on a pre-release tag; the live acceptance is the operator's.
 - **RFR-trace:** `RFR-73` — `CI-AND-RELEASE.md` §3–§5.
 - **Agent:** `config-writer`.
 
-### RT124 — Release pipeline [INFRA]
+### RT124 — Signed release pipeline [INFRA]
 
 - **Build:** The tag-driven workflow with tag == workspace version, tag ancestor of `main`, a pinned
-  glibc build with a `GLIBC <=` assert, the §6.9 artifact set (`SHA256SUMS` + minisign, macOS `.pkg`,
-  Linux `.tar.gz` and `sagemcom-installer.sh`, arm64/amd64 `.deb`), and a round-trip
-  re-download/verify job.
+  glibc build with a `GLIBC <=` assert, and this artifact set: a Developer ID-signed, notarized macOS
+  `.pkg` carrying both binaries, both service templates, `LICENSE`, `README.txt` and
+  `daemon.toml.example`; the same `.pkg` inside a signed, notarized `.dmg`; arm64/amd64 Ubuntu
+  `.deb`; `SHA256SUMS` + minisign; a round-trip re-download/verify job. Apple identifiers come from
+  `vars.*`; certificates, the App Store Connect key and the minisign secret come from `secrets.*`
+  (plaintext vars cannot hold key material). No `.tar.gz` and no installer bootstrap.
 - **Dev-steps:**
-  - Red: a dry run on a pre-release tag; record the failing guard first.
-  - Green: add the workflow jobs.
+  - Red: `scripts/release-guard.sh --selftest` fails before the tag/version/ancestry guards exist.
+  - Green: add the guard script and the workflow jobs.
   - Refactor: one version source for every job.
-  - Validate: a tag that is not an ancestor of `main` fails.
-- **Acceptance:** a dry run on a pre-release tag passes; a tag that is not an ancestor of `main`
-  fails; the round-trip job verifies the published artifact (`CI-AND-RELEASE.md` §6–§7).
+  - Validate: a tag that is not an ancestor of `main` fails; a tag != workspace version fails.
+- **Acceptance:** the guard selftest passes; a tag that is not an ancestor of `main` and a tag that
+  does not equal the workspace version both fail; the payload list is staged in full; the round-trip
+  jobs verify the published `.dmg`/`.pkg`/`.deb` (`CI-AND-RELEASE.md` §6–§7). The tag-driven dry run
+  needs the operator's signing material and a tag, so it is a named `BLOCKING:` and its Exit is not
+  claimed.
 - **RFR-trace:** `RFR-73` — `CI-AND-RELEASE.md` §6.
 - **Agent:** `config-writer`.
 
@@ -93,7 +99,10 @@ run is a dry run on a pre-release tag; the live acceptance is the operator's.
   check in `REVIEW-FINDINGS.md`, and correct the cutover blocker inventory: a named `BLOCKING:` or
   exclusion for `get_logs`, `run_speed_test`, `get_wan_status`/`WanStatus` and the legacy
   `login`/`logout` halves, the `logout` profile citation, and `PARITY.md` §8.1's "all 12 API rows"
-  sentence.
+  sentence. Also replace `cargo audit --locked` in sheets 04/05/06/07/10 and prompts
+  00/04/05/06/07/10/11, and replace the "no .dmg at v0.x" wording with the signed `.pkg`-in-`.dmg`
+  set. Exclusions go in §7.2 prose, blockers in §7.3 prose, never a new row status (the checker
+  accepts only `match|fixed|unverified|mismatch`).
 - **Dev-steps:**
   - Red: run the ID-integrity check; list missing/gap ids.
   - Green: write the README, sheets and prompts; correct the blocker inventory.
@@ -210,8 +219,9 @@ test -f docs/execution-prompts/00-RE0-walking-skeleton.md
 ```
 
 All must exit 0; the `paths:` and no-skip checks must find no match; the job list is reviewed against
-`CI-AND-RELEASE.md` §3. The release dry run is performed on a pre-release tag and recorded in
-`REVIEW-FINDINGS.md`; no release tag is pushed by an agent.
+`CI-AND-RELEASE.md` §3. The release dry run needs the operator's vars/secrets and a tag; it is
+recorded as a named `BLOCKING:` in §12 and is not claimed as performed. No release tag is pushed by
+an agent.
 
 ## 8 Agents used
 
@@ -226,18 +236,23 @@ workflow file.
 
 ## 9 PR & merge
 
-- Branch `topic/re15-release-and-docs`; one PR; squash-merge; delete.
-- PR body: each `RTnn` acceptance; the job inventory; the required context `Gate success`; the release
-  dry-run evidence (tag, result); the doc link check; the ID-integrity row; every `OPEN:`.
+- Branch `topic/re15-release-and-docs`; one PR (opened as a draft in RT123 for the gate's negative
+  proofs); squash-merge; delete.
+- PR body: each `RTnn` acceptance with the provable parts demonstrated; the job inventory; the
+  required context `Gate success`; the release-dry-run blocker and the vars/secrets checklist; the
+  doc link check; the ID-integrity row; every `OPEN:`; and the explicit
+  `blocked (P2 dry run unexecuted)` status.
 - Green-check: `Gate success` only.
-- No tag is pushed from the PR; the dry run uses a pre-release tag on a scratch ref, recorded.
+- No tag is pushed from the PR; the dry run is the operator's, on a pre-release tag or a post-merge
+  `workflow_dispatch`.
 
 ## 10 Deployment steps
 
-RT124's release workflow deploys the tag-driven artifact set from `CI-AND-RELEASE.md` §6.9: macOS
-`.pkg`, Linux `.tar.gz` + `sagemcom-installer.sh` + arm64/amd64 `.deb`, `SHA256SUMS` and
-`SHA256SUMS.minisig`. The dry run is on a pre-release tag. The operator's live acceptance is separate
-(`runbooks/live-acceptance.md`) and is not run by this epic; no agent reboots the modem.
+RT124's release workflow deploys the tag-driven artifact set: a Developer ID-signed, notarized macOS
+`.pkg` (binaries, service templates, `LICENSE`, `README.txt`, `daemon.toml.example`) inside a signed,
+notarized `.dmg`; arm64/amd64 Ubuntu `.deb`; `SHA256SUMS` and `SHA256SUMS.minisig`. No `.tar.gz` and
+no installer bootstrap. The dry run is on a pre-release tag. The operator's live acceptance is
+separate (`runbooks/live-acceptance.md`) and is not run by this epic; no agent reboots the modem.
 
 ## 11 Exit criteria
 
@@ -247,15 +262,15 @@ RT124's release workflow deploys the tag-driven artifact set from `CI-AND-RELEAS
 - [ ] A skipped heavy job fails the aggregator.
 - [ ] The required contexts match `CI-AND-RELEASE.md`.
 
-`RE15.P2` Exit:
+`RE15.P2` Exit (not met while the dry-run blocker is open):
 
-- [ ] A dry-run release on a pre-release tag passes every job.
+- [ ] A dry-run release on a pre-release tag passes every job. **`BLOCKING:` — operator material.**
 - [ ] Every doc link resolves.
 - [ ] The `REVIEW-FINDINGS.md` ID-integrity row is green.
 - [ ] No doc states a not-yet-built guard as a fact.
 - [ ] Every `unverified` parity row maps to a named open blocker or exclusion.
 
-Status line: `2026-12-10 — RE15 in progress at 82beb2e; gate.yml has lint/docs/unit/coverage/gate-success; kani.yml and release.yml are absent; both parity scripts exist; the RE14 audit is NOT GREEN with five open blockers.`
+Status line: `2026-12-10 — RE15 in progress at 82beb2e; gate.yml has lint/docs/unit/coverage/gate-success; kani.yml and release.yml are absent; both parity scripts exist; the RE14 audit is NOT GREEN with five open blockers; the release shape is signed pkg-in-dmg plus deb.`
 
 ## 12 Open questions & risks
 
@@ -263,8 +278,15 @@ Status line: `2026-12-10 — RE15 in progress at 82beb2e; gate.yml has lint/docs
 
 - `RESOLVED (RE14, 82beb2e): parity-tests-verify.sh owner — scripts/parity-tests-verify.sh now exists;
   RT123 only wires it into the drift job. No new task, no RT123A.`
-- `DECIDED: release artifact ownership — RT124 builds the full CI-AND-RELEASE.md §6.9 set (.pkg,
-  .tar.gz, installer, two .deb, SHA256SUMS, minisign); RT125 documents that set.`
+- `DECIDED: release artifact set — signed/notarized macOS .pkg (full payload) inside a
+  signed/notarized .dmg; arm64/amd64 Ubuntu .deb; SHA256SUMS + minisign. No tarball, no installer
+  bootstrap.`
+- `BLOCKING: release dry run — the operator must populate the vars (APPLE_TEAM_ID,
+  DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
+  APPSTORE_API_ISSUER_ID, BUILD_IMAGE_UBUNTU, CARGO_DEB_VERSION) and secrets
+  (APPLE_SIGNING_CERTIFICATES_P12, APPLE_SIGNING_CERTIFICATES_PASSWORD, APPSTORE_API_PRIVATE_KEY,
+  MINISIGN_SECRET_KEY), generate and commit packaging/minisign.pub, then run the dry run. No agent
+  may push the tag.` RE15 reports `blocked (P2 dry run unexecuted)`. Owner: operator.
 
 **Risks**
 

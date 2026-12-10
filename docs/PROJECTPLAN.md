@@ -1522,12 +1522,17 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 
 #### RE15.P2 — Release and docs
 
-- **RT124 [INFRA]** Release pipeline. Add the tag-driven workflow with tag == workspace version, tag
-  ancestor of `main`, a pinned glibc build with a `GLIBC <=` assert, the full artifact set from
-  `CI-AND-RELEASE.md` §6.9 (`SHA256SUMS` + minisign, macOS `.pkg`, Linux `.tar.gz` and
-  `sagemcom-installer.sh`, arm64/amd64 `.deb`), and a round-trip re-download/verify job. *Acceptance:*
-  a dry run on a pre-release tag passes; a tag that is not an ancestor of `main` fails; the
-  round-trip job verifies the published artifact (`CI-AND-RELEASE.md` §6–§7). *RFR-73.*
+- **RT124 [INFRA]** Signed release pipeline. Add the tag-driven workflow with tag == workspace
+  version, tag ancestor of `main`, a pinned glibc build with a `GLIBC <=` assert, a Developer
+  ID-signed and notarized macOS `.pkg` (both binaries, service templates, `LICENSE`, `README.txt`,
+  `daemon.toml.example`) inside a signed and notarized `.dmg`, arm64/amd64 Ubuntu `.deb`,
+  `SHA256SUMS` + minisign, and a round-trip re-download/verify job. Apple identifiers come from
+  `vars.*`; certificates, the App Store Connect key and the minisign secret from `secrets.*`. No
+  `.tar.gz`, no installer bootstrap. *Acceptance:* the tag/version/ancestry guard selftest passes; a
+  tag that is not an ancestor of `main` and a tag that does not equal the workspace version both
+  fail; the payload list is staged in full; the round-trip jobs verify the published
+  `.dmg`/`.pkg`/`.deb` (`CI-AND-RELEASE.md` §6–§7). The tag-driven dry run needs the operator's
+  signing material and a tag, so it is a named `BLOCKING:` and its Exit is not claimed. *RFR-73.*
   `config-writer`.
 - **RT125 [DOC]** `CI-AND-RELEASE.md` and runbooks. Write the gate and release doc from the workflows,
   the porting/daemon runbooks, and the operator reboot/install procedures index. *Acceptance:* every

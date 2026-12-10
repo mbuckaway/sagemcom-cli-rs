@@ -252,3 +252,21 @@ evidence. RE14 does not
 claim a cutover, does not flip an `unverified` row, and does not run a reboot. RE15 owns the Kani
 lane, the `drift` job wiring and the live acceptance; the operator owns RE13.P2, the live reboot and
 any REST or PortMapping capture.
+
+### RE15 release audit (2026-12-10)
+
+Scope: the tree at `82beb2e` and the RE15 branch. The release shape is a Developer ID-signed,
+notarized macOS `.pkg` (binaries, service templates, `LICENSE`, `README.txt`,
+`daemon.toml.example`) inside a signed, notarized `.dmg`, plus arm64/amd64 Ubuntu `.deb`,
+`SHA256SUMS` and `SHA256SUMS.minisig`. The `.tar.gz` and installer bootstrap are dropped.
+
+**Live blocker.**
+
+- `BLOCKING: release dry run — the operator must populate the vars (APPLE_TEAM_ID,
+  DEVELOPER_ID_APPLICATION_IDENTITY, DEVELOPER_ID_INSTALLER_IDENTITY, APPSTORE_API_KEY_ID,
+  APPSTORE_API_ISSUER_ID, BUILD_IMAGE_UBUNTU, CARGO_DEB_VERSION) and secrets
+  (APPLE_SIGNING_CERTIFICATES_P12, APPLE_SIGNING_CERTIFICATES_PASSWORD, APPSTORE_API_PRIVATE_KEY,
+  MINISIGN_SECRET_KEY), generate and commit packaging/minisign.pub, then run the pre-release dry run.
+  No agent may push the tag.` Owner: operator. RE15 therefore reports
+  `blocked (P2 dry run unexecuted)`; the P2 Exit is not met. The in-repo guards and scripts are
+  proven locally; the signing, notarization and round-trip legs are not claimed.

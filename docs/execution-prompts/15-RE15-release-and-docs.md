@@ -49,9 +49,15 @@ Deliver, in order:
    `scripts/validate-rust.sh`. Acceptance: a failing test fails the gate; a skipped heavy job fails
    the aggregator; the required contexts match `CI-AND-RELEASE.md`; coverage below 90/90 or a zero
    branch count fails.
-2. **RT124** — release pipeline. Trace `RFR-73`. Build the §6.9 artifact set (`.pkg`, `.tar.gz`,
-   `sagemcom-installer.sh`, arm64/amd64 `.deb`, `SHA256SUMS`, `SHA256SUMS.minisig`). Acceptance: a
-   pre-release-tag dry run passes; a non-ancestor tag fails; the round-trip job verifies the artifact.
+2. **RT124** — signed release pipeline. Trace `RFR-73`. Build the tag-driven workflow: a Developer
+   ID-signed, notarized macOS `.pkg` (both binaries, service templates, `LICENSE`, `README.txt`,
+   `daemon.toml.example`) inside a signed, notarized `.dmg`; arm64/amd64 Ubuntu `.deb`;
+   `SHA256SUMS` + `SHA256SUMS.minisig`. Apple identifiers are `vars.*`; certificates, the App Store
+   Connect key and the minisign secret are `secrets.*`. No `.tar.gz`, no installer bootstrap.
+   Acceptance: the guard selftest passes; a non-ancestor tag and a tag != workspace version fail; the
+   payload list is staged in full; the round-trip jobs verify the published `.dmg`/`.pkg`/`.deb`.
+   The tag-driven dry run needs the operator's signing material and a tag, so it is a named
+   `BLOCKING:` and its Exit is not claimed.
 3. **RT125** — `CI-AND-RELEASE.md` and runbooks. Trace `RFR-74`. Acceptance: every workflow job
    described; a not-yet-built guard marked planned; the failure table and release checklist complete.
 4. **RT126** — README, sheets, prompts, ID-integrity row, cutover blocker truth. Trace `RFR-74`.
@@ -61,7 +67,8 @@ Deliver, in order:
 
 **Epic exit.** `RE15.P1`: a deliberately failing test fails the gate; a skipped job fails the
 aggregator; required contexts match the doc. `RE15.P2`: a dry-run release passes every job; every doc
-link resolves; the ID-integrity row is green; no doc states a not-yet-built guard as a fact.
+link resolves; the ID-integrity row is green; no doc states a not-yet-built guard as a fact. The P2
+Exit is **not** met while the dry-run blocker is open; report `blocked (P2 dry run unexecuted)`.
 
 **Entry condition.** `RE14.P2` Exit and `RE15.P1` Exit for P2. RE14.P2 Exit is met when the cutover
 audit is green **or lists every named blocker** (`PROJECTPLAN.md` §3 RE14.P2; RE14 sheet §11); at
@@ -168,15 +175,18 @@ test -f docs/execution-prompts/00-RE0-walking-skeleton.md
 ```
 
 All must exit 0; the `paths:` and no-skip checks must find no match; the job list is reviewed against
-`CI-AND-RELEASE.md` §3. The release dry run is performed on a pre-release tag and recorded; no release
-tag is pushed by an agent.
+`CI-AND-RELEASE.md` §3. The release dry run needs the operator's vars/secrets and a tag; record it as
+a named `BLOCKING:` with the exact commands and do not claim it performed. No release tag is pushed
+by an agent.
 
 ## Definition of done
 
-- All 4 tasks done with acceptance demonstrated.
+- All 4 tasks done with the provable acceptance demonstrated.
 - The gate has every job in `CI-AND-RELEASE.md` §3, one required context `Gate success`, no
   trigger-level `paths:`.
-- The release workflow's dry run on a pre-release tag passes, including the round-trip job.
+- The release workflow builds the signed pkg-in-dmg and the two `.deb` files, with the full payload
+  staged; its tag-driven dry run is a named `BLOCKING:` (operator material + tag), and the epic is
+  reported `blocked (P2 dry run unexecuted)`.
 - `CI-AND-RELEASE.md` describes every job; a planned guard is marked planned; every doc link resolves.
 - The README commands run; every epic has a sheet and a prompt with the frozen IDs; the index
   `docs/00-README.md` is current.
@@ -185,12 +195,12 @@ tag is pushed by an agent.
   remain open and named.
 - Coverage ≥90/90 with a non-zero count; observed numbers in the PR body.
 - `Gate success` green (only required context).
-- No **new** `BLOCKING:`/`todo!()`; every `OPEN:` closed with evidence. The carried external blockers
-  (REST, PortMapping, live reboot, RE13.P2, Kani) stay named and open; closing them is not this epic's
-  mandate.
+- No **new** `BLOCKING:` beyond the recorded release-dry-run blocker; every `OPEN:` closed with
+  evidence, or carried with owner and command. The external blockers (REST, PortMapping, live reboot,
+  RE13.P2, Kani) stay named and open.
 
 ## Finish
 
 Hand back: branch + PR link; pinned toolchain; the workflow inventory and job graph; the required
-context; the release dry-run evidence (tag, result, round-trip); the doc-link check; the ID-integrity
-row; `OPEN:` decisions; or the exact `BLOCKING:` line and the last green commit SHA.
+context; the release-dry-run blocker and the vars/secrets checklist; the doc-link check; the
+ID-integrity row; `OPEN:` decisions; or the exact `BLOCKING:` line and the last green commit SHA.
