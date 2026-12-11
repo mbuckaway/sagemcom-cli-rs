@@ -177,14 +177,14 @@ jobs:
           install -m 644 packaging/daemon.toml.example \
             "$root/usr/local/share/doc/sagemcom/daemon.toml.example"
       - name: Build and sign the pkg
+        # A flat component pkg: signing the product archive that productbuild wraps around it
+        # makes the notary service unable to extract the payload (verified 2026-12-11).
         run: |
           set -euo pipefail
           pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom \
             --version "$PKG_VERSION" --install-location / dist/sagemcom-component.pkg
-          productbuild --distribution packaging/Distribution.xml \
-            --package-path dist dist/sagemcom-unsigned.pkg
           productsign --sign "$DEVELOPER_ID_INSTALLER_IDENTITY" \
-            dist/sagemcom-unsigned.pkg "dist/sagemcom-${VERSION}.pkg"
+            dist/sagemcom-component.pkg "dist/sagemcom-${VERSION}.pkg"
       - name: Write the notary key
         env:
           APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
@@ -196,10 +196,14 @@ jobs:
       - name: Notarize and staple the pkg
         run: |
           set -euo pipefail
+          issuer_args=()
+          if [ -n "${APPSTORE_API_ISSUER_ID:-}" ]; then
+            issuer_args=(--issuer "$APPSTORE_API_ISSUER_ID")
+          fi
           xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg" \
             --key "$RUNNER_TEMP/AuthKey.p8" \
             --key-id "$APPSTORE_API_KEY_ID" \
-            --issuer "$APPSTORE_API_ISSUER_ID" --wait
+            "${issuer_args[@]}" --wait
           xcrun stapler staple "dist/sagemcom-${VERSION}.pkg"
       - name: Build and sign the dmg
         run: |
@@ -214,10 +218,14 @@ jobs:
       - name: Notarize and staple the dmg
         run: |
           set -euo pipefail
+          issuer_args=()
+          if [ -n "${APPSTORE_API_ISSUER_ID:-}" ]; then
+            issuer_args=(--issuer "$APPSTORE_API_ISSUER_ID")
+          fi
           xcrun notarytool submit "dist/sagemcom-${VERSION}.dmg" \
             --key "$RUNNER_TEMP/AuthKey.p8" \
             --key-id "$APPSTORE_API_KEY_ID" \
-            --issuer "$APPSTORE_API_ISSUER_ID" --wait
+            "${issuer_args[@]}" --wait
           xcrun stapler staple "dist/sagemcom-${VERSION}.dmg"
           rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Verify the signed pkg

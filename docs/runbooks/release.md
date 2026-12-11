@@ -86,7 +86,7 @@ becomes a tilde) and `prerelease`, so no later job parses the tag.
 | `DEVELOPER_ID_APPLICATION_IDENTITY` | `Developer ID Application: <name> (<TEAM_ID>)` | `codesign` on both binaries and the dmg; grepped in the imported keychain |
 | `DEVELOPER_ID_INSTALLER_IDENTITY` | `Developer ID Installer: <name> (<TEAM_ID>)` | `productsign`; grepped in the keychain |
 | `APPSTORE_API_KEY_ID` | App Store Connect API key id | `notarytool --key-id` |
-| `APPSTORE_API_ISSUER_ID` | App Store Connect issuer uuid | `notarytool --issuer` |
+| `APPSTORE_API_ISSUER_ID` | App Store Connect issuer uuid (Team key only; leave empty for an Individual key) | `notarytool --issuer`, added only when set |
 | `BUILD_IMAGE_UBUNTU` | `ubuntu:22.04@sha256:<64 hex>` exactly | `prepare` asserts it; `build-linux` builds inside it |
 | `CARGO_DEB_VERSION` | `x.y.z` | `cargo install --version` |
 | `LIVE_ACCEPTANCE_SHA` | the tested commit (§5) | `prepare` on a tag; release notes |
