@@ -645,6 +645,32 @@ async fn control_reboot_one_call() {
     assert_eq!(last.reason, RebootReason::Manual);
 }
 
+#[tokio::test(start_paused = true)]
+async fn control_reboot_defers_the_scheduled_timer() {
+    // Arrange — a due slot and a 60-second scheduled interval.
+    let client = FakeClient::default();
+    let mut config = config();
+    config.daemon.scheduled_reboot_secs = 60;
+    let shared = shared_with(client, FakeProbes::up(), config);
+    let now = Instant::now();
+    *shared.scheduled_next() = Some(now);
+
+    // Act
+    let (status, _body) = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect("an allowed reboot is accepted");
+
+    // Assert — a successful manual reboot moves the timer one interval on.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(now + Duration::from_secs(60))
+    );
+}
+
 #[tokio::test]
 async fn control_reboot_modem_failure_502() {
     // Arrange — a modem whose reboot call fails.

@@ -4596,12 +4596,13 @@ enum DaemonValueKind {
 ///
 /// The daemon owns the schema and validates the values. This table covers the
 /// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
-const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 11] = [
+const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 12] = [
     ("daemon", "interval_secs", DaemonValueKind::Integer),
     ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
     ("daemon", "failure_threshold", DaemonValueKind::Integer),
     ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
     ("daemon", "max_reboots_per_day", DaemonValueKind::Integer),
+    ("daemon", "scheduled_reboot_secs", DaemonValueKind::Integer),
     ("daemon", "interface", DaemonValueKind::Text),
     ("probes", "sites", DaemonValueKind::List),
     ("modem", "host", DaemonValueKind::Text),

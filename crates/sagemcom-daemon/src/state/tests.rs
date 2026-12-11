@@ -9,21 +9,37 @@ use std::time::{Duration, UNIX_EPOCH};
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::{
-    CheckReport, CycleOrigin, RebootReason, RebootRecord, Shared, Status, StepError, StepState,
-    Steps, WanState, policy_config, rfc3339, status_body, wan_outcome,
+    CheckReport, CycleOrigin, MAX_SCHEDULED_INTERVAL, RebootReason, RebootRecord, Shared, Status,
+    StepError, StepState, Steps, WanState, policy_config, rfc3339, scheduled_deadline, status_body,
+    wan_outcome,
 };
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::ladder::WanOutcome;
 use crate::probes::{LinkStatus, ProbeError, Probes};
 
+/// Select the WAN result that one fake client reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum WanMode {
+    /// Report a WAN status of up.
+    #[default]
+    Up,
+    /// Report an expired session that needs one re-login.
+    AuthError,
+}
+
 /// Record the reboot calls that one fake client saw.
 #[derive(Debug, Default)]
 struct FakeClient {
     /// Count the reboot calls.
     reboots: Arc<Mutex<u32>>,
+    /// Report whether a reboot fails.
+    fail_reboot: bool,
+    /// Select the WAN result, togglable between cycles.
+    wan: Arc<Mutex<WanMode>>,
 }
 
 impl ModemClient for FakeClient {
@@ -36,7 +52,16 @@ impl ModemClient for FakeClient {
     }
 
     fn wan_status(&mut self) -> BoxFuture<'_, Result<WanStatus, ApiError>> {
-        Box::pin(async { Ok(wan_up()) })
+        let mode = *self
+            .wan
+            .lock()
+            .expect("the WAN mode record is not poisoned");
+        Box::pin(async move {
+            match mode {
+                WanMode::Up => Ok(wan_up()),
+                WanMode::AuthError => Err(ApiError::Authentication("expired".to_owned())),
+            }
+        })
     }
 
     fn reboot(&mut self) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -45,6 +70,9 @@ impl ModemClient for FakeClient {
                 .reboots
                 .lock()
                 .expect("the reboot record is not poisoned") += 1;
+            if self.fail_reboot {
+                return Err(ApiError::Connection("refused".to_owned()));
+            }
             Ok(())
         })
     }
@@ -118,6 +146,54 @@ fn config() -> DaemonConfig {
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
     config
+}
+
+/// Build a valid configuration whose periodic timer is armed.
+fn scheduled_config(secs: i64) -> DaemonConfig {
+    let mut config = config();
+    config.daemon.scheduled_reboot_secs = secs;
+    config
+}
+
+/// Build a fake client and the handle that reads its reboot count.
+fn client() -> (FakeClient, Arc<Mutex<u32>>) {
+    let reboots = Arc::new(Mutex::new(0));
+    (
+        FakeClient {
+            reboots: Arc::clone(&reboots),
+            fail_reboot: false,
+            wan: Arc::new(Mutex::new(WanMode::Up)),
+        },
+        reboots,
+    )
+}
+
+/// Build a fake client whose reboot call fails.
+fn failing_client() -> (FakeClient, Arc<Mutex<u32>>) {
+    let reboots = Arc::new(Mutex::new(0));
+    (
+        FakeClient {
+            reboots: Arc::clone(&reboots),
+            fail_reboot: true,
+            wan: Arc::new(Mutex::new(WanMode::Up)),
+        },
+        reboots,
+    )
+}
+
+/// Build a fake client with an expired session and the handle that repairs it.
+fn relogin_client() -> (FakeClient, Arc<Mutex<u32>>, Arc<Mutex<WanMode>>) {
+    let reboots = Arc::new(Mutex::new(0));
+    let wan = Arc::new(Mutex::new(WanMode::AuthError));
+    (
+        FakeClient {
+            reboots: Arc::clone(&reboots),
+            fail_reboot: false,
+            wan: Arc::clone(&wan),
+        },
+        reboots,
+        wan,
+    )
 }
 
 /// Build one shared runtime from a fake client and a fake probe set.
@@ -305,6 +381,7 @@ fn test_reboot_reason_serializes_to_its_literal() {
     let cases = [
         (RebootReason::Threshold, "\"threshold\""),
         (RebootReason::Manual, "\"manual\""),
+        (RebootReason::Scheduled, "\"scheduled\""),
     ];
 
     // Act and assert
@@ -498,4 +575,430 @@ fn test_policy_config_keeps_a_positive_cooldown() {
 
     // Assert — the cooldown is the configured value.
     assert_eq!(policy.cooldown, Duration::from_secs(90));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_first_call_sets_deadline_without_io() {
+    // Arrange
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let policy = policy_config(&shared.config());
+    let now = Instant::now();
+
+    // Act
+    shared.maybe_scheduled_reboot(now, &policy).await;
+
+    // Assert — the first scheduled cycle only arms the timer.
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(now + Duration::from_secs(10))
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_fires_once_when_due() {
+    // Arrange
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let policy = policy_config(&shared.config());
+    let start = Instant::now();
+
+    // Act — arm, fire when due, then poll one second later.
+    shared.maybe_scheduled_reboot(start, &policy).await;
+    shared
+        .maybe_scheduled_reboot(start + Duration::from_secs(10), &policy)
+        .await;
+    shared
+        .maybe_scheduled_reboot(start + Duration::from_secs(11), &policy)
+        .await;
+
+    // Assert — exactly one reboot, and the slot moved one interval on.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(start + Duration::from_secs(20))
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_disabled_clears_slot() {
+    // Arrange — a disabled timer with a stale slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(0));
+    let policy = policy_config(&shared.config());
+    let now = Instant::now();
+    *shared.scheduled_next() = Some(now);
+
+    // Act
+    shared.maybe_scheduled_reboot(now, &policy).await;
+
+    // Assert — the slot is cleared and no reboot is sent.
+    assert_eq!(*shared.scheduled_next(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_refused_at_cap() {
+    // Arrange — twelve reboots fill the rolling cap while a slot is due.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let policy = policy_config(&shared.config());
+    let start = Instant::now();
+    (0..12).for_each(|index| {
+        shared
+            .policy()
+            .record_reboot(start + Duration::from_secs(index), &policy);
+    });
+    *shared.scheduled_next() = Some(start);
+
+    // Act
+    shared
+        .maybe_scheduled_reboot(start + Duration::from_secs(12), &policy)
+        .await;
+
+    // Assert — the cap refuses the reboot but the slot still advances.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(start + Duration::from_secs(22))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_scheduled_fires_timer_after_steps() {
+    // Arrange — a healthy cycle with a due slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(1));
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the timer fires once after the successful steps.
+    assert!(run.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(armed + Duration::from_secs(1))
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_scheduled_skips_timer_after_threshold_reboot() {
+    // Arrange — a modem-down cycle reboots at the threshold while a slot is due.
+    let (client, reboots) = client();
+    let probes = FakeProbes {
+        link: Ok(LinkStatus::Up),
+        modem: false,
+        sites: Ok(true),
+        hosts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut config = scheduled_config(1);
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — one threshold reboot, and the timer only advances the slot.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(armed + Duration::from_secs(1))
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Threshold)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_manual_never_fires_scheduled() {
+    // Arrange — a manual cycle with a due slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(1));
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Manual).await;
+
+    // Assert — the timer belongs to the scheduled loop only.
+    assert!(run.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(*shared.scheduled_next(), Some(armed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_scheduled_disabled_clears_slot_after_threshold() {
+    // Arrange — a disabled timer with a threshold reboot in the scheduled cycle.
+    let (client, reboots) = client();
+    let probes = FakeProbes {
+        link: Ok(LinkStatus::Up),
+        modem: false,
+        sites: Ok(true),
+        hosts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut config = scheduled_config(0);
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the threshold reboot still clears a disabled timer.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(*shared.scheduled_next(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_reboot_failure_is_not_retried() {
+    // Arrange — a due timer whose reboot call fails.
+    let (client, reboots) = failing_client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let policy = policy_config(&shared.config());
+    let start = Instant::now();
+    shared.maybe_scheduled_reboot(start, &policy).await;
+
+    // Act — the due timer makes one failed attempt.
+    shared
+        .maybe_scheduled_reboot(start + Duration::from_secs(10), &policy)
+        .await;
+
+    // Assert — the attempt is recorded and the slot still advances.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(start + Duration::from_secs(20))
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_replace_config_rearms_the_scheduled_timer() {
+    // Arrange — a far deadline armed under a 30-day interval.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(2_592_000));
+    let armed = Instant::now() + Duration::from_secs(2_592_000);
+    *shared.scheduled_next() = Some(armed);
+
+    // Act — a live update that shortens the interval to one second.
+    shared.replace_config(scheduled_config(1));
+
+    // Assert — the stale far deadline is cleared.
+    assert_eq!(*shared.scheduled_next(), None);
+
+    // Act — the next scheduled cycle re-arms one short interval ahead.
+    let rearm_now = Instant::now();
+    let first = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the re-armed timer did not fire on the same cycle.
+    assert!(first.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(rearm_now + Duration::from_secs(1))
+    );
+
+    // Act — one short interval later the scheduled cycle is due.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let second = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the short timer fires, so the update took effect.
+    assert!(second.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_replace_config_keeps_the_timer_when_the_interval_is_unchanged() {
+    // Arrange — a deadline armed under a ten-second interval.
+    let shared = shared(
+        FakeClient::default(),
+        FakeProbes::up(),
+        scheduled_config(10),
+    );
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act — a live update that keeps the scheduled interval.
+    shared.replace_config(scheduled_config(10));
+
+    // Assert — the deadline is untouched.
+    assert_eq!(*shared.scheduled_next(), Some(armed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_scheduled_deadline_huge_interval_falls_back_to_thirty_days() {
+    // Arrange — an interval that no `Instant` can hold.
+    let now = Instant::now();
+
+    // Act
+    let deadline = scheduled_deadline(now, i64::MAX);
+
+    // Assert — the deadline is the bounded fallback, not now.
+    assert_eq!(deadline, now + MAX_SCHEDULED_INTERVAL);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_scheduled_relogin_skips_the_timer_until_the_next_cycle() {
+    // Arrange — a due slot and an expired session on the WAN call.
+    let (client, reboots, wan) = relogin_client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act — the scheduled cycle needs one re-login.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — no reboot, no record, and the due slot is left for later.
+    assert!(run.relogin);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(shared.status_snapshot().last_reboot, None);
+    assert_eq!(*shared.scheduled_next(), Some(armed));
+
+    // Arrange — the re-login repaired the session.
+    *wan.lock().expect("the WAN mode record is not poisoned") = WanMode::Up;
+
+    // Act — the next scheduled cycle is healthy.
+    let next = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the timer that the relogin cycle skipped fires now.
+    assert!(next.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_defer_scheduled_reboot_disabled_clears_slot() {
+    // Arrange — a disabled timer with a stale slot.
+    let shared = shared(FakeClient::default(), FakeProbes::up(), scheduled_config(0));
+    let now = Instant::now();
+    *shared.scheduled_next() = Some(now);
+
+    // Act
+    shared.defer_scheduled_reboot(now);
+
+    // Assert — a disabled timer has no deadline.
+    assert_eq!(*shared.scheduled_next(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_link_down_still_fires_the_scheduled_timer() {
+    // Arrange — a down link and a due slot.
+    let (client, reboots) = client();
+    let probes = FakeProbes {
+        link: Ok(LinkStatus::Down),
+        modem: true,
+        sites: Ok(true),
+        hosts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let shared = shared(client, probes, scheduled_config(1));
+    let armed = Instant::now();
+    *shared.scheduled_next() = Some(armed);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the timer is independent of the ladder and fires.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(armed + Duration::from_secs(1))
+    );
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
 }

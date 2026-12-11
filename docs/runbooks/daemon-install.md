@@ -108,6 +108,7 @@ loudly instead of being ignored. Defaults are the operating values until you cha
 | `daemon.failure_threshold` | `5` |
 | `daemon.reboot_cooldown_secs` | `1800` |
 | `daemon.max_reboots_per_day` | `12` |
+| `daemon.scheduled_reboot_secs` | `0` |
 | `daemon.interface` | `"auto"` |
 | `modem.port` | `80` |
 | `modem.user` | `"admin"` |
@@ -258,19 +259,28 @@ journalctl --user -u sagemcom-daemon -f
 ## 5. Before you enable it — what the daemon will do
 
 The ladder runs once per `interval_secs` and evaluates, in order: local link → modem TCP → modem WAN
-via the API → internet sites. A link-down cycle changes nothing. Otherwise the cycle counts **one**
-failure if any of modem/WAN/sites failed. A success resets the counter. At `failure_threshold`
-consecutive failures it calls `reboot()`, resets the counter, and enters `reboot_cooldown_secs`. An
-in-memory rolling 24 h window refuses the next reboot at `max_reboots_per_day`; because the window is
-in memory, a daemon restart clears it and the cap resets (**per daemon lifetime**, `DESIGN.md` §10.3).
+via the API → internet sites. A link-down cycle changes nothing in the ladder. Otherwise the
+cycle counts **one** failure if any of modem/WAN/sites failed. A success resets the counter. At
+`failure_threshold` consecutive failures it calls `reboot()`, resets the counter, and enters
+`reboot_cooldown_secs`. An in-memory rolling 24 h window refuses the next reboot at
+`max_reboots_per_day`; because the window is in memory, a daemon restart clears it and the cap
+resets (**per daemon lifetime**, `DESIGN.md` §10.3).
 
 With defaults that is **5 minutes of sustained failure** before a reboot, at most once per 30 minutes,
 and at most 12 reboots per daemon lifetime before a restart resets the count. Confirm those numbers
 are what you want before enabling; a wrong `modem.host` looks exactly like a dead modem, and the
 daemon will reboot a healthy one after five minutes.
 
-The daemon never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. It also
-does not reboot on an auth error mid-run; it logs, re-logs in, and takes no failure count.
+The periodic timer is a second, independent reboot path. When `daemon.scheduled_reboot_secs` is
+non-zero, the daemon reboots a healthy modem on that schedule even while the ladder is fine; it
+bypasses `reboot_cooldown_secs`, but it consumes the same `max_reboots_per_day` lifetime cap as a
+failure reboot, so a timer can use up the budget a real outage needs. It still fires after a
+link-down or aborted cycle, and it is skipped on a cycle that needs re-login. `0` disables it, which
+is the default (`DESIGN.md` §10.3).
+
+The ladder never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. The
+periodic timer, when due, is unaffected. The daemon also does not count an auth error mid-run as a
+failure; it logs, re-logs in, and takes no failure count.
 
 ---
 
@@ -311,6 +321,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
 | `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
+| Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero | Set `daemon.scheduled_reboot_secs = 0` (the off switch); `sagemcom daemon config show` confirms it |
 | Daemon never reboots a dead modem | link gate is down (no non-link-local address) | The skip is correct; fix the local link. Check `daemon status` for the last step result |
 | `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | The daemon falls back to `~/.local/state/sagemcom/daemon.sock`; log in normally or set `control.socket_path` explicitly |
 | Service stops at logout | user-level service | `loginctl enable-linger "$USER"` (Linux); macOS has no exact equivalent without a root agent |

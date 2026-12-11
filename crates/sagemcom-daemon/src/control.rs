@@ -638,7 +638,10 @@ async fn post_reboot(
     };
     shared.record_last_reboot(at, RebootReason::Manual);
     match result {
-        Ok(()) => Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true})))),
+        Ok(()) => {
+            shared.defer_scheduled_reboot(now);
+            Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true}))))
+        }
         Err(error) => {
             tracing::error!(%error, "a manual reboot request failed; it is not retried");
             Err(ApiFailure::modem(format!(

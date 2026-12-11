@@ -195,7 +195,7 @@ a typed "catalog unavailable" error. This matches the existing decision:
 > `docs/LICENSING.md:18-21` — "**Do not bundle it** into this repo until a provenance/licensing
 > assessment clears it. The `paths` command's data asset is therefore a named exclusion pending
 > that assessment"
-> `docs/DESIGN.md:898-900` — "Until assessed, the asset is **not bundled**; `paths` returns a clear
+> `docs/DESIGN.md:908-910` — "Until assessed, the asset is **not bundled**; `paths` returns a clear
 > "catalog unavailable" error. If the assessment clears it, embed with `include_bytes!` and load
 > once."
 > `docs/PARITY.md:909` — "`gui_xpaths.json` / `paths` | `byte` row, provenance blocked | … If not
@@ -204,17 +204,17 @@ a typed "catalog unavailable" error. This matches the existing decision:
 
 Consequence for RT77 (`docs/epic-task-sheets/07-RE7-cli-read-surface.md:179-180`):
 
-- `commands` is unaffected. It walks the `clap` tree and needs no data asset (`docs/DESIGN.md:896-897`).
+- `commands` is unaffected. It walks the `clap` tree and needs no data asset (`docs/DESIGN.md:906-907`).
 - `paths` still exists, still appears in `commands`, and returns a typed error exit. No
   `include_bytes!`, no embedded blob, and the search test asserts the typed error instead of a
   result set. The parity row for `paths` (`docs/PARITY.md:346`) stays `unverified` and never claims
   `byte`.
-- The error's exit code is not invented here. `docs/DESIGN.md:860-871` lists codes 0–7 with no
+- The error's exit code is not invented here. `docs/DESIGN.md:870-881` lists codes 0–7 with no
   "catalog unavailable" row. RT77 must either map the typed error to the defined-but-unused code 1
-  (`docs/DESIGN.md:865`) or amend `docs/DESIGN.md` §12.3 in the same PR (change control,
+  (`docs/DESIGN.md:875`) or amend `docs/DESIGN.md` §12.3 in the same PR (change control,
   `docs/epic-task-sheets/00-RE0-walking-skeleton.md:455`).
 - Reversal cost is low: if an assessment clears the asset, RT77 swaps one loader seam to
-  `include_bytes!` and loads once, exactly as `docs/DESIGN.md:900` describes.
+  `include_bytes!` and loads once, exactly as `docs/DESIGN.md:910` describes.
 
 ## 5 Decision, blocking and owner
 

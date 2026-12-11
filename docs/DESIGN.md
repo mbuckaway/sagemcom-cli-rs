@@ -627,6 +627,7 @@ silently ignored.
 | `daemon.failure_threshold` | int | `5` | > 0 |
 | `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
 | `daemon.max_reboots_per_day` | int | `12` | > 0 |
+| `daemon.scheduled_reboot_secs` | int | `0` | 0..=2592000 (30 days); `0` disables the timer |
 | `daemon.interface` | string | `"auto"` | `"auto"` or an existing interface |
 | `modem.host` | string | required | non-empty |
 | `modem.port` | int | `80` | 1..=65535 |
@@ -679,7 +680,8 @@ on tick (polled only between cycles; a missed tick is coalesced, not queued):
 
 Rules that must not drift:
 
-1. A link-down cycle changes nothing. It is not a success and not a failure.
+1. A link-down cycle changes nothing in the ladder. It is not a success and not a failure; the
+   periodic timer (§10.3), when due, still fires.
 2. At most one failure per cycle, even if WAN and sites both fail.
 3. A modem TCP failure short-circuits steps 3 and 4.
 4. WAN `Unknown` (unknown path or unsupported firmware) does not count by itself. The site
@@ -731,6 +733,23 @@ same arithmetic over `u64` seconds, so the proof does not need a clock.
   so a policy state that is both cooling and at the cap reports `SkipCap`.
 - A failure recorded during the cooldown is logged and leaves the counter unchanged; the cooldown
   deadline is never extended.
+
+The periodic timer (`daemon.scheduled_reboot_secs` = `N`, `0` disables it) reboots the modem on its
+own schedule, independent of the ladder and the failure threshold. It is evaluated at the end of
+each scheduled check cycle, so a due deadline is only observed on the first cycle at or after it:
+with `interval_secs` > N the reboot happens on that next cycle, i.e. every `max(interval_secs, N)`
+seconds (rounded up to the next cycle when `N` is not a multiple of `interval_secs`). The first
+scheduled cycle arms the timer `N` seconds ahead, so it never fires at startup; a later cycle fires
+once when the deadline is due and then moves the deadline forward by `N`. The timer is independent
+of the ladder: it still fires after a link-down cycle or a cycle that aborted on a modem or WAN
+failure, because those paths only affect the failure counter. A cycle that needs re-login is the
+exception: it skips the timer and leaves the deadline in place, so the next healthy cycle fires it.
+A live `PUT /v1/config` change to the key re-arms the timer one interval from the next cycle. A
+scheduled reboot bypasses the threshold and the cooldown like a manual one, but it is recorded in
+the same rolling window and is still bounded by the 24 h cap; a cap refusal is logged and not
+retried. A scheduled cycle that already rebooted at the threshold only advances the timer, so one
+cycle never reboots twice. The status `last_reboot.reason` literal for a timer reboot is
+`scheduled`.
 
 The cap is **in-memory**: `reboot_times` is a `VecDeque` that is empty when the daemon process
 starts, so `max_reboots_per_day` bounds reboots **per daemon lifetime**, not across a restart.
@@ -874,7 +893,7 @@ Status response:
 `last_check` and `last_reboot` are `null` before the first cycle / first reboot. Timestamps are UTC
 RFC 3339 from a pure `std::time` helper (Howard Hinnant's days-to-civil algorithm, clamped to
 1970-01-01T00:00:00Z .. 9999-12-31T23:59:59Z); no `chrono`, no `time`. `last_reboot.reason` is
-`threshold` or `manual`, derived at the call site.
+`threshold`, `manual` or `scheduled`, derived at the call site.
 
 The step literals are fixed: `link` is `up|down`; `modem` is `ok|failed`; `wan` is
 `up|down|unknown|failed`; `sites` is `ok|failed|skipped`. `skipped` marks a step that did not run

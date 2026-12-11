@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use secrecy::ExposeSecret;
 
 use super::{
-    ConfigError, ConfigPatch, ControlPatch, DaemonConfig, InitError, LoadedConfig, Platform,
-    SecretError, default_config_path, default_env_file, default_socket_path, init_config,
-    load_config, load_secret, parse_patch, persist, resolve_config_path, template,
-    update_from_patch,
+    ConfigError, ConfigPatch, ControlPatch, DEFAULT_SCHEDULED_REBOOT_SECS, DaemonConfig, InitError,
+    LoadedConfig, MAX_SCHEDULED_REBOOT_SECS, Platform, SecretError, default_config_path,
+    default_env_file, default_socket_path, init_config, load_config, load_secret, parse_patch,
+    persist, resolve_config_path, template, update_from_patch,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -65,6 +65,7 @@ fn test_config_defaults_match_the_table() {
         config.daemon.failure_threshold,
         config.daemon.reboot_cooldown_secs,
         config.daemon.max_reboots_per_day,
+        config.daemon.scheduled_reboot_secs,
         config.daemon.interface.as_str(),
         config.modem.host.as_str(),
         config.modem.port,
@@ -81,6 +82,7 @@ fn test_config_defaults_match_the_table() {
             5,
             1800,
             12,
+            0,
             "auto",
             "",
             80,
@@ -272,6 +274,111 @@ fn test_config_cooldown_nonnegative_accepts_zero() -> Result<(), Box<dyn Error>>
     // Assert
     assert_eq!(result, Ok(()));
     Ok(())
+}
+
+#[test]
+fn test_config_scheduled_defaults_to_zero() {
+    // Arrange and act
+    let config = DaemonConfig::default();
+
+    // Assert — the timer is off unless the operator sets it.
+    assert_eq!(config.daemon.scheduled_reboot_secs, 0);
+    assert_eq!(DEFAULT_SCHEDULED_REBOOT_SECS, 0);
+}
+
+#[test]
+fn test_config_scheduled_nonnegative_rejects_negative() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.scheduled_reboot_secs = -1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_secs",
+            "must be in 0..=2592000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_scheduled_rejects_above_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — one second past the 30-day ceiling.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.scheduled_reboot_secs = MAX_SCHEDULED_REBOOT_SECS + 1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_secs",
+            "must be in 0..=2592000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_scheduled_accepts_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — the longest timer that the schema allows.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.scheduled_reboot_secs = MAX_SCHEDULED_REBOOT_SECS;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_scheduled_patch_applies() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that arms the periodic timer.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"scheduled_reboot_secs": 3600}}))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — only the timer moved.
+    assert_eq!(update.config.daemon.scheduled_reboot_secs, 3600);
+    assert_eq!(
+        update.config.daemon.interval_secs,
+        current.daemon.interval_secs
+    );
+    assert!(!update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_scheduled_template_has_commented_key() {
+    // Arrange
+    let config = DaemonConfig::default();
+
+    // Act
+    let text = template(&config);
+    let parsed = toml::from_str::<DaemonConfig>(&text).expect("the template parses");
+
+    // Assert — the documented comment and key round-trip to the defaults.
+    assert!(
+        text.contains("# Reboot the modem every N seconds; the timer is checked once per cycle,")
+    );
+    assert!(text.contains("# so the effective cadence is max(interval_secs, N). 0 disables it."));
+    assert!(text.contains("scheduled_reboot_secs = 0"));
+    assert_eq!(parsed, config);
 }
 
 #[test]
@@ -1808,7 +1915,6 @@ fn test_config_patch_each_field_moves_only_itself() -> Result<(), Box<dyn Error>
     } else {
         "lo"
     };
-
     let mut interval = current.clone();
     interval.daemon.interval_secs = 30;
     let mut timeout = current.clone();
@@ -1819,6 +1925,8 @@ fn test_config_patch_each_field_moves_only_itself() -> Result<(), Box<dyn Error>
     cooldown.daemon.reboot_cooldown_secs = 60;
     let mut cap = current.clone();
     cap.daemon.max_reboots_per_day = 4;
+    let mut sched = current.clone();
+    sched.daemon.scheduled_reboot_secs = 3600;
     let mut named_interface = current.clone();
     interface.clone_into(&mut named_interface.daemon.interface);
     let mut host = current.clone();
@@ -1829,13 +1937,13 @@ fn test_config_patch_each_field_moves_only_itself() -> Result<(), Box<dyn Error>
     "operator".clone_into(&mut user.modem.user);
     let mut sites = current.clone();
     sites.probes.sites = vec!["https://example.com".to_owned()];
-
     let cases = [
         (json!({"daemon": {"interval_secs": 30}}), interval),
         (json!({"daemon": {"probe_timeout_secs": 7}}), timeout),
         (json!({"daemon": {"failure_threshold": 3}}), threshold),
         (json!({"daemon": {"reboot_cooldown_secs": 60}}), cooldown),
         (json!({"daemon": {"max_reboots_per_day": 4}}), cap),
+        (json!({"daemon": {"scheduled_reboot_secs": 3600}}), sched),
         (json!({"daemon": {"interface": interface}}), named_interface),
         (json!({"modem": {"host": "192.168.1.2"}}), host),
         (json!({"modem": {"port": 8080}}), port),

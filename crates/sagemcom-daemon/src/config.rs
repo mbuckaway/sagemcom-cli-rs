@@ -37,6 +37,8 @@ pub const DEFAULT_FAILURE_THRESHOLD: i64 = 5;
 pub const DEFAULT_REBOOT_COOLDOWN_SECS: i64 = 1800;
 /// Set the default reboot cap for one daemon lifetime (`DESIGN.md` §10.1).
 pub const DEFAULT_MAX_REBOOTS_PER_DAY: i64 = 12;
+/// Set the default periodic-reboot interval; `0` disables it (`DESIGN.md` §10.1).
+pub const DEFAULT_SCHEDULED_REBOOT_SECS: i64 = 0;
 /// Select the first usable interface (`DESIGN.md` §10.4).
 pub const AUTO_INTERFACE: &str = "auto";
 /// Set the default modem port (`DESIGN.md` §10.1).
@@ -56,6 +58,8 @@ const MAX_SITES: usize = 16;
 const MAX_SITE_URL_LEN: usize = 2_048;
 /// Set the longest check interval in seconds; a longer wait cannot overflow.
 const MAX_INTERVAL_SECS: i64 = 86_400;
+/// Set the longest periodic-reboot interval in seconds, 30 days (`DESIGN.md` §10.1).
+const MAX_SCHEDULED_REBOOT_SECS: i64 = 2_592_000;
 
 /// Set the longest socket path that a Unix-domain address can hold on Linux.
 #[cfg(target_os = "linux")]
@@ -77,6 +81,7 @@ const FIELD_PROBE_TIMEOUT: &str = "daemon.probe_timeout_secs";
 const FIELD_THRESHOLD: &str = "daemon.failure_threshold";
 const FIELD_COOLDOWN: &str = "daemon.reboot_cooldown_secs";
 const FIELD_CAP: &str = "daemon.max_reboots_per_day";
+const FIELD_SCHEDULED: &str = "daemon.scheduled_reboot_secs";
 const FIELD_INTERFACE: &str = "daemon.interface";
 const FIELD_HOST: &str = "modem.host";
 const FIELD_PORT: &str = "modem.port";
@@ -121,6 +126,8 @@ pub struct DaemonSection {
     pub reboot_cooldown_secs: i64,
     /// Set the reboot cap for one daemon lifetime.
     pub max_reboots_per_day: i64,
+    /// Set the seconds between periodic reboots; `0` disables them.
+    pub scheduled_reboot_secs: i64,
     /// Set `"auto"` or one interface name.
     pub interface: String,
 }
@@ -180,6 +187,7 @@ struct DaemonPatch {
     failure_threshold: Option<i64>,
     reboot_cooldown_secs: Option<i64>,
     max_reboots_per_day: Option<i64>,
+    scheduled_reboot_secs: Option<i64>,
     interface: Option<String>,
 }
 
@@ -361,6 +369,7 @@ impl Default for DaemonSection {
             failure_threshold: DEFAULT_FAILURE_THRESHOLD,
             reboot_cooldown_secs: DEFAULT_REBOOT_COOLDOWN_SECS,
             max_reboots_per_day: DEFAULT_MAX_REBOOTS_PER_DAY,
+            scheduled_reboot_secs: DEFAULT_SCHEDULED_REBOOT_SECS,
             interface: AUTO_INTERFACE.to_owned(),
         }
     }
@@ -501,6 +510,7 @@ impl DaemonSection {
         require_positive(FIELD_THRESHOLD, self.failure_threshold)?;
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
         require_positive(FIELD_CAP, self.max_reboots_per_day)?;
+        require_scheduled(FIELD_SCHEDULED, self.scheduled_reboot_secs)?;
         self.validate_interface()
     }
 
@@ -595,6 +605,20 @@ fn require_non_negative(field: &'static str, value: i64) -> Result<(), ConfigErr
         return Ok(());
     }
     Err(invalid(field, "must be greater than or equal to 0"))
+}
+
+/// Require a periodic-reboot interval inside the disabled-to-30-day range.
+///
+/// Zero disables the timer, so it is the only accepted non-positive value. The
+/// upper bound keeps the timer's `Instant + interval` arithmetic in range.
+fn require_scheduled(field: &'static str, value: i64) -> Result<(), ConfigError> {
+    if (0..=MAX_SCHEDULED_REBOOT_SECS).contains(&value) {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        format!("must be in 0..={MAX_SCHEDULED_REBOOT_SECS}"),
+    ))
 }
 
 fn require_non_empty(
@@ -813,12 +837,13 @@ fn check_keys(
 /// Set the keys that the top-level patch accepts.
 const TOP_LEVEL_FIELDS: [&str; 4] = ["daemon", "modem", "probes", "control"];
 /// Set the keys that the `[daemon]` patch accepts.
-const DAEMON_FIELDS: [&str; 6] = [
+const DAEMON_FIELDS: [&str; 7] = [
     "interval_secs",
     "probe_timeout_secs",
     "failure_threshold",
     "reboot_cooldown_secs",
     "max_reboots_per_day",
+    "scheduled_reboot_secs",
     "interface",
 ];
 /// Set the keys that the `[modem]` patch accepts.
@@ -891,6 +916,9 @@ fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     }
     if let Some(value) = patch.max_reboots_per_day {
         target.max_reboots_per_day = value;
+    }
+    if let Some(value) = patch.scheduled_reboot_secs {
+        target.scheduled_reboot_secs = value;
     }
     if let Some(value) = &patch.interface {
         target.interface.clone_from(value);
@@ -1172,6 +1200,9 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
          reboot_cooldown_secs = {cooldown}\n\
          # Refuse more than this many reboots in one daemon lifetime.\n\
          max_reboots_per_day = {cap}\n\
+         # Reboot the modem every N seconds; the timer is checked once per cycle,\n\
+         # so the effective cadence is max(interval_secs, N). 0 disables it.\n\
+         scheduled_reboot_secs = {scheduled}\n\
          # Use \"auto\" to pick the first usable interface, or name one.\n\
          interface = {interface}\n\
          \n\
@@ -1192,6 +1223,7 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
         threshold = daemon.failure_threshold,
         cooldown = daemon.reboot_cooldown_secs,
         cap = daemon.max_reboots_per_day,
+        scheduled = daemon.scheduled_reboot_secs,
         interface = toml_string(&daemon.interface),
         host = toml_string(&modem.host),
         port = modem.port,

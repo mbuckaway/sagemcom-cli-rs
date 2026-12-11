@@ -39,6 +39,7 @@ fn base_config() -> DaemonConfig {
             failure_threshold: 5,
             reboot_cooldown_secs: 1800,
             max_reboots_per_day: 12,
+            scheduled_reboot_secs: 0,
             interface: AUTO_INTERFACE.to_owned(),
         },
         modem: ModemSection {
@@ -66,6 +67,7 @@ fn config_validate_never_panics() {
     config.daemon.failure_threshold = kani::any();
     config.daemon.reboot_cooldown_secs = kani::any();
     config.daemon.max_reboots_per_day = kani::any();
+    config.daemon.scheduled_reboot_secs = kani::any();
     config.modem.host = host;
     config.modem.port = kani::any();
     config.modem.user = user;

@@ -45,7 +45,7 @@ each one gates.
 | **Task** (`RTnn`) | An atomic unit for one writer agent, ≤~1 day, ≤~5 acceptance criteria, one parent phase. |
 | **Dev-step** | Red → Green → Refactor → validate. The Pulumi exception does not apply here (no infrastructure code). |
 | **Oracle** | One of the two pinned Python trees. Behaviour is read from the pin, never from memory. |
-| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (40 daemon self-spec rows). |
+| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (42 daemon self-spec rows). |
 | **RFR-n** | A port functional requirement in §4.0: the trace key from a task to one or more parity rows. |
 | **Operator-gated** | The live action is performed only by the human operator, never by an agent or CI. |
 | **Walking skeleton** | One job end-to-end through every layer it will ever cross, mocked at the network edge. |
@@ -81,7 +81,7 @@ exist for the operator; they are never executed by an agent.
 
 ### 1.4 Scope, exclusions, change control, and carried blockers
 
-**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 40 daemon self-spec rows
+**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 42 daemon self-spec rows
 (`PARITY.md` §6); the 70 CLI leaves and 10 groups; four encryption methods plus REST and
 `ApiMode::AUTO`; `cli.toml`/`daemon.toml`; the UDS control plane; user-level service packaging;
 macOS ARM and Linux ARM/x86.
@@ -177,6 +177,13 @@ and M10 is not reached while that blocker is open.
 Status advances only on a phase Exit gate; a task is `done` only when its acceptance is demonstrated
 in the PR that owns it and the parity row it cites is promoted in that same PR (`PARITY.md` §2.3, §8
 item 9).
+
+**Status (2026-12-11):** `daemon.scheduled_reboot_secs` (periodic reboot) was added after RE15 as an
+out-of-plan change: the key defaults to `0` (disabled) with range `0..=2592000`, and a non-zero value
+reboots the modem on its own timer, independent of the ladder, bypassing `reboot_cooldown_secs` but
+consuming the same `max_reboots_per_day` per-lifetime cap. It is traced by the widened RFR-66
+(config) and RFR-68 (policy) entries and promoted in `PARITY.md` §6.1/§6.3. No live reboot was
+issued; the tests use the recording fake and a paused clock.
 
 The kickoff register's `E0`–`E15` are `RE0`–`RE15` here; the `RE`/`RT`/`RFR` prefixes are the frozen
 port namespace (`docs/00-README.md` §ID namespace) and the source's own `E`/`T`/`FR` ids are never
@@ -689,9 +696,9 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-63` | `parse_json` trailing-comma retry | §4.5 `parse_json` | RT56 |
 | `RFR-64` | `rpc` primitive and reboot parameter override | §4.5 `rpc` | RT57 |
 | `RFR-65` | `get_many` chunking and failure behaviour | §4.5 `get_many` | RT56 |
-| `RFR-66` | `daemon.toml` schema, defaults, validation, secret source | §6.1 all 13 rows | RT95, RT96, RT100 |
+| `RFR-66` | `daemon.toml` schema, defaults, validation, secret source (including the periodic `scheduled_reboot_secs` key) | §6.1 all 14 rows | RT95, RT96, RT100 |
 | `RFR-67` | Ladder: link, modem, WAN, sites, one failure/cycle | §6.2 all 5 rows | RT97–RT103 |
-| `RFR-68` | Policy: threshold, cooldown, rolling cap, manual reboot, Kani | §6.3 all 5 rows | RT104, RT105, RT106, RT107, RT112 |
+| `RFR-68` | Policy: threshold, cooldown, rolling cap, manual reboot, scheduled timer, Kani | §6.3 all 6 rows | RT104, RT105, RT106, RT107, RT112 |
 | `RFR-69` | Control plane: UDS lifecycle, endpoints, error body | §6.4 all 8 rows | RT108–RT114 |
 | `RFR-70` | CLI `daemon` group (6 commands) | §6.5 all 6 rows | RT90–RT94 |
 | `RFR-71` | Service `init`/`install`/`uninstall` | §6.6 all 3 rows | RT115, RT116, RT117 |
@@ -713,14 +720,14 @@ The placement `OPEN:` is recorded in §1.4.
 | §4.4 output/redaction/exit/config/cache | 17 | RFR-31 – RFR-40 |
 | §4.5 raw-action primitives | 12 | RFR-60 – RFR-65 |
 | **Oracle total** | **156** | — |
-| §6.1 config | 13 | RFR-66 |
+| §6.1 config | 14 | RFR-66 |
 | §6.2 ladder | 5 | RFR-67 |
-| §6.3 policy | 5 | RFR-68 |
+| §6.3 policy | 6 | RFR-68 |
 | §6.4 control plane | 8 | RFR-69 |
 | §6.5 CLI daemon group | 6 | RFR-70 |
 | §6.6 service | 3 | RFR-71 |
-| **Daemon self-spec total** | **40** | — |
-| **Grand total** | **196** | 0 orphan rows |
+| **Daemon self-spec total** | **42** | — |
+| **Grand total** | **198** | 0 orphan rows |
 
 `RFR-0` and `RFR-72`–`RFR-74` are enablement/documentation traces with no parity row; they are
 deliberately non-oracle and are listed here so the “every RFR has a task” check is exact.
@@ -1773,7 +1780,7 @@ reboot transcript (M5/M9), and the parity audit (M9).
 **Sizing summary.** 16 epics, 34 phases, 127 tasks; 84 tasks are `PORT`, 28 are `TEST`, 6 are
 `INFRA`, and 9 are `DOC` (the per-task tags in §4 are authoritative). The API oracle is 1,315 LOC
 (924 code, 7 files); the CLI oracle is 2,281 LOC plus the 368 KB catalog; the daemon is new code with
-a 40-row self-spec. No task lists more than one module boundary, and no phase is horizontal.
+a 42-row self-spec. No task lists more than one module boundary, and no phase is horizontal.
 
 **Definition of plan-done.** M10 is reached only when: the gate is green on `main`; every oracle row
 is `match`/`fixed`/named exclusion; every daemon self-spec row is `match`; the operator has recorded
