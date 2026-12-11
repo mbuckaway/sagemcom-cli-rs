@@ -49,10 +49,15 @@ fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
 
 // ------------------------------------------------------- daemon config
 
+/// Build the positional `KEY VALUE` list of one `daemon config set` call.
+fn set_args(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
 #[test]
 fn test_daemon_config_patch_integer_key_is_a_number() {
     // Act
-    let patch = daemon_config_patch("daemon.interval_secs", "45");
+    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs", "45"]));
 
     // Assert
     assert_eq!(patch, Ok(json!({"daemon": {"interval_secs": 45}})));
@@ -61,7 +66,7 @@ fn test_daemon_config_patch_integer_key_is_a_number() {
 #[test]
 fn test_daemon_config_patch_scheduled_reboot_key_is_a_number() {
     // Act
-    let patch = daemon_config_patch("daemon.scheduled_reboot_secs", "3600");
+    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_secs", "3600"]));
 
     // Assert
     assert_eq!(
@@ -73,7 +78,7 @@ fn test_daemon_config_patch_scheduled_reboot_key_is_a_number() {
 #[test]
 fn test_daemon_config_patch_negative_integer_is_a_number() {
     // Act
-    let patch = daemon_config_patch("daemon.failure_threshold", "-1");
+    let patch = daemon_config_patch(&set_args(&["daemon.failure_threshold", "-1"]));
 
     // Assert
     assert_eq!(patch, Ok(json!({"daemon": {"failure_threshold": -1}})));
@@ -85,7 +90,7 @@ fn test_daemon_config_patch_max_integer_is_a_number() {
     let value = i64::MAX.to_string();
 
     // Act
-    let patch = daemon_config_patch("modem.port", &value);
+    let patch = daemon_config_patch(&set_args(&["modem.port", &value]));
 
     // Assert
     assert_eq!(patch, Ok(json!({"modem": {"port": i64::MAX}})));
@@ -94,7 +99,7 @@ fn test_daemon_config_patch_max_integer_is_a_number() {
 #[test]
 fn test_daemon_config_patch_integer_overflow_is_usage() {
     // Act
-    let patch = daemon_config_patch("modem.port", "9223372036854775808");
+    let patch = daemon_config_patch(&set_args(&["modem.port", "9223372036854775808"]));
 
     // Assert
     assert_eq!(
@@ -106,9 +111,121 @@ fn test_daemon_config_patch_integer_overflow_is_usage() {
 }
 
 #[test]
+fn test_daemon_config_patch_weekly_weekday_is_text() {
+    // Act
+    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_weekday", "Sat"]));
+
+    // Assert
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {"scheduled_reboot_weekday": "Sat"}}))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_weekly_time_is_text() {
+    // Act
+    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_time", "03:00"]));
+
+    // Assert
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {"scheduled_reboot_time": "03:00"}}))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_weekly_pair_is_one_section() {
+    // Act — both halves of the pair in one patch.
+    let patch = daemon_config_patch(&set_args(&[
+        "daemon.scheduled_reboot_weekday",
+        "Sat",
+        "daemon.scheduled_reboot_time",
+        "03:00",
+    ]));
+
+    // Assert — one `daemon` object carries both keys.
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {
+            "scheduled_reboot_weekday": "Sat",
+            "scheduled_reboot_time": "03:00",
+        }}))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_weekly_pair_clears_with_empty_values() {
+    // Act — empty values disable both halves in one patch.
+    let patch = daemon_config_patch(&set_args(&[
+        "daemon.scheduled_reboot_weekday",
+        "",
+        "daemon.scheduled_reboot_time",
+        "",
+    ]));
+
+    // Assert
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {
+            "scheduled_reboot_weekday": "",
+            "scheduled_reboot_time": "",
+        }}))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_two_sections_merge() {
+    // Act
+    let patch = daemon_config_patch(&set_args(&[
+        "daemon.interval_secs",
+        "45",
+        "modem.host",
+        "192.168.1.2",
+    ]));
+
+    // Assert — each pair lands in its own section.
+    assert_eq!(
+        patch,
+        Ok(json!({
+            "daemon": {"interval_secs": 45},
+            "modem": {"host": "192.168.1.2"},
+        }))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_odd_pairs_is_usage() {
+    // Act — a key without its value.
+    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs"]));
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "daemon config set takes one or more KEY VALUE pairs".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_daemon_config_patch_no_pairs_is_usage() {
+    // Act
+    let patch = daemon_config_patch(&[]);
+
+    // Assert
+    assert_eq!(
+        patch,
+        Err(CliError::Usage(
+            "daemon config set takes one or more KEY VALUE pairs".to_owned()
+        ))
+    );
+}
+
+#[test]
 fn test_daemon_config_patch_string_key_is_verbatim() {
     // Act
-    let patch = daemon_config_patch("modem.host", "a=b,c");
+    let patch = daemon_config_patch(&set_args(&["modem.host", "a=b,c"]));
 
     // Assert
     assert_eq!(patch, Ok(json!({"modem": {"host": "a=b,c"}})));
@@ -117,7 +234,7 @@ fn test_daemon_config_patch_string_key_is_verbatim() {
 #[test]
 fn test_daemon_config_patch_sites_key_is_a_list() {
     // Act
-    let patch = daemon_config_patch("probes.sites", "a,b,c");
+    let patch = daemon_config_patch(&set_args(&["probes.sites", "a,b,c"]));
 
     // Assert
     assert_eq!(patch, Ok(json!({"probes": {"sites": ["a", "b", "c"]}})));
@@ -126,7 +243,7 @@ fn test_daemon_config_patch_sites_key_is_a_list() {
 #[test]
 fn test_daemon_config_patch_unknown_key_is_usage() {
     // Act
-    let patch = daemon_config_patch("daemon.nope", "1");
+    let patch = daemon_config_patch(&set_args(&["daemon.nope", "1"]));
 
     // Assert
     assert_eq!(
@@ -140,7 +257,7 @@ fn test_daemon_config_patch_unknown_key_is_usage() {
 #[test]
 fn test_daemon_config_patch_key_without_section_is_usage() {
     // Act
-    let patch = daemon_config_patch("interval_secs", "1");
+    let patch = daemon_config_patch(&set_args(&["interval_secs", "1"]));
 
     // Assert
     assert_eq!(
@@ -154,7 +271,7 @@ fn test_daemon_config_patch_key_without_section_is_usage() {
 #[test]
 fn test_daemon_config_patch_non_integer_is_usage() {
     // Act
-    let patch = daemon_config_patch("daemon.interval_secs", "soon");
+    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs", "soon"]));
 
     // Assert
     assert_eq!(
@@ -168,7 +285,7 @@ fn test_daemon_config_patch_non_integer_is_usage() {
 #[test]
 fn test_daemon_config_patch_empty_site_is_usage() {
     // Act
-    let patch = daemon_config_patch("probes.sites", "a,,b");
+    let patch = daemon_config_patch(&set_args(&["probes.sites", "a,,b"]));
 
     // Assert
     assert_eq!(
@@ -182,7 +299,7 @@ fn test_daemon_config_patch_empty_site_is_usage() {
 #[test]
 fn test_daemon_config_patch_empty_sites_is_usage() {
     // Act
-    let patch = daemon_config_patch("probes.sites", "");
+    let patch = daemon_config_patch(&set_args(&["probes.sites", ""]));
 
     // Assert
     assert_eq!(

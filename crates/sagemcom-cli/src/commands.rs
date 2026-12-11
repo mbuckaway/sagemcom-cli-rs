@@ -4596,13 +4596,15 @@ enum DaemonValueKind {
 ///
 /// The daemon owns the schema and validates the values. This table covers the
 /// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
-const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 12] = [
+const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 14] = [
     ("daemon", "interval_secs", DaemonValueKind::Integer),
     ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
     ("daemon", "failure_threshold", DaemonValueKind::Integer),
     ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
     ("daemon", "max_reboots_per_run", DaemonValueKind::Integer),
     ("daemon", "scheduled_reboot_secs", DaemonValueKind::Integer),
+    ("daemon", "scheduled_reboot_weekday", DaemonValueKind::Text),
+    ("daemon", "scheduled_reboot_time", DaemonValueKind::Text),
     ("daemon", "interface", DaemonValueKind::Text),
     ("probes", "sites", DaemonValueKind::List),
     ("modem", "host", DaemonValueKind::Text),
@@ -4639,28 +4641,31 @@ pub(crate) async fn run_daemon_config_show(
     render_daemon_object(value, context)
 }
 
-/// Hold one `daemon config set` key and value.
+/// Hold the `daemon config set` positional `KEY VALUE` pairs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DaemonSetArgs<'a> {
-    /// Set the dotted key.
-    pub(crate) key: &'a str,
-    /// Set the new value.
-    pub(crate) value: &'a str,
+    /// Set the alternating keys and values.
+    pub(crate) pairs: &'a [String],
 }
 
 /// Run `daemon config set`.
 ///
+/// One invocation carries one or more `KEY VALUE` pairs and sends exactly one
+/// merged `PUT /v1/config`, so a pair that validates only together, such as
+/// `daemon.scheduled_reboot_weekday` with `daemon.scheduled_reboot_time`, can
+/// move in one request.
+///
 /// # Errors
 ///
-/// Return [`CliError::Usage`] for a key outside the schema or a value that
-/// fails its coercion, then the discovery, transport, response, malformed or
-/// pipeline error.
+/// Return [`CliError::Usage`] for an odd pair count, a key outside the schema
+/// or a value that fails its coercion, then the discovery, transport, response,
+/// malformed or pipeline error.
 pub(crate) async fn run_daemon_config_set(
     context: &RunContext<'_>,
     socket: Option<&Path>,
     set: DaemonSetArgs<'_>,
 ) -> Result<RunOutput, CliError> {
-    let patch = daemon_config_patch(set.key, set.value)?;
+    let patch = daemon_config_patch(set.pairs)?;
     let client = daemon_client(context, socket)?;
     let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
     render_daemon_object(response, context)
@@ -4777,27 +4782,44 @@ pub(crate) async fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
     }
 }
 
-/// Build the one-key `/v1/config` body from one dotted key and value.
+/// Build the merged `/v1/config` body from one or more `KEY VALUE` pairs.
+///
+/// The pairs are alternating keys and values. A value coerces by its key's
+/// kind, and two pairs in the same section land in one object, so the daemon
+/// sees the whole patch and validates its fields together.
 ///
 /// # Errors
 ///
-/// Return [`CliError::Usage`] when the key is outside the `daemon.toml` schema
-/// or the value fails the key's coercion.
-fn daemon_config_patch(key: &str, value: &str) -> Result<Value, CliError> {
-    let (section, field) = key
-        .split_once('.')
-        .ok_or_else(|| CliError::Usage(format!("daemon config key must be section.key: {key}")))?;
-    let Some((_, _, kind)) = DAEMON_CONFIG_KEYS
-        .iter()
-        .find(|(known_section, known_field, _)| *known_section == section && *known_field == field)
-    else {
-        return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
-    };
-    let coerced = daemon_config_value(key, *kind, value)?;
-    let mut section_value = Map::new();
-    section_value.insert(field.to_owned(), coerced);
+/// Return [`CliError::Usage`] when the pairs are empty or odd, a key is outside
+/// the `daemon.toml` schema, or a value fails the key's coercion.
+fn daemon_config_patch(pairs: &[String]) -> Result<Value, CliError> {
+    if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
+        return Err(CliError::Usage(
+            "daemon config set takes one or more KEY VALUE pairs".to_owned(),
+        ));
+    }
     let mut patch = Map::new();
-    patch.insert(section.to_owned(), Value::Object(section_value));
+    for [key, value] in pairs.as_chunks::<2>().0 {
+        let (section, field) = key.split_once('.').ok_or_else(|| {
+            CliError::Usage(format!("daemon config key must be section.key: {key}"))
+        })?;
+        let Some((_, _, kind)) =
+            DAEMON_CONFIG_KEYS
+                .iter()
+                .find(|(known_section, known_field, _)| {
+                    *known_section == section && *known_field == field
+                })
+        else {
+            return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
+        };
+        let coerced = daemon_config_value(key, *kind, value)?;
+        let section_value = patch
+            .entry(section.to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(fields) = section_value {
+            fields.insert(field.to_owned(), coerced);
+        }
+    }
     Ok(Value::Object(patch))
 }
 

@@ -228,6 +228,9 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
         .build()?;
     let modem = runtime.block_on(FakeModem::start())?;
     let url = modem.url();
+    // Isolate HOME: a developer's `~/.config/sagemcom/.env` must not supply the
+    // password this test asserts is missing.
+    let home = tempfile::TempDir::new()?;
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .args([
@@ -236,6 +239,8 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
             "get",
             "Device/DeviceInfo/SerialNumber",
         ])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
         .env_remove("SAGEMCOM_PASSWORD")
         .env_remove("SAGEMCOM_PW")
         .env_remove("SALTROUTER_PASSWORD")

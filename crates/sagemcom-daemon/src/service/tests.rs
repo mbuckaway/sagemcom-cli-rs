@@ -1061,16 +1061,17 @@ fn test_service_start_macos_not_loaded_bootstraps() -> Result<(), Box<dyn Error>
     // Act
     let report = start(Platform::MacOs, &env, &run)?;
 
-    // Assert
+    // Assert — bootstrap takes a domain and the plist path, not a service target.
     let uid = fs::metadata(&home)?.uid();
-    let service = format!("gui/{uid}/ca.buckaway.sagemcom-daemon");
+    let domain = format!("gui/{uid}");
+    let service = format!("{domain}/ca.buckaway.sagemcom-daemon");
     let target = path_string(&plist);
     assert_eq!(report.service, "ca.buckaway.sagemcom-daemon");
     assert_eq!(
         calls.borrow().clone(),
         vec![
             owned(&["launchctl", "print", &service]),
-            owned(&["launchctl", "bootstrap", &service, &target]),
+            owned(&["launchctl", "bootstrap", &domain, &target]),
         ]
     );
     Ok(())

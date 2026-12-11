@@ -25,6 +25,11 @@ max_reboots_per_run = 12
 # Reboot the modem every N seconds; the timer is checked once per cycle,
 # so the effective cadence is max(interval_secs, N). Range 0..=2592000; 0 disables it.
 scheduled_reboot_secs = 0
+# Or reboot weekly at a local weekday and time instead of the N-second timer.
+# Set both keys or leave both empty; a set pair requires scheduled_reboot_secs = 0.
+# Weekday is mon..sun or a full English name (case-insensitive); time is strict HH:MM.
+# scheduled_reboot_weekday = "Sat"
+# scheduled_reboot_time = "03:00"
 # Use "auto" to pick the first usable interface, or name one.
 interface = "auto"
 

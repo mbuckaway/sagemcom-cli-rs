@@ -53,19 +53,31 @@ fn valid_config(dir: &Path) -> DaemonConfig {
     config
 }
 
+/// Build a valid config with the weekly weekday and time set.
+fn weekly_config(dir: &Path, weekday: &str, time: &str) -> DaemonConfig {
+    let mut config = valid_config(dir);
+    config.daemon.scheduled_reboot_weekday = weekday.to_owned();
+    config.daemon.scheduled_reboot_time = time.to_owned();
+    config
+}
+
 #[test]
 fn test_config_defaults_match_the_table() {
     // Arrange
     let config = DaemonConfig::default();
 
     // Act
-    let actual = (
+    let values = (
         config.daemon.interval_secs,
         config.daemon.probe_timeout_secs,
         config.daemon.failure_threshold,
         config.daemon.reboot_cooldown_secs,
         config.daemon.max_reboots_per_run,
         config.daemon.scheduled_reboot_secs,
+    );
+    let text = (
+        config.daemon.scheduled_reboot_weekday.as_str(),
+        config.daemon.scheduled_reboot_time.as_str(),
         config.daemon.interface.as_str(),
         config.modem.host.as_str(),
         config.modem.port,
@@ -74,15 +86,12 @@ fn test_config_defaults_match_the_table() {
     );
 
     // Assert
+    assert_eq!(values, (60, 5, 5, 1800, 12, 0));
     assert_eq!(
-        actual,
+        text,
         (
-            60,
-            5,
-            5,
-            1800,
-            12,
-            0,
+            "",
+            "",
             "auto",
             "",
             80,
@@ -379,6 +388,280 @@ fn test_config_scheduled_template_has_commented_key() {
     assert!(text.contains("# so the effective cadence is max(interval_secs, N). 0 disables it."));
     assert!(text.contains("scheduled_reboot_secs = 0"));
     assert_eq!(parsed, config);
+}
+
+#[test]
+fn test_config_weekly_weekday_without_time_is_invalid() -> Result<(), Box<dyn Error>> {
+    // Arrange — only the weekday is set.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "");
+
+    // Act
+    let result = config.validate();
+
+    // Assert — the error names the missing time.
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_time",
+            "must be set with daemon.scheduled_reboot_weekday"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_time_without_weekday_is_invalid() -> Result<(), Box<dyn Error>> {
+    // Arrange — only the time is set.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert — the error names the missing weekday.
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_weekday",
+            "must be set with daemon.scheduled_reboot_time"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_accepts_abbreviated_weekday() -> Result<(), Box<dyn Error>> {
+    // Arrange — a three-letter weekday.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_accepts_full_weekday() -> Result<(), Box<dyn Error>> {
+    // Arrange — a full English weekday in lower case.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "saturday", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_weekday_is_case_insensitive() -> Result<(), Box<dyn Error>> {
+    // Arrange — an upper-case weekday.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "SAT", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_rejects_unknown_weekday() -> Result<(), Box<dyn Error>> {
+    // Arrange — a word that names no weekday.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "someday", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_weekday",
+            "must be mon..sun or a full English weekday name, not \"someday\""
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_accepts_zero_padded_time() -> Result<(), Box<dyn Error>> {
+    // Arrange — the strict two-digit hour form.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_rejects_single_digit_hour() -> Result<(), Box<dyn Error>> {
+    // Arrange — the strict form rejects a one-digit hour.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "3:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_time",
+            "must be HH:MM in 00:00..=23:59, not \"3:00\""
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_rejects_hour_24() -> Result<(), Box<dyn Error>> {
+    // Arrange — the hour range ends at 23.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "24:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_time",
+            "must be HH:MM in 00:00..=23:59, not \"24:00\""
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_rejects_minute_60() -> Result<(), Box<dyn Error>> {
+    // Arrange — the minute range ends at 59.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "03:60");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_time",
+            "must be HH:MM in 00:00..=23:59, not \"03:60\""
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_rejects_interval_with_weekly_schedule() -> Result<(), Box<dyn Error>> {
+    // Arrange — both reboot timers would fire.
+    let dir = TempDir::new()?;
+    let mut config = weekly_config(dir.path(), "Sat", "03:00");
+    config.daemon.scheduled_reboot_secs = 3_600;
+
+    // Act
+    let result = config.validate();
+
+    // Assert — one configuration must not name two timers.
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.scheduled_reboot_secs",
+            "must be 0 when daemon.scheduled_reboot_weekday and daemon.scheduled_reboot_time are set"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_accepts_weekly_with_zero_interval() -> Result<(), Box<dyn Error>> {
+    // Arrange — the weekly timer replaces the disabled seconds timer.
+    let dir = TempDir::new()?;
+    let config = weekly_config(dir.path(), "Sat", "03:00");
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_patch_applies_both_keys() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that arms the weekly schedule.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({
+        "daemon": {"scheduled_reboot_weekday": "Sat", "scheduled_reboot_time": "03:00"}
+    }))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert
+    assert_eq!(update.config.daemon.scheduled_reboot_weekday, "Sat");
+    assert_eq!(update.config.daemon.scheduled_reboot_time, "03:00");
+    assert_eq!(
+        update.config.daemon.scheduled_reboot_secs,
+        current.daemon.scheduled_reboot_secs
+    );
+    assert!(!update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_weekly_template_has_commented_keys() {
+    // Arrange
+    let mut config = DaemonConfig::default();
+    config.daemon.scheduled_reboot_weekday = "Sat".to_owned();
+    config.daemon.scheduled_reboot_time = "03:00".to_owned();
+
+    // Act
+    let text = template(&config);
+    let parsed = toml::from_str::<DaemonConfig>(&text).expect("the template parses");
+
+    // Assert — both commented keys round-trip.
+    assert!(text.contains("scheduled_reboot_weekday = \"Sat\""));
+    assert!(text.contains("scheduled_reboot_time = \"03:00\""));
+    assert_eq!(parsed, config);
+}
+
+#[test]
+fn test_config_weekly_changed_fields_names_both_keys() -> Result<(), Box<dyn Error>> {
+    // Arrange — one update that arms both weekly keys.
+    let dir = TempDir::new()?;
+    let base = valid_config(dir.path());
+    let mut updated = base.clone();
+    updated.daemon.scheduled_reboot_weekday = "Sat".to_owned();
+    updated.daemon.scheduled_reboot_time = "03:00".to_owned();
+
+    // Act
+    let fields = changed_fields(&base, &updated);
+
+    // Assert
+    assert_eq!(
+        fields,
+        vec![
+            "daemon.scheduled_reboot_weekday",
+            "daemon.scheduled_reboot_time"
+        ]
+    );
+    Ok(())
 }
 
 #[test]
@@ -1800,6 +2083,25 @@ fn test_config_patch_invalid_value_names_the_field() -> Result<(), Box<dyn Error
     // Assert — the whole-config validation names the field.
     assert_eq!(error.field.as_deref(), Some("daemon.interval_secs"));
     assert_eq!(error.message, "must be in 1..=86400");
+    Ok(())
+}
+
+#[test]
+fn test_config_patch_weekday_alone_is_rejected() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that arms only half of the weekly pair.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"scheduled_reboot_weekday": "Sat"}}))?;
+
+    // Act
+    let error = update_from_patch(&current, &patch).expect_err("a half pair is rejected");
+
+    // Assert — the merged configuration names the missing half.
+    assert_eq!(error.field.as_deref(), Some("daemon.scheduled_reboot_time"));
+    assert_eq!(
+        error.message,
+        "must be set with daemon.scheduled_reboot_weekday"
+    );
     Ok(())
 }
 
