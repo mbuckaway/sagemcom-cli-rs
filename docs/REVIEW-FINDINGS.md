@@ -325,3 +325,27 @@ negative CI runs. Dispositions:
   entry at that tag. Both are recorded in the runbook.
 - The local `cargo audit` failed once on a malformed `~/.cargo/advisory-db` cache; the CI
   `supply-chain` job is green, and the local fix is to refetch the cache.
+
+### Live reboot acceptance (2026-12-11, `v0.9.0-rc.1`)
+
+Candidate: `01cf9e1` (`v0.9.0-rc.1`), operator onsite. The first run used the notarized rc1 binary
+from the published pkg; the fixes were then re-tested with the local release build from this branch.
+
+Result: **PASS**. One reboot request per run (`system reboot --yes` returns `XMO_RESET_ERR`; the link
+drops by design and is never retried). Final run: the modem dropped 26 s after the request, answered
+HTTP again 123 s in, WAN reported `UP` 28 s after that, `RebootCount` went 6 → 7, `UpTime` was
+112 s, and the internet probe returned `204`.
+
+Defects found and fixed:
+
+- `sagemcom login` restored the cached session and posted a login that still carried it; after a
+  reboot the modem rejected it (`XMO_INVALID_SESSION_ERR` / no session id). `login` now calls
+  `Client::forget_session()` first; `--no-cache login` was already green.
+- The wrapper polled `login` with that stale cache and parsed lowercase `reboot_count`/`up_time`, so
+  it never saw recovery and printed empty values. It now proves the reboot actually dropped the link
+  (poll until the first failure), then waits for HTTP to answer (every 2 s), then for
+  `wan.status == UP` (every 5 s), then reads the post-state with a short retry for a transient
+  `WAN reply has no interface`.
+
+Scope: this acceptance arms `LIVE_ACCEPTANCE_SHA` for `01cf9e1` (the rc1 candidate). A final `0.9.0`
+tag on a different commit needs its own run on that exact commit.
