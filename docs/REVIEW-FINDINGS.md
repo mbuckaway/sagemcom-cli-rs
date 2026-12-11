@@ -374,3 +374,26 @@ Scope: this arms `LIVE_ACCEPTANCE_SHA` for `391317c`, the v1.0.0 tag commit.
 - The armhf deb installed and ran (`sagemcom 1.0.0`-line build for rc2; `0.9.0-rc.2` shown) on
   `mark@octopi.local` (Armbian jammy, armv7l, glibc 2.35) and purged cleanly.
 - The Homebrew cask on `main` records `1.0.0` with the release pkg's real `sha256`.
+
+### Live reboot acceptance (2026-12-11, `v1.1.0`)
+
+Candidate: `3e76874` (`v1.1.0`), operator onsite. Ran
+`scripts/operator/reboot-acceptance.sh --i-am-the-operator` with the local 1.1.0 release build
+(`SAGEMCOM_HOST=192.168.2.1`, `SAGEMCOM_USER=admin`, password from the env).
+
+Result: **PASS**. One reboot request (`system reboot --yes` returned a transport timeout; the link
+drops by design and is never retried). Pre-state `RebootCount=11`, `UpTime=2951 s`; the modem
+dropped 32 s after the request, answered HTTP again 131 s in, WAN reported `UP` 26 s after that,
+and the post-state was `RebootCount=12`, `UpTime=117 s`, `wan=UP`, probe `204`.
+
+Scope: this arms `LIVE_ACCEPTANCE_SHA` for `3e76874`, the v1.1.0 tag commit.
+
+### Delivery verification (2026-12-11, `v1.1.0`)
+
+- GitHub release `v1.1.0` (final) published `sagemcom-1.1.0.pkg`/`.dmg` and
+  `sagemcom_1.1.0_{amd64,arm64,armhf}.deb` with `SHA256SUMS`/`SHA256SUMS.minisig`; the release run
+  (including the armhf cross-build) finished green.
+- The Homebrew cask on `main` records `1.1.0` with the release pkg's real `sha256`
+  (`beff0456…e47d84`, matching the published `SHA256SUMS`).
+- The 1.1.0 pkg was installed on `markhomemac`; `sagemcom --version` and `sagemcom-daemon
+  --version` both report `1.1.0`.
