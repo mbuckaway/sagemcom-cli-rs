@@ -1,2 +1,7 @@
 # Neither binary ships a manual page.
 sagemcom: no-manual-page
+
+# The package is native (the version has no Debian revision), and cargo-deb
+# installs the changelog at the fixed changelog.Debian.gz path. The content is
+# a valid changelog; only the file name differs from the native-package rule.
+sagemcom: wrong-name-for-changelog-of-native-package
