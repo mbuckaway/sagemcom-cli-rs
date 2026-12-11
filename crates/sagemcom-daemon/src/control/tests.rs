@@ -30,6 +30,7 @@ use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::probes::{LinkStatus, ProbeError, Probes};
 use crate::state::{CycleOrigin, RebootReason, Shared, check_body, policy_config};
+use crate::test_util::capture_logs;
 
 /// Select the WAN result that one fake client reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -153,12 +154,26 @@ fn shared(client: FakeClient, probes: FakeProbes) -> Arc<Shared> {
 
 /// Build one shared runtime with an explicit configuration.
 fn shared_with(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> Arc<Shared> {
+    shared_with_path(client, probes, config, PathBuf::new())
+}
+
+/// Build one shared runtime with an explicit configuration path.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the four startup inputs of one shared runtime are the whole input"
+)]
+fn shared_with_path(
+    client: FakeClient,
+    probes: FakeProbes,
+    config: DaemonConfig,
+    path: PathBuf,
+) -> Arc<Shared> {
     let (shutdown, _receiver) = watch::channel(false);
     Arc::new(Shared::new(
         Box::new(client),
         Box::new(probes),
         config,
-        PathBuf::new(),
+        path,
         shutdown,
     ))
 }
@@ -645,6 +660,32 @@ async fn control_reboot_one_call() {
     assert_eq!(last.reason, RebootReason::Manual);
 }
 
+#[tokio::test(start_paused = true)]
+async fn control_reboot_defers_the_scheduled_timer() {
+    // Arrange — a due slot and a 60-second scheduled interval.
+    let client = FakeClient::default();
+    let mut config = config();
+    config.daemon.scheduled_reboot_secs = 60;
+    let shared = shared_with(client, FakeProbes::up(), config);
+    let now = Instant::now();
+    *shared.scheduled_next() = Some(now);
+
+    // Act
+    let (status, _body) = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect("an allowed reboot is accepted");
+
+    // Assert — a successful manual reboot moves the timer one interval on.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(now + Duration::from_secs(60))
+    );
+}
+
 #[tokio::test]
 async fn control_reboot_modem_failure_502() {
     // Arrange — a modem whose reboot call fails.
@@ -737,5 +778,131 @@ async fn test_put_config_without_a_path_is_500() {
         failure.message().contains("no configuration path"),
         "message: {}",
         failure.message()
+    );
+}
+
+#[tokio::test]
+async fn control_check_logs_requested_finished_and_summary() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let Json(_body) = post_check(State(shared))
+        .await
+        .expect("a passing cycle is a 200");
+
+    // Assert — the request, the finish and exactly one cycle summary are logged.
+    let text = capture.text();
+    assert!(
+        text.contains("a manual check was requested"),
+        "the request is logged: {text}"
+    );
+    assert!(
+        text.contains("the manual check finished"),
+        "the finish is logged: {text}"
+    );
+    assert_eq!(
+        text.matches("the cycle finished").count(),
+        1,
+        "one manual cycle logs one summary: {text}"
+    );
+    assert!(text.contains("origin=manual"), "manual origin: {text}");
+}
+
+#[tokio::test]
+async fn control_reboot_logs_accepted() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let (status, _body) = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: true })))
+        .await
+        .expect("an allowed reboot is accepted");
+
+    // Assert — the accepted outcome and the manual reason are logged.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let text = capture.text();
+    assert!(
+        text.contains("the manual reboot was accepted"),
+        "the acceptance is logged: {text}"
+    );
+    assert!(
+        text.contains("outcome=accepted"),
+        "the accepted outcome: {text}"
+    );
+    assert!(text.contains("reason=manual"), "the manual reason: {text}");
+}
+
+#[tokio::test]
+async fn control_reboot_logs_refused_confirm() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let failure = post_reboot(State(shared), Ok(Json(RebootRequest { confirm: false })))
+        .await
+        .expect_err("a reboot without confirm is refused");
+
+    // Assert — a 400 refusal logs the refused outcome and the validation reason.
+    assert_eq!(failure.status(), StatusCode::BAD_REQUEST);
+    let text = capture.text();
+    assert!(
+        text.contains("the manual reboot was refused"),
+        "the refusal is logged: {text}"
+    );
+    assert!(
+        text.contains("outcome=refused"),
+        "the refused outcome: {text}"
+    );
+    assert!(text.contains("reason=validation"), "the 400 reason: {text}");
+}
+
+#[tokio::test]
+async fn control_stop_logs_requested() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+
+    // Act
+    let _body = post_stop(State(shared)).await;
+
+    // Assert
+    let text = capture.text();
+    assert!(
+        text.contains("a stop was requested"),
+        "the stop request is logged: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_put_config_logs_changed_field_names_not_values() {
+    // Arrange — a private socket parent and a writable configuration path.
+    let (capture, _guard) = capture_logs();
+    let dir = private_dir();
+    let mut config = config();
+    config.control.socket_path = dir.path().join("control.sock");
+    let config_path = dir.path().join("daemon.toml");
+    let shared = shared_with_path(FakeClient::default(), FakeProbes::up(), config, config_path);
+
+    // Act
+    let Json(_body) = put_config(
+        State(shared),
+        Ok(Json(json!({"modem": {"user": "operator-secret"}}))),
+    )
+    .await
+    .expect("the patch is valid and persists");
+
+    // Assert — the field name is logged, and no value reaches the log.
+    let text = capture.text();
+    assert!(
+        text.contains("modem.user"),
+        "the changed field name is logged: {text}"
+    );
+    assert!(
+        !text.contains("operator-secret"),
+        "the changed value must not be logged: {text}"
     );
 }

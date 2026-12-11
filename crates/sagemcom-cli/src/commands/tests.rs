@@ -59,6 +59,18 @@ fn test_daemon_config_patch_integer_key_is_a_number() {
 }
 
 #[test]
+fn test_daemon_config_patch_scheduled_reboot_key_is_a_number() {
+    // Act
+    let patch = daemon_config_patch("daemon.scheduled_reboot_secs", "3600");
+
+    // Assert
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {"scheduled_reboot_secs": 3600}}))
+    );
+}
+
+#[test]
 fn test_daemon_config_patch_negative_integer_is_a_number() {
     // Act
     let patch = daemon_config_patch("daemon.failure_threshold", "-1");

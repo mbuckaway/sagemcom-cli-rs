@@ -97,12 +97,36 @@ impl Policy {
     /// A manual reboot bypasses the threshold and the cooldown, but it is
     /// still recorded and still refused at the cap (`DESIGN.md` §10.2-§10.3).
     pub fn request_manual(&mut self, now: Instant, cfg: &PolicyConfig) -> bool {
-        self.prune(now);
-        if self.reboot_count(now) >= cap_count(cfg) {
+        let accepted = self.request_bypassing_gate(now, cfg);
+        if !accepted {
             tracing::warn!(
                 max_reboots = cfg.max_reboots,
                 "a manual reboot is refused by the rolling cap"
             );
+        }
+        accepted
+    }
+
+    /// Record one periodic reboot unless the rolling cap refuses it.
+    ///
+    /// The periodic timer bypasses the threshold and the cooldown like a manual
+    /// reboot, and it is recorded in the same window and refused at the cap
+    /// (`DESIGN.md` §10.3). A refusal is logged.
+    pub fn request_scheduled(&mut self, now: Instant, cfg: &PolicyConfig) -> bool {
+        let accepted = self.request_bypassing_gate(now, cfg);
+        if !accepted {
+            tracing::warn!(
+                max_reboots = cfg.max_reboots,
+                "a scheduled reboot is refused by the rolling cap"
+            );
+        }
+        accepted
+    }
+
+    /// Record one reboot that ignores the threshold and the cooldown.
+    fn request_bypassing_gate(&mut self, now: Instant, cfg: &PolicyConfig) -> bool {
+        self.prune(now);
+        if self.reboot_count(now) >= cap_count(cfg) {
             return false;
         }
         self.reboot_times.push_back(now);

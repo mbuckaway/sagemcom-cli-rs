@@ -1,6 +1,6 @@
 # Runbook — install and remove the `sagemcom-daemon` service
 
-**Status:** implemented (RE13). `init`, `install` and `uninstall` exist, the monitor loop is
+**Status:** implemented (RE13). `init`, `install`, `start` and `uninstall` exist, the monitor loop is
 implemented (RE11), and the templates ship under `packaging/`. The operator acceptance on macOS ARM
 and Linux is still pending; see §10, which carries the blocker.
 
@@ -47,13 +47,13 @@ the modem.
 |---|---|---|
 | CLI binary | `/usr/local/bin/sagemcom` | `/usr/bin/sagemcom` |
 | Daemon binary | `/usr/local/bin/sagemcom-daemon` | `/usr/bin/sagemcom-daemon` |
-| LaunchAgent template | `/usr/local/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in` | — |
+| LaunchAgent template | `/usr/local/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in` | — |
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
 | Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
 | Secret | `~/.config/sagemcom/.env` (0600) | `~/.config/sagemcom/.env` (0600) |
 | Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600), else `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
-| Service file | `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
-| Logs | `~/Library/Logs/sagemcom-daemon.log` / `.err.log` (0600) | journald (`journalctl --user -u sagemcom-daemon`) |
+| Service file | `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
+| Logs | `~/Library/Logs/sagemcom-daemon.log` (0600, rotating: `.log` + `.1`–`.4`, 10 MiB each) and `.err.log` for launchd stderr | journald (`journalctl --user -u sagemcom-daemon`); no file by default |
 
 Config is 0644 (it holds no secret). `.env` is 0600. The socket is 0600 and is same-user only; there
 is no token because there is no new trust boundary (`ARCHITECTURE.md` ADR/§8.3).
@@ -64,7 +64,17 @@ is no token because there is no new trust boundary (`ARCHITECTURE.md` ADR/§8.3)
 
 ### 2.1 Install the binaries
 
-From the release `.pkg`:
+Through the Homebrew cask (the supported update path):
+
+```sh
+brew tap mbuckaway/sagemcom-cli-rs https://github.com/mbuckaway/sagemcom-cli-rs
+brew trust mbuckaway/sagemcom-cli-rs
+brew install --cask sagemcom
+sagemcom --version
+sagemcom-daemon --version
+```
+
+From the release `.pkg` directly:
 
 ```sh
 V=0.1.0
@@ -107,12 +117,15 @@ loudly instead of being ignored. Defaults are the operating values until you cha
 | `daemon.probe_timeout_secs` | `5` |
 | `daemon.failure_threshold` | `5` |
 | `daemon.reboot_cooldown_secs` | `1800` |
-| `daemon.max_reboots_per_day` | `12` |
+| `daemon.max_reboots_per_run` | `12` |
+| `daemon.scheduled_reboot_secs` | `0` |
 | `daemon.interface` | `"auto"` |
 | `modem.port` | `80` |
 | `modem.user` | `"admin"` |
 | `probes.sites` | Google 204, Cloudflare trace, example.com |
 | `control.socket_path` | platform default |
+
+**Migration:** the former `daemon.max_reboots_per_day` key is now `daemon.max_reboots_per_run`; because the loader rejects unknown keys, rename the key in an existing `daemon.toml` before upgrading.
 
 ### 2.3 Write the secret
 
@@ -145,31 +158,42 @@ Ctrl-C. The daemon logs out with a 2 s cap and exits within 8 s. Do not leave it
 edit the service file, and do not run it on a machine where you do not want the ladder to observe
 and (after the threshold) reboot.
 
-### 2.5 Render and enable the LaunchAgent
+### 2.5 Render, start and verify the LaunchAgent
 
 ```sh
 sagemcom-daemon install
 # prints, but does not run:
-#   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
-launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon" | head -30
+#   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist
+sagemcom-daemon start
+launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon" | head -30
 ```
 
+`sagemcom-daemon start` asks `launchctl print` whether the label is already loaded: it runs
+`launchctl bootstrap` for a stopped label and `launchctl kickstart -k` for a running one. It refuses
+when the plist is absent (exit 2) and tells you to run `install`. The printed `bootstrap` line is the
+manual equivalent if you prefer to run it yourself.
+
 The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077` (stored as the decimal integer `63`), and
-absolute `ProgramArguments` with `--config`. It carries no environment block and no password. Never add `AGENT=1` to the service
-environment: the daemon refuses to start with it. `SAGEMCOM_ALLOW_AGENT=1` is the deliberate
-override.
+absolute `ProgramArguments` with `--config`. It carries no environment block and no password. Never add
+`AGENT=1` to the service environment: the daemon refuses to start with it. `SAGEMCOM_ALLOW_AGENT=1` is
+the deliberate override.
+
+The daemon writes its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600; the current file plus
+`.1`–`.4`, 10 MiB each, `DESIGN.md` §10.9). `StandardErrorPath` in the plist still captures launchd
+stderr at `~/Library/Logs/sagemcom-daemon.err.log`; the plist sets no `StandardOutPath`.
 
 ### 2.6 Verify
 
 ```sh
 sagemcom daemon status
 sagemcom daemon config show
+tail -n 50 ~/Library/Logs/sagemcom-daemon.log
 tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log
 ```
 
 `daemon status` talks to the 0600 Unix socket. If it reports "daemon socket not found", the service
-did not start — read the error log before touching the plist.
+did not start — read both logs before touching the plist. Override the log path with
+`--log-file PATH` or `SAGEMCOM_LOG_FILE`; the flag wins.
 
 ---
 
@@ -177,9 +201,23 @@ did not start — read the error log before touching the plist.
 
 ### 3.1 Install the package
 
+From the apt repository (the supported update path):
+
+```sh
+curl -fsSL https://mbuckaway.github.io/sagemcom-cli-rs/install.sh | bash
+sagemcom --version
+sagemcom-daemon --version
+```
+
+`install.sh` adds `/usr/share/keyrings/sagemcom-archive-keyring.gpg` and the deb822 source, then runs
+`apt-get install -y sagemcom`. The archive indexes `amd64`, `arm64` and `armhf`. To inspect first,
+download it and run `bash /tmp/install.sh --dry-run` (`docs/runbooks/updating.md`).
+
+A single `.deb` also installs directly:
+
 ```sh
 V=0.1.0
-ARCH=$(dpkg --print-architecture)          # arm64 or amd64
+ARCH=$(dpkg --print-architecture)          # arm64, amd64 or armhf
 curl -fsSL "https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v${V}/sagemcom_${V}_${ARCH}.deb" \
   -o /tmp/sagemcom.deb
 sudo apt-get install -y /tmp/sagemcom.deb
@@ -201,19 +239,25 @@ umask 077
 # add SAGEMCOM_PASSWORD=... with your editor
 ```
 
-### 3.3 Render and enable the user unit
+### 3.3 Render, start and verify the user unit
 
 ```sh
 sagemcom-daemon install
-systemctl --user daemon-reload
-systemctl --user enable --now sagemcom-daemon
+sagemcom-daemon start
 systemctl --user status sagemcom-daemon
 journalctl --user -u sagemcom-daemon -n 50 --no-pager
 ```
 
+`sagemcom-daemon start` runs `systemctl --user daemon-reload` then `systemctl --user start
+sagemcom-daemon`. It refuses when the unit is absent (exit 2) and tells you to run `install`; a failed
+start adds the `loginctl enable-linger <user>` hint. It starts the unit but does not enable it at
+login; run `systemctl --user enable sagemcom-daemon` (the `enable --now` form `install` prints does
+both).
+
 The unit is `Type=simple`, `Restart=on-failure`, `RestartSec=10`, `TimeoutStopSec=10`,
 `UMask=0077`, and `WantedBy=default.target`. `ExecStart` names the installed binary and
-`%h/.config/sagemcom/daemon.toml`.
+`%h/.config/sagemcom/daemon.toml`. Linux logs to journald by default; there is no daemon log file
+unless `--log-file`/`SAGEMCOM_LOG_FILE` is set (`DESIGN.md` §10.9).
 
 ### 3.4 Keep it running after logout (optional, 24/7 opt-in)
 
@@ -240,12 +284,12 @@ journalctl --user -u sagemcom-daemon -f
 
 | Task | macOS | Linux |
 |---|---|---|
-| Start | `launchctl bootstrap "gui/$(id -u)" <plist>` | `systemctl --user start sagemcom-daemon` |
-| Stop | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` | `systemctl --user stop sagemcom-daemon` |
-| Restart after a binary upgrade | `sagemcom-daemon uninstall && sagemcom-daemon install` then bootstrap | `systemctl --user daemon-reload && systemctl --user restart sagemcom-daemon` |
-| Status (service) | `launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` | `systemctl --user status sagemcom-daemon` |
+| Start | `sagemcom-daemon start` (or `launchctl bootstrap "gui/$(id -u)" <plist>`) | `sagemcom-daemon start` (or `systemctl --user start sagemcom-daemon`) |
+| Stop | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` | `systemctl --user stop sagemcom-daemon` |
+| Restart after a binary upgrade | `sagemcom-daemon uninstall && sagemcom-daemon install && sagemcom-daemon start` | `systemctl --user daemon-reload && systemctl --user restart sagemcom-daemon` |
+| Status (service) | `launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` | `systemctl --user status sagemcom-daemon` |
 | Status (product) | `sagemcom daemon status` | `sagemcom daemon status` |
-| Logs | `tail -f ~/Library/Logs/sagemcom-daemon.err.log` | `journalctl --user -u sagemcom-daemon -f` |
+| Logs | `tail -f ~/Library/Logs/sagemcom-daemon.log` (plus `.err.log`) | `journalctl --user -u sagemcom-daemon -f` (or the `--log-file` path) |
 | Run one check now | `sagemcom daemon check-now` | `sagemcom daemon check-now` |
 | Change config live | `sagemcom daemon config set …` or edit + restart | same |
 | Stop through the product | `sagemcom daemon stop` | `sagemcom daemon stop` |
@@ -258,19 +302,28 @@ journalctl --user -u sagemcom-daemon -f
 ## 5. Before you enable it — what the daemon will do
 
 The ladder runs once per `interval_secs` and evaluates, in order: local link → modem TCP → modem WAN
-via the API → internet sites. A link-down cycle changes nothing. Otherwise the cycle counts **one**
-failure if any of modem/WAN/sites failed. A success resets the counter. At `failure_threshold`
-consecutive failures it calls `reboot()`, resets the counter, and enters `reboot_cooldown_secs`. An
-in-memory rolling 24 h window refuses the next reboot at `max_reboots_per_day`; because the window is
-in memory, a daemon restart clears it and the cap resets (**per daemon lifetime**, `DESIGN.md` §10.3).
+via the API → internet sites. A link-down cycle changes nothing in the ladder. Otherwise the
+cycle counts **one** failure if any of modem/WAN/sites failed. A success resets the counter. At
+`failure_threshold` consecutive failures it calls `reboot()`, resets the counter, and enters
+`reboot_cooldown_secs`. An in-memory rolling 24 h window refuses the next reboot at
+`max_reboots_per_run`; because the window is in memory, a daemon restart clears it and the cap
+resets (**per daemon run**, `DESIGN.md` §10.3).
 
 With defaults that is **5 minutes of sustained failure** before a reboot, at most once per 30 minutes,
 and at most 12 reboots per daemon lifetime before a restart resets the count. Confirm those numbers
 are what you want before enabling; a wrong `modem.host` looks exactly like a dead modem, and the
 daemon will reboot a healthy one after five minutes.
 
-The daemon never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. It also
-does not reboot on an auth error mid-run; it logs, re-logs in, and takes no failure count.
+The periodic timer is a second, independent reboot path. When `daemon.scheduled_reboot_secs` is
+non-zero, the daemon reboots a healthy modem on that schedule even while the ladder is fine; it
+bypasses `reboot_cooldown_secs`, but it consumes the same `max_reboots_per_run` per-run cap as a
+failure reboot, so a timer can use up the budget a real outage needs. It still fires after a
+link-down or aborted cycle, and it is skipped on a cycle that needs re-login. `0` disables it, which
+is the default (`DESIGN.md` §10.3).
+
+The ladder never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. The
+periodic timer, when due, is unaffected. The daemon also does not count an auth error mid-run as a
+failure; it logs, re-logs in, and takes no failure count.
 
 ---
 
@@ -309,8 +362,9 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `daemon.toml` or `--socket` |
 | `status=203/EXEC` after an upgrade | unit points at a removed binary | `sagemcom-daemon uninstall` then `install`, or `systemctl --user daemon-reload` |
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
-| `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` then bootstrap again |
+| `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
+| Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero | Set `daemon.scheduled_reboot_secs = 0` (the off switch); `sagemcom daemon config show` confirms it |
 | Daemon never reboots a dead modem | link gate is down (no non-link-local address) | The skip is correct; fix the local link. Check `daemon status` for the last step result |
 | `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | The daemon falls back to `~/.local/state/sagemcom/daemon.sock`; log in normally or set `control.socket_path` explicitly |
 | Service stops at logout | user-level service | `loginctl enable-linger "$USER"` (Linux); macOS has no exact equivalent without a root agent |
@@ -326,17 +380,19 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 - [ ] `~/.config/sagemcom/.env` is mode 0600 and contains `SAGEMCOM_PASSWORD`.
 - [ ] Config validates; password is accepted (a login succeeds).
 - [ ] `sagemcom-daemon install` rendered the service file with absolute paths and no secret.
-- [ ] The enable command was run by a human; the service is `running`/`loaded`.
+- [ ] `sagemcom-daemon start` started it (or the printed enable command was run by a human); the
+      service is `running`/`loaded`.
 - [ ] `sagemcom daemon status` answers; the socket is 0600.
-- [ ] Logs show a successful login and a completed ladder cycle.
+- [ ] Logs show a successful startup line (with `max_reboots_per_run`), a login and a completed
+      ladder cycle — in `~/Library/Logs/sagemcom-daemon.log` or `journalctl --user`.
 - [ ] The operator has read §5 and accepts the reboot policy.
 
 ---
 
 ## 9. Keeping this file true
 
-The paths, modes, unit keys and commands here change in the same PR as the packaging templates, the
-`install`/`uninstall` renderer, or `CI-AND-RELEASE.md` §7. If a template key changes, this runbook and
+The paths, modes, unit keys, log paths and commands here change in the same PR as the packaging
+templates, the `install`/`start`/`uninstall` renderer, the logging sink, or `CI-AND-RELEASE.md` §7. If a template key changes, this runbook and
 the round-trip assertions in `CI-AND-RELEASE.md` §6.7 change together — the round-trip is what proves
 this runbook is still executable.
 

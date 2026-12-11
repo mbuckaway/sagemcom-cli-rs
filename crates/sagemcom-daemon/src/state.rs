@@ -17,11 +17,13 @@
 //! 2. `config_lock`: one `PUT /v1/config` read-merge-persist-replace at a time.
 //! 3. `config`: a short read that clones the configuration, then releases it.
 //! 4. `policy`: a short synchronous update, never held across an `.await`.
-//! 5. `client`: a `tokio::sync::Mutex` held across the modem call.
-//! 6. `status`: the last write, after the modem call returns.
+//! 5. `scheduled_next`: a short synchronous timer update, never held across an
+//!    `.await`.
+//! 6. `client`: a `tokio::sync::Mutex` held across the modem call.
+//! 7. `status`: the last write, after the modem call returns.
 //!
-//! No `std` lock is held across an `.await`, and `policy` is never nested inside
-//! `status` or `config`. [`Shared::status_snapshot`] reads `status`, releases
+//! No `std` lock is held across an `.await`, and `policy` or `scheduled_next` is
+//! never nested inside `status` or `config`. [`Shared::status_snapshot`] reads `status`, releases
 //! it, then reads `policy`.
 
 use std::fmt;
@@ -81,6 +83,8 @@ pub enum RebootReason {
     Threshold,
     /// Report a reboot that an operator requested.
     Manual,
+    /// Report a reboot that the periodic timer triggered.
+    Scheduled,
 }
 
 /// Report why a cycle ran.
@@ -168,6 +172,8 @@ impl Default for Status {
 const SECONDS_PER_DAY: i64 = 86_400;
 /// Set the last second that year 9999 can represent in RFC 3339.
 const MAX_RFC3339_SECS: i64 = 253_402_300_799;
+/// Set the fallback periodic-reboot interval, the 30-day schema ceiling.
+const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_secs(2_592_000);
 
 /// Format one instant as the UTC RFC 3339 timestamp of the status body.
 ///
@@ -281,6 +287,7 @@ const fn reboot_literal(reason: RebootReason) -> &'static str {
     match reason {
         RebootReason::Threshold => "threshold",
         RebootReason::Manual => "manual",
+        RebootReason::Scheduled => "scheduled",
     }
 }
 
@@ -319,6 +326,8 @@ pub struct Shared {
     config: RwLock<DaemonConfig>,
     /// Hold the failures and reboots that the cycle observed.
     policy: Mutex<Policy>,
+    /// Hold the next instant at which the periodic timer may reboot.
+    scheduled_next: Mutex<Option<Instant>>,
     /// Hold the state that the last check published.
     status: RwLock<Status>,
     /// Serialise the scheduled cycle and a control check.
@@ -354,6 +363,7 @@ impl Shared {
             probes,
             config: RwLock::new(config),
             policy: Mutex::new(Policy::new()),
+            scheduled_next: Mutex::new(None),
             status: RwLock::new(Status::default()),
             cycle_lock: AsyncMutex::new(()),
             config_lock: AsyncMutex::new(()),
@@ -371,8 +381,17 @@ impl Shared {
     }
 
     /// Replace the live configuration after a successful persist.
+    ///
+    /// A changed periodic interval clears the armed deadline, so the next
+    /// scheduled cycle re-arms one interval from then instead of waiting for a
+    /// deadline that the old value fixed.
     pub(crate) fn replace_config(&self, config: DaemonConfig) {
+        let interval_changed =
+            read(&self.config).daemon.scheduled_reboot_secs != config.daemon.scheduled_reboot_secs;
         *write(&self.config) = config;
+        if interval_changed {
+            *self.scheduled_next() = None;
+        }
     }
 
     /// Return the status with the current uptime and policy values.
@@ -423,6 +442,11 @@ impl Shared {
         lock(&self.policy)
     }
 
+    /// Return the periodic-timer lock, with poison refused.
+    pub(crate) fn scheduled_next(&self) -> MutexGuard<'_, Option<Instant>> {
+        lock(&self.scheduled_next)
+    }
+
     /// Return the configuration path that the daemon loaded.
     #[must_use]
     pub fn config_path(&self) -> &Path {
@@ -449,13 +473,17 @@ impl Shared {
     /// or session error on the WAN call returns `relogin` with no report and no
     /// count, because the loop owns the re-login. A [`CycleOrigin::Manual`]
     /// cycle records a failure but never actuates the reboot; the next scheduled
-    /// cycle decides.
+    /// cycle decides. After a scheduled cycle publishes, it also runs the
+    /// periodic timer unless the steps already rebooted or the cycle needs a
+    /// re-login, because a reboot against an invalid session would fail
+    /// (`DESIGN.md` §10.3).
     #[must_use]
     pub(crate) async fn run_cycle(&self, origin: CycleOrigin) -> CycleRun {
         let config = self.config();
         let at = SystemTime::now();
         let now = Instant::now();
-        match self.run_steps(&config, at, now, origin).await {
+        let reboots_before = self.policy().reboot_count(now);
+        let run = match self.run_steps(&config, at, now, origin).await {
             CycleDone::Report {
                 report,
                 wan_state,
@@ -466,7 +494,140 @@ impl Shared {
                 relogin: true,
                 aborted: true,
             },
+        };
+        if origin == CycleOrigin::Scheduled && !run.relogin {
+            let rebooted = self.policy().reboot_count(now) != reboots_before;
+            if rebooted {
+                self.advance_scheduled_slot(now);
+            } else {
+                self.maybe_scheduled_reboot(now, &policy_config(&config))
+                    .await;
+            }
         }
+        if run.relogin {
+            tracing::info!("a re-login was requested");
+        }
+        self.log_cycle_summary(&run, origin);
+        run
+    }
+
+    /// Log the one summary that every completed cycle emits.
+    ///
+    /// The summary is the operator's main signal: one `info!` line per cycle,
+    /// from the loop and from `POST /v1/check`, including the skip, abort and
+    /// re-login paths.
+    fn log_cycle_summary(&self, run: &CycleRun, origin: CycleOrigin) {
+        let steps = run.report.as_ref().map(|report| &report.steps);
+        let link = steps.map_or("skipped", |steps| step_literal(steps.link));
+        let modem = steps.map_or("skipped", |steps| step_literal(steps.modem));
+        let wan = steps.map_or("skipped", |steps| step_literal(steps.wan));
+        let sites = steps.map_or("skipped", |steps| step_literal(steps.sites));
+        let now = Instant::now();
+        let (failures, reboots, cooldown) = {
+            let policy = self.policy();
+            (
+                policy.consecutive_failures(),
+                policy.reboot_count(now),
+                policy.cooldown_remaining(now).as_secs(),
+            )
+        };
+        tracing::info!(
+            ok = run.report.as_ref().is_some_and(|report| report.ok),
+            link = %link,
+            modem = %modem,
+            wan = %wan,
+            sites = %sites,
+            outcome = %cycle_outcome(run),
+            failures,
+            reboots_last_24h = reboots,
+            cooldown_secs = cooldown,
+            origin = %origin_literal(origin),
+            "the cycle finished"
+        );
+    }
+
+    /// Fire the periodic reboot when its timer is due.
+    ///
+    /// The first scheduled cycle arms the timer one full interval ahead, so a
+    /// reboot never fires at startup. The slot moves forward before any I/O, so
+    /// one due timer fires at most once. A positive interval that the rolling
+    /// cap refuses is logged by the policy layer and never retried
+    /// (`DESIGN.md` §10.3).
+    pub(crate) async fn maybe_scheduled_reboot(&self, now: Instant, config: &PolicyConfig) {
+        let secs = self.config().daemon.scheduled_reboot_secs;
+        if secs <= 0 {
+            *self.scheduled_next() = None;
+            return;
+        }
+        let stored = *self.scheduled_next();
+        let Some(due) = stored else {
+            *self.scheduled_next() = Some(scheduled_deadline(now, secs));
+            return;
+        };
+        if now < due {
+            return;
+        }
+        *self.scheduled_next() = Some(scheduled_deadline(now, secs));
+        let accepted = {
+            let mut policy = self.policy();
+            policy.request_scheduled(now, config)
+        };
+        if !accepted {
+            return;
+        }
+        self.fire_scheduled_reboot(now, secs).await;
+    }
+
+    /// Run one due scheduled reboot and log both ends of it.
+    async fn fire_scheduled_reboot(&self, now: Instant, secs: i64) {
+        let reboots = self.policy().reboot_count(now);
+        tracing::info!(
+            reason = %"scheduled",
+            reboots = reboots,
+            interval_secs = secs,
+            "rebooting the modem"
+        );
+        let at = SystemTime::now();
+        let result = {
+            let mut client = self.client.lock().await;
+            client.reboot().await
+        };
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    reason = %"scheduled",
+                    outcome = %"ok",
+                    "the reboot request finished"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the scheduled reboot request failed; it is not retried");
+                tracing::info!(
+                    reason = %"scheduled",
+                    outcome = %"failed",
+                    "the reboot request finished"
+                );
+            }
+        }
+        self.record_last_reboot(at, RebootReason::Scheduled);
+    }
+
+    /// Move the periodic timer one interval on after a manual reboot.
+    ///
+    /// A successful manual reboot must not be followed one cycle later by a
+    /// scheduled one, so it defers the slot. A disabled timer clears it.
+    pub(crate) fn defer_scheduled_reboot(&self, now: Instant) {
+        self.advance_scheduled_slot(now);
+    }
+
+    /// Move the periodic timer forward without firing it.
+    fn advance_scheduled_slot(&self, now: Instant) {
+        let secs = self.config().daemon.scheduled_reboot_secs;
+        if secs <= 0 {
+            *self.scheduled_next() = None;
+            return;
+        }
+        *self.scheduled_next() = Some(scheduled_deadline(now, secs));
     }
 
     /// Run the steps of one cycle and report how it ended.
@@ -647,17 +808,42 @@ impl Shared {
                     let mut policy = self.policy();
                     policy.record_reboot(now, config);
                 }
-                let at = SystemTime::now();
-                let result = {
-                    let mut client = self.client.lock().await;
-                    client.reboot().await
-                };
-                if let Err(error) = result {
-                    tracing::error!(%error, "the reboot request failed; it is not retried");
-                }
-                self.record_last_reboot(at, RebootReason::Threshold);
+                self.fire_threshold_reboot(now).await;
             }
         }
+    }
+
+    /// Run one threshold reboot and log both ends of it.
+    async fn fire_threshold_reboot(&self, now: Instant) {
+        let reboots = self.policy().reboot_count(now);
+        tracing::info!(
+            reason = %"threshold",
+            reboots = reboots,
+            "rebooting the modem"
+        );
+        let at = SystemTime::now();
+        let result = {
+            let mut client = self.client.lock().await;
+            client.reboot().await
+        };
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    reason = %"threshold",
+                    outcome = %"ok",
+                    "the reboot request finished"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the reboot request failed; it is not retried");
+                tracing::info!(
+                    reason = %"threshold",
+                    outcome = %"failed",
+                    "the reboot request finished"
+                );
+            }
+        }
+        self.record_last_reboot(at, RebootReason::Threshold);
     }
 
     /// Store one report and the policy values that follow it.
@@ -716,6 +902,36 @@ impl fmt::Debug for Shared {
             .field("started", &self.started)
             .field("owner_uid", &self.owner_uid())
             .finish_non_exhaustive()
+    }
+}
+
+/// Return the summary outcome of one cycle.
+///
+/// A cycle with a report is a success when the ladder allowed it and a failure
+/// when the run aborted or a step failed. Every other report is a skip, because
+/// the cycle proved nothing: the link was down or a probe could not run. A
+/// re-login publishes no report, so it is a skip too.
+fn cycle_outcome(run: &CycleRun) -> &'static str {
+    let Some(report) = &run.report else {
+        return "skip";
+    };
+    if report.ok {
+        return "success";
+    }
+    let steps = &report.steps;
+    if run.aborted || [steps.link, steps.modem, steps.wan, steps.sites].contains(&StepState::Failed)
+    {
+        "failure"
+    } else {
+        "skip"
+    }
+}
+
+/// Return the summary literal of one cycle origin.
+const fn origin_literal(origin: CycleOrigin) -> &'static str {
+    match origin {
+        CycleOrigin::Scheduled => "scheduled",
+        CycleOrigin::Manual => "manual",
     }
 }
 
@@ -804,8 +1020,20 @@ pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
         cooldown: Duration::from_secs(
             u64::try_from(config.daemon.reboot_cooldown_secs).unwrap_or(0),
         ),
-        max_reboots: u32::try_from(config.daemon.max_reboots_per_day).unwrap_or(u32::MAX),
+        max_reboots: u32::try_from(config.daemon.max_reboots_per_run).unwrap_or(u32::MAX),
     }
+}
+
+/// Return the next periodic-reboot deadline, kept representable.
+///
+/// The validated range is at most 30 days, but a directly built daemon may hold
+/// any `i64`; `checked_add` falls back to the 30-day ceiling instead of `now`,
+/// so an out-of-range interval is late rather than due every cycle.
+fn scheduled_deadline(now: Instant, secs: i64) -> Instant {
+    let secs = u64::try_from(secs).unwrap_or(0);
+    now.checked_add(Duration::from_secs(secs))
+        .or_else(|| now.checked_add(MAX_SCHEDULED_INTERVAL))
+        .unwrap_or(now)
 }
 
 /// Return the probe timeout, kept positive for a directly built daemon.

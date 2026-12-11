@@ -1,8 +1,9 @@
 # CI-AND-RELEASE.md — the gate, the pipeline, and the packaging
 
 Status: **the gate contract plus the current-tree record.** `Cargo.toml`, `crates/`, `scripts/`,
-`docs/runbooks/` and all three workflows exist. `.github/workflows/gate.yml` runs eight jobs (`lint`,
-`docs`, `unit`, `coverage`, `secret-scan`, `supply-chain`, `msrv`, `drift`) plus `gate-success`.
+`docs/runbooks/` and all three workflows exist. `.github/workflows/gate.yml` runs ten jobs (`lint`,
+`docs`, `unit`, `coverage`, `secret-scan`, `supply-chain`, `msrv`, `drift`, `cask`, `installer`) plus
+`gate-success`.
 `.github/workflows/kani.yml` and `.github/workflows/release.yml` are committed, and
 `scripts/validate-rust.sh` exists. Every workflow, job, context, label, secret and command below
 describes the committed tree. Where this document and a committed workflow disagree, the workflow
@@ -57,10 +58,13 @@ These are non-negotiables. A PR that weakens one is rejected on sight.
 | macOS, Apple Silicon only | `aarch64-apple-darwin` | `.pkg`, `.dmg` |
 | Linux arm64 | `aarch64-unknown-linux-gnu` | `.deb` (`arm64`) |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` (`amd64`) |
+| Linux armhf (32-bit ARMv7) | `armv7-unknown-linux-gnueabihf` | `.deb` (`armhf`), cross-compiled |
 
 No Windows code path, no macOS Intel artifact, no universal binary. `ARCHITECTURE.md` C5 fixes the
-platforms; the payload binaries are arm64-only, so an Intel Mac cannot run them and the README states
-the support boundary.
+platforms; the payload binaries are arm64-only on macOS, so an Intel Mac cannot run them and the
+README states the support boundary. The three Linux architectures are the apt repository's `amd64`,
+`arm64` and `armhf`; no GitHub-hosted runner is armhf, so that leg is cross-compiled in the same
+digest-pinned image (see §6.4).
 
 ### 2.2 Runner labels (GitHub-hosted)
 
@@ -70,6 +74,7 @@ the support boundary.
 | macOS package and round-trip | `macos-15` | `test "$(uname -m)" = arm64` |
 | Linux x86 `.deb` | `ubuntu-24.04` | `dpkg --print-architecture` = `amd64` |
 | Linux arm64 `.deb` | `ubuntu-24.04-arm` | `dpkg --print-architecture` = `arm64` |
+| Linux armhf `.deb` | `ubuntu-24.04` | cross-build in the pinned image; no native assert |
 
 Rules:
 
@@ -82,6 +87,8 @@ Rules:
   before the first release. If it is not, the fallback is a self-hosted runner declaring the full set
   `[self-hosted, linux, ARM64]`. The job id, commands and assertions do not change.
 - No matrix `include:` entry may carry a floating image tag.
+- `armhf` is cross-compiled on `ubuntu-24.04` with `gcc-arm-linux-gnueabihf` inside the pinned image.
+  It is not a native runner and has no round-trip job; do not fake one with `--platform`.
 
 ### 2.3 Pinned tools
 
@@ -114,13 +121,14 @@ A floating `cargo install cargo-nextest` is the same defect as `ubuntu-latest`.
 
 ## 3. Workflow inventory
 
-Three workflows. Only `gate.yml` is a required context.
+Four workflows. Only `gate.yml` is a required context.
 
 | Workflow | Path | Trigger | Jobs (in order) | Runner | Required context |
 |---|---|---|---|---|---|
-| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → `secret-scan` → `supply-chain` → `msrv` → `drift` → **`gate-success`** | `ubuntu-24.04` | **`Gate success`** (job id `gate-success`) |
+| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → `secret-scan` → `supply-chain` → `msrv` → `drift` → `cask` → `installer` → **`gate-success`** | `ubuntu-24.04`, `macos-15` (`cask`) | **`Gate success`** (job id `gate-success`) |
 | Kani | `.github/workflows/kani.yml` | `schedule` (weekly), `workflow_dispatch` | `kani` | `ubuntu-24.04` | no (scheduled lane) |
 | Release | `.github/workflows/release.yml` | `push: tags: ["v*"]`, `workflow_dispatch` (inputs `version`, `ref`) | `prepare` → `build-macos` → `build-linux` (matrix) → `integrity` → `publish` → `roundtrip-macos` → `roundtrip-deb` (matrix) → `promote` | see §6 | no (release jobs are not required contexts) |
+| Apt repository | `.github/workflows/apt-repo.yml` | `release: types: [published]` | `publish` | `ubuntu-24.04` | no (post-publish Pages deployment) |
 
 Notes that prevent a false green:
 
@@ -128,8 +136,11 @@ Notes that prevent a false green:
   cheaper than a required context that never appears.
 - `gate-success` runs `if: always()` and `needs:` every other gate job. It fails if any needed job is
   `failure`, `skipped` or `cancelled`; it passes only when all are `success`.
-- The committed `gate.yml` has eight gate jobs: `lint`, `docs`, `unit`, `coverage`, `secret-scan`,
-  `supply-chain`, `msrv` and `drift`. Each one is a required dependency of `gate-success`.
+- The committed `gate.yml` has ten gate jobs: `lint`, `docs`, `unit`, `coverage`, `secret-scan`,
+  `supply-chain`, `msrv`, `drift`, `cask` and `installer`. Each one is a required dependency of
+  `gate-success`.
+- `cask` runs on `macos-15` and only when `Casks/` changes; it runs `brew style` and an offline
+  `brew audit` of the cask from a temporary trusted tap (§4.10).
 - Kani is a scheduled lane, not a merge gate (`DESIGN.md` §15.2). Adding it to the required
   contexts would make a weekly-only check a merge blocker; do not. `.github/workflows/kani.yml` runs
   weekly (`cron: '17 4 * * 1'`) and on `workflow_dispatch`, and it verifies
@@ -144,15 +155,15 @@ Notes that prevent a false green:
 gate-success:
   name: Gate success
   if: always()
-  needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift]
+  needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask, installer]
   runs-on: ubuntu-24.04
   env:
     NEEDS: ${{ toJSON(needs) }}
   steps:
     - name: Assert every gate job succeeded
       run: |
-        if echo "$NEEDS" | jq -e 'length == 8 and all(.[]; .result == "success")'; then
-          echo 'all 8 gate jobs succeeded'
+        if echo "$NEEDS" | jq -e 'length == 10 and all(.[]; .result == "success")'; then
+          echo 'all 10 gate jobs succeeded'
         else
           echo 'a gate job did not succeed; refusing to report green' >&2
           printf '%s\n' "$NEEDS" >&2
@@ -160,14 +171,14 @@ gate-success:
         fi
 ```
 
-The check asserts `length == 8` and that every result is `success`, over `toJSON(needs)`. A new job
+The check asserts `length == 10` and that every result is `success`, over `toJSON(needs)`. A new job
 added to `needs:` without raising the count fails the aggregator until the count is updated.
 
 ---
 
 ## 4. The gate — ordered steps
 
-Each numbered group is one job in `gate.yml`. The committed workflow has all eight gate jobs named
+Each numbered group is one job in `gate.yml`. The committed workflow has all ten gate jobs named
 below plus `gate-success`. Every command runs from the workspace root. Every command that accepts
 `--locked` uses it. `cargo audit` rejects the flag, and `cargo machete` does not take it. The order is
 the order of feedback, not a dependency chain; jobs may run in parallel except where `needs:` is
@@ -370,6 +381,43 @@ job would be a new job plus this table — not a silent edit. The standalone `in
 `functional` nextest runs are local release gates and are recorded in the PR body. The CI merge gate
 remains the `unit` job plus `coverage`.
 
+### 4.10 `cask`
+
+The Homebrew cask is Ruby, so its check needs `macos-15` and Homebrew. The job runs only when
+`Casks/` changed in the PR (or when the base SHA is unavailable); a docs-only or Rust-only PR pays
+nothing for it.
+
+```sh
+brew style Casks/sagemcom.rb
+tap="mbuckaway/sagemcom-cli-rs"
+brew tap-new --no-git "$tap"
+tapdir="$(brew --repository "$tap")"
+mkdir -p "$tapdir/Casks"
+cp Casks/sagemcom.rb "$tapdir/Casks/"
+if brew help trust >/dev/null 2>&1; then brew trust "$tap"; fi
+brew audit --cask "$tap/sagemcom"
+```
+
+`brew style` is the hard gate. `brew audit` runs **offline** from a temporary tap: Homebrew 7 refuses
+a cask path, loads a third-party cask only from a trusted tap, and has no `--no-signing`/`--github`
+flag, while the release asset does not exist before a tag. The audit therefore checks the formula and
+its metadata, not the URL contents. A cask change that fails either command is a red gate; never
+land a cask edit with the check skipped.
+
+### 4.11 `installer`
+
+`scripts/install.sh` is the Linux one-shot installer. The job proves the script parses and that its
+two modes behave: `--help` exits 0, and `--dry-run` prints the documented apt flow without changing
+the host. On a Linux runner it also shadows `uname` to prove the macOS refusal prints the Homebrew
+message and exits 0; on a non-Linux kernel the dry-run cannot be exercised, so the job falls back to
+`bash -n` and `--help`.
+
+```sh
+bash -n scripts/install.sh
+./scripts/install.sh --help
+./scripts/install.sh --dry-run   # DRY RUN: nothing is installed. + the apt commands
+```
+
 ---
 
 ## 5. Required contexts and branch protection
@@ -394,7 +442,7 @@ context. The rule:
 - Apply the protection **after** the first gate run has produced the context. Enabling a required
   check for a context that does not exist yet blocks every PR.
 - Never add a second required context without adding it to `gate-success`'s `needs:` and raising
-  its `length == 8` count. Never mark `gate-success` itself optional.
+  its `length == 10` count. Never mark `gate-success` itself optional.
 
 `gh` form (run by the repo owner once, after the first gate run):
 
@@ -542,7 +590,7 @@ Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
    **each binary before packaging**.
 4. Stage `dist/pkgroot`:
    - `usr/local/bin/{sagemcom,sagemcom-daemon}` (0755)
-   - `usr/local/share/sagemcom/packaging/{com.mbuckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
+   - `usr/local/share/sagemcom/packaging/{ca.buckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
    - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
 5. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
    --install-location / dist/sagemcom-component.pkg`, then `productsign --sign
@@ -568,10 +616,13 @@ Gatekeeper even when the package itself is signed.
 
 ### 6.4 Build — Linux `.deb` (`ubuntu-24.04`, `ubuntu-24.04-arm`; matrix)
 
-Artifacts: `sagemcom_<deb-version>_amd64.deb`, `sagemcom_<deb-version>_arm64.deb` (one package per
-architecture, containing both binaries and the service templates).
+Artifacts: `sagemcom_<deb-version>_amd64.deb`, `sagemcom_<deb-version>_arm64.deb` and
+`sagemcom_<deb-version>_armhf.deb` (one package per architecture, containing both binaries and the
+service templates).
 
-1. Assert `dpkg --print-architecture` equals the matrix value (`amd64`/`arm64`).
+1. Assert `dpkg --print-architecture` equals the matrix value (`amd64`/`arm64`). Skip the assert for
+   `armhf`: it has no native runner, so its matrix row is `ubuntu-24.04` with
+   `bin_dir: target/armv7-unknown-linux-gnueabihf/release`.
 2. Run the build **inside** the digest-pinned image, natively for the runner's architecture:
 
 ```sh
@@ -592,9 +643,33 @@ docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
 `ubuntu:22.04` is the glibc 2.35 floor from `rules/releasing-rust-applications.md` §10. Do not
 cross-build with zigbuild; do not build on the host's glibc and hope.
 
+The `armhf` leg cross-compiles ARMv7 on the x86_64 `ubuntu-24.04` runner, still inside the pinned
+image so the glibc floor holds:
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
+  "$BUILD_IMAGE_UBUNTU" \
+  bash -euc '
+    apt-get update
+    apt-get install -y --no-install-recommends \
+      build-essential curl ca-certificates pkg-config gcc-arm-linux-gnueabihf
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    . "$HOME/.cargo/env"
+    rustup target add armv7-unknown-linux-gnueabihf
+    cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
+    export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+    cargo build --release --locked \
+      --target armv7-unknown-linux-gnueabihf -p sagemcom-cli -p sagemcom-daemon
+    cargo deb --no-build --target armv7-unknown-linux-gnueabihf \
+      -p sagemcom-cli --deb-version "$DEB_VERSION"
+  '
+```
+
 3. Name the package. cargo-deb writes a Debian revision suffix, so the job finds
-   `target/debian/sagemcom_*_${ARCH}.deb` and copies it to `sagemcom_${DEB_VERSION}_${ARCH}.deb`.
-4. glibc assert over both built binaries:
+   `target/**/sagemcom_*_${ARCH}.deb` (the cross build writes under the target triple) and copies it
+   to `sagemcom_${DEB_VERSION}_${ARCH}.deb`.
+4. glibc assert over both built binaries (for `armhf`, under
+   `target/armv7-unknown-linux-gnueabihf/release/`):
 
 ```sh
 for binary in target/release/sagemcom target/release/sagemcom-daemon; do
@@ -612,7 +687,7 @@ declares.
 6. `lintian --fail-on warning` on the `.deb`; a policy tag is fixed or given a `lintian-overrides`
    entry **with a reason**, never a blanket silence.
 7. Assert the package contents: `dpkg-deb -c` shows `/usr/bin/sagemcom`,
-   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in`
+   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in`
    and `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in`.
 
 `[package.metadata.deb]` lives in `crates/sagemcom-cli/Cargo.toml` (the package that produces the
@@ -629,7 +704,8 @@ asserts that the built `.deb` contains the two binaries and the two templates at
 ```sh
 cd dist
 sha256sum "sagemcom-${VERSION}.pkg" "sagemcom-${VERSION}.dmg" \
-  "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" > SHA256SUMS
+  "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" \
+  "sagemcom_${DEB_VERSION}_armhf.deb" > SHA256SUMS
 cd ..
 umask 077
 key="$RUNNER_TEMP/minisign.key"
@@ -642,7 +718,7 @@ rm -f "$key"
 
 The secret key is materialized from `MINISIGN_SECRET_KEY` into a `0600` file, used, and deleted in
 the same step. `packaging/minisign.pub` is generated by the operator and committed; the secret never
-is. `SHA256SUMS` covers the pkg, the dmg, and both debs. An artifact that is not listed is not
+is. `SHA256SUMS` covers the pkg, the dmg, and all three debs. An artifact that is not listed is not
 verifiable.
 
 ### 6.6 Publish (`ubuntu-24.04`, `permissions: contents: write`)
@@ -651,8 +727,13 @@ verifiable.
 2. Upload every asset. Idempotency rule: if an asset of the same name exists, compare its SHA-256
    with the new file — identical means skip, different means **fail**. A published version is
    immutable; the fix is a new version, not `--clobber`.
-3. Attach the pkg, the dmg, both debs, `SHA256SUMS`, and `SHA256SUMS.minisig`.
-4. Write release notes from `gh release create --generate-notes`, plus a one-line record:
+3. Attach the pkg, the dmg, all three debs (including `armhf`), `SHA256SUMS`, and
+   `SHA256SUMS.minisig`.
+4. Update the Homebrew cask in the same job, tag runs only. Read the pkg digest out of
+   `SHA256SUMS`, rewrite `version` and `sha256` in `Casks/sagemcom.rb`, then push
+   `chore/cask-<version>` and open a PR. An unchanged cask is a no-op; a pkg with no rewritable cask
+   fails the job. The cask PR still passes the `cask` gate (§4.10) before it merges.
+5. Write release notes from `gh release create --generate-notes`, plus a one-line record:
    `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`.
 
 ### 6.7 Round-trip proof
@@ -688,10 +769,10 @@ Then, in a temporary `HOME`:
 - `sagemcom-daemon init` writes `~/.config/sagemcom/daemon.toml`, mode 0644, with no password key.
 - `sagemcom-daemon init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
-- `sagemcom-daemon install` renders `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`
+- `sagemcom-daemon install` renders `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`
   with the resolved binary and `--config` paths; assert the full §7.2 key set — `Label`,
-  `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask` decimal `63` (= `077`), `StandardOutPath`,
-  `StandardErrorPath` — and that the plist contains no `SAGEMCOM_PASSWORD`.
+  `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask` decimal `63` (= `077`),
+  `StandardErrorPath` — and that the plist contains no `StandardOutPath` or `SAGEMCOM_PASSWORD`.
 - `sagemcom-daemon uninstall` removes the plist and leaves `daemon.toml` in place. `uninstall` is
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and
@@ -705,7 +786,8 @@ and "fails without data" legs are **not applicable**. This is a named exclusion 
 is not bundled while its provenance is `BLOCKING` (`PARITY.md` §7.3). Do not invent a data directory
 to make a checklist row pass.
 
-`roundtrip-deb` (matrix `ubuntu-24.04`/`ubuntu-24.04-arm`):
+`roundtrip-deb` (matrix `ubuntu-24.04`/`ubuntu-24.04-arm`; no `armhf` leg, because no hosted runner
+can execute an ARMv7 package):
 
 ```sh
 gh release download "$TAG" --dir dist --clobber \
@@ -720,7 +802,7 @@ sudo apt-get install -y "./dist/sagemcom_${DEB_VERSION}_${ARCH}.deb"
 /usr/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
 dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom
 dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom-daemon
-dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in
+dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in
 dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
 ```
 
@@ -729,8 +811,10 @@ the plist, then `sudo apt-get purge -y sagemcom`. The unit assertions: `ExecStar
 binary and `%h/.config/sagemcom/daemon.toml`; `Restart=on-failure`; `TimeoutStopSec=10`;
 `Type=simple`; `WantedBy=default.target`; `UMask=0077`; no password in the unit.
 
-No test in either round-trip job connects to a modem. The daemon is never started against hardware;
-`install` only renders the service file.
+The `armhf` package is verified by `lintian`, the glibc assert and its `SHA256SUMS` digest, but it is
+not installed by CI; the apt repository still publishes it for ARMv7 hosts. No test in either
+round-trip job connects to a modem. The daemon is never started against hardware; `install` only
+renders the service file.
 
 ### 6.8 Promote (`ubuntu-24.04`)
 
@@ -738,9 +822,11 @@ Only `promote` makes the release installable:
 
 1. Assert both round-trip jobs succeeded (`needs: [prepare, roundtrip-macos, roundtrip-deb]`).
 2. Flip the draft to published (`gh release edit "$TAG" --draft=false --prerelease=<bool>`).
-3. Re-fetch the **public** asset URLs (`curl -fsSL`) for `SHA256SUMS`, `SHA256SUMS.minisig`, and one
-   binary artifact; verify the signature and the digest again. This proves the consumer path, not
-   just the API path. A private repo uses `Authorization: token $GITHUB_TOKEN` on the asset API.
+3. Re-fetch the **public** asset URLs (`curl -fsSL`) for `SHA256SUMS`, `SHA256SUMS.minisig`, and the
+   three debs; verify the signature and every digest again. This proves the consumer path, not just
+   the API path. A private repo uses `Authorization: token $GITHUB_TOKEN` on the asset API.
+4. Flipping the draft to published fires `apt-repo.yml` (§6.10), which rebuilds the Pages archive for
+   `stable` from the published debs.
 
 A green `publish` is not a release. A release is green only when `promote` is green.
 
@@ -752,8 +838,36 @@ A green `publish` is not a release. A release is green only when `promote` is gr
 | macOS disk image | `sagemcom-<version>.dmg` |
 | Debian arm64 | `sagemcom_<deb-version>_arm64.deb` |
 | Debian amd64 | `sagemcom_<deb-version>_amd64.deb` |
+| Debian armhf | `sagemcom_<deb-version>_armhf.deb` |
 | Checksums | `SHA256SUMS` |
 | Checksum signature | `SHA256SUMS.minisig` |
+
+### 6.10 Apt repository (`apt-repo.yml`, `ubuntu-24.04`)
+
+A published, non-prerelease `v*` release triggers `.github/workflows/apt-repo.yml`. It does not run
+for a prerelease tag (a `-` in the version) or for a dispatch rehearsal, so a distribution test never
+moves `stable`.
+
+1. Resolve `DEB_VERSION` from the tag and download the three debs from the release with `gh release
+   download`.
+2. Build a flat archive under the Pages root: `pool/main/` holds the three `.deb` files;
+   `apt-ftparchive packages` writes `dists/stable/main/binary-{amd64,arm64,armhf}/Packages` (plus
+   `.gz`); `apt-ftparchive release` writes `dists/stable/Release` with `Suite: stable`,
+   `Components: main` and `Architectures: amd64 arm64 armhf`.
+3. Sign `Release` into `InRelease` with the repository's GPG key. The private key is the Actions
+   secret `APT_SIGNING_KEY`; it is imported into a temporary `GNUPGHOME`, used for
+   `gpg --clearsign`, and the home is removed in an `if: always()` step. The public half is exported
+   from the same imported key as `sagemcom-archive-keyring.gpg` at the Pages root, so the archive is
+   self-contained and no key material is committed.
+4. Assert every index lists exactly its own package and the `Architectures` line matches, then deploy
+   the Pages artifact. The base URL is `https://mbuckaway.github.io/sagemcom-cli-rs/`.
+
+The consumer side is `scripts/install.sh`: it downloads the keyring to
+`/usr/share/keyrings/sagemcom-archive-keyring.gpg`, writes the deb822 file
+`/etc/apt/sources.list.d/sagemcom.sources` with `Signed-By:` pinned to that keyring, runs
+`apt-get update` and `apt-get install -y sagemcom` (see `docs/runbooks/apt-repo.md`). Key rotation
+means replacing `APT_SIGNING_KEY` and asking every client to re-fetch the keyring, because each
+client's `Signed-By` pins the installed file.
 
 ---
 
@@ -769,7 +883,7 @@ template, writes it into the invoking user's home, and prints the enable command
 |---|---|---|---|---|
 | `sagemcom` (CLI) | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
 | `sagemcom-daemon` | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
-| LaunchAgent template `com.mbuckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
+| LaunchAgent template `ca.buckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | `LICENSE`, `README.txt`, `daemon.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
 
@@ -784,21 +898,24 @@ The 24/7 root service is a documented opt-in (`ARCHITECTURE.md` §8.4), not the 
 ### 7.2 LaunchAgent (macOS)
 
 Installed by `sagemcom-daemon install` to
-`~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`, mode 0644, with these keys:
+`~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`, mode 0644, with these keys:
 
 | Key | Value |
 |---|---|
-| `Label` | `com.mbuckaway.sagemcom-daemon` |
+| `Label` | `ca.buckaway.sagemcom-daemon` |
 | `ProgramArguments` | `<abs path to sagemcom-daemon>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
 | `RunAtLoad` | `true` |
 | `KeepAlive` | `true` |
 | `Umask` | `63` (decimal; umask `077`) |
-| `StandardOutPath` | `~/Library/Logs/sagemcom-daemon.log` |
 | `StandardErrorPath` | `~/Library/Logs/sagemcom-daemon.err.log` |
 
 `Umask` is the decimal integer `63`, not `077`: `launchd.plist` reads an integer as
 decimal, so the octal-looking `077` would mean umask 115. The template carries
 `<!-- 0o077 -->` beside `<integer>63</integer>`.
+
+The plist carries **no** `StandardOutPath`: the daemon tees its `tracing` events to stdout and
+to its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600, five files of 10 MiB,
+`DESIGN.md` §10.9). `StandardErrorPath` stays for stderr and launchd failures.
 
 The plist carries **no** `EnvironmentVariables` block and no password: the daemon reads
 `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` from the environment or `~/.config/sagemcom/.env` (0600), per
@@ -807,13 +924,14 @@ The plist carries **no** `EnvironmentVariables` block and no password: the daemo
 Commands:
 
 ```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
-launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"
-launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
+launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
+launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
 ```
 
-`sagemcom-daemon install` prints the `bootstrap` line; it never runs it. `uninstall` runs `bootout`
-and removes the plist, leaving the config and logs.
+`sagemcom-daemon install` prints the `bootstrap` line; it never runs it. `sagemcom-daemon start`
+runs `launchctl print` to decide between `bootstrap` (stopped label) and `kickstart -k` (loaded
+label). `uninstall` runs `bootout` and removes the plist, leaving the config and logs.
 
 ### 7.3 systemd user unit (Linux)
 
@@ -860,7 +978,8 @@ loginctl enable-linger "$USER"     # optional: survive logout (24/7 opt-in)
 ```
 
 `sagemcom-daemon install` prints the `daemon-reload` + `enable --now` lines. It never enables
-silently.
+silently. `sagemcom-daemon start` runs `systemctl --user daemon-reload` then `systemctl --user start
+sagemcom-daemon`; a failure names the `loginctl enable-linger <user>` hint.
 
 ### 7.4 Install and uninstall order
 
@@ -868,15 +987,19 @@ macOS:
 
 1. `sagemcom-daemon init` → `~/.config/sagemcom/daemon.toml`; edit `modem.host`.
 2. Write the password to `~/.config/sagemcom/.env` (0600), not to the plist.
-3. `sagemcom-daemon install`; run the printed `launchctl bootstrap` line.
-4. `sagemcom daemon status` (0600 socket) and `tail ~/Library/Logs/sagemcom-daemon.err.log`.
+3. `sagemcom-daemon install`; then `sagemcom-daemon start` (or run the printed `launchctl
+   bootstrap` line by hand).
+4. `sagemcom daemon status` (0600 socket), `tail -n 50 ~/Library/Logs/sagemcom-daemon.log`, and
+   `tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log` for launchd stderr.
 5. Uninstall: `sagemcom-daemon uninstall`; then remove the package and, if desired, the config/logs.
 
 Linux:
 
 1. `sagemcom-daemon init`; edit `modem.host`; write `.env` (0600).
-2. `sagemcom-daemon install`; run `systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon`.
-3. `sagemcom daemon status`; `journalctl --user -u sagemcom-daemon -n 50`.
+2. `sagemcom-daemon install`; then `sagemcom-daemon start` (or run `systemctl --user daemon-reload
+   && systemctl --user enable --now sagemcom-daemon` by hand).
+3. `sagemcom daemon status`; `journalctl --user -u sagemcom-daemon -n 50` (or the explicit log file
+   if `--log-file`/`SAGEMCOM_LOG_FILE` was set).
 4. Uninstall: `sagemcom-daemon uninstall` **before** `apt-get remove`/`apt-get purge` — the user unit
    lives in the user's home and a root package script must not touch it.
 
@@ -971,8 +1094,10 @@ Do not tag until every box is true.
       is recorded; `LIVE_ACCEPTANCE_SHA` equals the SHA.
 - [ ] `-P functional` and `-P integration` suites green locally on that SHA (release gate, §4.9).
 - [ ] Signing material present: **one** Developer ID `.p12` holding both the Application and
-      Installer identities, its password, the App Store Connect key and `MINISIGN_SECRET_KEY`;
-      `security find-identity -v -p codesigning` lists both identities (the workflow greps them).
+      Installer identities, its password, the App Store Connect key, `MINISIGN_SECRET_KEY` and the
+      apt-repo `APT_SIGNING_KEY`; `security find-identity -v -p codesigning` lists both identities
+      (the workflow greps them).
+- [ ] The `cask` gate is green when `Casks/sagemcom.rb` changed (`brew style` and `brew audit`).
 - [ ] `BUILD_IMAGE_UBUNTU` contains a `@sha256:` digest; `CARGO_DEB_VERSION` is a semver.
 - [ ] The Kani scheduled lane is green (or its red is understood and recorded; it does not block the
       merge, but a red proof is not ignored).
@@ -980,9 +1105,14 @@ Do not tag until every box is true.
       all green; `promote` attached and verified the public assets.
 - [ ] `SHA256SUMS` and `SHA256SUMS.minisig` are attached; the signature verifies with the committed
       public key.
-- [ ] Operator installed the published `.pkg` on macOS ARM and the `.deb` on Linux ARM and x86;
-      `sagemcom --version` matches; `sagemcom-daemon install` rendered the service; `sagemcom daemon
-      status` answered.
+- [ ] Operator installed the published `.pkg` on macOS ARM and the `.deb` on Linux arm64 and amd64;
+      `sagemcom --version` matches; `sagemcom-daemon install` rendered the service;
+      `sagemcom-daemon start` started it; `sagemcom daemon status` answered. The armhf `.deb` is
+      cross-built and digest-verified, not CI-installed.
+- [ ] The cask PR (`chore/cask-<version>`) is open or merged, and the cask's `version`/`sha256`
+      match the published pkg.
+- [ ] `apt-repo.yml` is green for the published release; `dists/stable/InRelease` verifies with the
+      published `sagemcom-archive-keyring.gpg` and lists `amd64 arm64 armhf`.
 - [ ] The release notes state the tag, the commit, the live-acceptance SHA, and any named omission.
 
 ---
@@ -1098,6 +1228,12 @@ Recorded gaps and decisions:
 - **OPERATOR ACTION — `packaging/minisign.pub`.** The operator generates the minisign key pair and
   commits the public key. `MINISIGN_SECRET_KEY` is a repository secret. The public key is not in the
   tree today.
+- **OPERATOR ACTION — apt-repo `APT_SIGNING_KEY`.** The operator generates the repository GPG key and
+  stores its private half as the `APT_SIGNING_KEY` secret. The public keyring is exported by
+  `apt-repo.yml` at publish time; it is never committed. GitHub Pages must be enabled for the
+  repository and the `github-pages` environment must exist.
+- **PLANNED — cask bump.** `publish` rewrites `Casks/sagemcom.rb` on a tag and opens the cask PR; no
+  release has run it yet. The cask gate itself is live in `gate.yml` (`cask`).
 - **UNEXECUTED — release dry run.** No `workflow_dispatch` rehearsal of `release.yml` has run. The
   first rehearsal is still owed.
 - **PLANNED — release guards.** The `Gate success` check-run lookup and the `LIVE_ACCEPTANCE_SHA`

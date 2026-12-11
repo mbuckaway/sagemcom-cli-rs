@@ -55,12 +55,13 @@ crates/
     src/
       main.rs         startup, signal loop, shutdown
       config.rs       daemon.toml schema, validation, persistence
+      logging.rs      stdout plus one rotating log file (tracing writer)
       ladder.rs       one cycle, pure decision function
       probes.rs       local link, TCP, HTTP site probes
       policy.rs       counter, cooldown, rolling cap (pure arithmetic)
       state.rs        shared status snapshot
       control.rs      axum router over the Unix socket
-      service.rs      renders the packaging/*.in templates; install and uninstall
+      service.rs      renders the packaging/*.in templates; install, start, and uninstall
 ```
 
 As built in RE11, the crate also holds `client.rs` (the `ModemClient` seam over the API client and
@@ -626,7 +627,8 @@ silently ignored.
 | `daemon.probe_timeout_secs` | int | `5` | > 0 |
 | `daemon.failure_threshold` | int | `5` | > 0 |
 | `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
-| `daemon.max_reboots_per_day` | int | `12` | > 0 |
+| `daemon.max_reboots_per_run` | int | `12` | > 0 |
+| `daemon.scheduled_reboot_secs` | int | `0` | 0..=2592000 (30 days); `0` disables the timer |
 | `daemon.interface` | string | `"auto"` | `"auto"` or an existing interface |
 | `modem.host` | string | required | non-empty |
 | `modem.port` | int | `80` | 1..=65535 |
@@ -679,7 +681,8 @@ on tick (polled only between cycles; a missed tick is coalesced, not queued):
 
 Rules that must not drift:
 
-1. A link-down cycle changes nothing. It is not a success and not a failure.
+1. A link-down cycle changes nothing in the ladder. It is not a success and not a failure; the
+   periodic timer (§10.3), when due, still fires.
 2. At most one failure per cycle, even if WAN and sites both fail.
 3. A modem TCP failure short-circuits steps 3 and 4.
 4. WAN `Unknown` (unknown path or unsupported firmware) does not count by itself. The site
@@ -721,7 +724,7 @@ same arithmetic over `u64` seconds, so the proof does not need a clock.
 
 - Threshold: `consecutive_failures >= failure_threshold`.
 - Cooldown: `now < cooldown_until` → no reboot.
-- Cap: count entries with `now.saturating_duration_since(t) < 24 h`; if `>= max_reboots_per_day`
+- Cap: count entries with `now.saturating_duration_since(t) < 24 h`; if `>= max_reboots_per_run`
   → no reboot.
 - On reboot: push `now`, set counter 0, set cooldown.
 - On success: set counter 0. Do not clear the cooldown; it protects the modem even if a probe
@@ -732,8 +735,25 @@ same arithmetic over `u64` seconds, so the proof does not need a clock.
 - A failure recorded during the cooldown is logged and leaves the counter unchanged; the cooldown
   deadline is never extended.
 
+The periodic timer (`daemon.scheduled_reboot_secs` = `N`, `0` disables it) reboots the modem on its
+own schedule, independent of the ladder and the failure threshold. It is evaluated at the end of
+each scheduled check cycle, so a due deadline is only observed on the first cycle at or after it:
+with `interval_secs` > N the reboot happens on that next cycle, i.e. every `max(interval_secs, N)`
+seconds (rounded up to the next cycle when `N` is not a multiple of `interval_secs`). The first
+scheduled cycle arms the timer `N` seconds ahead, so it never fires at startup; a later cycle fires
+once when the deadline is due and then moves the deadline forward by `N`. The timer is independent
+of the ladder: it still fires after a link-down cycle or a cycle that aborted on a modem or WAN
+failure, because those paths only affect the failure counter. A cycle that needs re-login is the
+exception: it skips the timer and leaves the deadline in place, so the next healthy cycle fires it.
+A live `PUT /v1/config` change to the key re-arms the timer one interval from the next cycle. A
+scheduled reboot bypasses the threshold and the cooldown like a manual one, but it is recorded in
+the same rolling window and is still bounded by the 24 h cap; a cap refusal is logged and not
+retried. A scheduled cycle that already rebooted at the threshold only advances the timer, so one
+cycle never reboots twice. The status `last_reboot.reason` literal for a timer reboot is
+`scheduled`.
+
 The cap is **in-memory**: `reboot_times` is a `VecDeque` that is empty when the daemon process
-starts, so `max_reboots_per_day` bounds reboots **per daemon lifetime**, not across a restart.
+starts, so `max_reboots_per_run` bounds reboots **per daemon run**, not across a restart.
 There is no absolute "no more than 12 per rolling 24 h" guarantee once the daemon restarts; every
 restart begins a fresh window (and `reboots_last_24h` likewise counts only since process start).
 
@@ -768,7 +788,8 @@ catches the underlying fault. Recorded as a design decision.
 ### 10.6 Startup and auth
 
 1. Parse args, load config, validate, load secret.
-2. Initialise logging (`RUST_LOG`, default `info`).
+2. Initialise logging: `RUST_LOG` (default `info`) and the tee/rotation sink selected by
+   `--log-file`/`SAGEMCOM_LOG_FILE` (§10.9).
 3. `login()` once. `Authentication` or `LoginRetry` → exit 3. Network error → exit 5.
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
@@ -799,16 +820,56 @@ ends in a re-login records no failure, so the policy counter is unchanged.
 
 ### 10.8 Service subcommands
 
-`sagemcom-daemon` has three operator subcommands, independent of the control plane:
+`sagemcom-daemon` has four operator subcommands, independent of the control plane:
 
 | Command | Effect |
 |---|---|
 | `init` | Write a commented `daemon.toml` with defaults and an empty `modem.host` placeholder; refuse to overwrite without `--force` |
 | `install` | Render the platform template (LaunchAgent plist or systemd unit), write it, print the enable command |
+| `start` | Start the installed service: `launchctl bootstrap` (or `kickstart -k` when the label is already loaded) on macOS, `systemctl --user daemon-reload` then `systemctl --user start sagemcom-daemon` on Linux |
 | `uninstall` | Stop the service and remove the unit/plist; leave the config and logs in place |
 
 `install` never starts the service silently; it prints the exact `launchctl`/`systemctl`
-command. This keeps the operator in control and makes the install auditable.
+command. `start` is the explicit second step: it refuses when the service file is absent (exit 2,
+naming `sagemcom-daemon install`), and on Linux it adds the `loginctl enable-linger <user>` hint to a
+failed start. On Linux `start` runs `systemctl --user start` and does **not** enable the unit at
+login; `install` prints the `enable --now` form for that. This keeps the operator in control and
+makes the install auditable.
+
+### 10.9 Logging
+
+`tracing_subscriber` writes one process log through `logging::LogSink`. The sink **tees** every event
+to stdout (so a foreground run still prints it on the terminal) and, when a file is selected, appends
+the same event to a size-based rotating file. The launchd plist keeps `StandardErrorPath` for stderr
+but sets no `StandardOutPath`.
+
+Path resolution, highest priority first:
+
+1. `--log-file PATH`.
+2. `SAGEMCOM_LOG_FILE`.
+3. Platform default: macOS `~/Library/Logs/sagemcom-daemon.log`; Linux **none**, because journald
+   owns the log.
+
+The file is created and kept mode `0600`. Rotation keeps five files — the current
+`sagemcom-daemon.log` plus `.1` through `.4` — at 10 MiB each, so the log is bounded at about 50 MiB.
+An existing file is appended to and its length counts toward the next rotation. An unopenable path
+writes one warning to stderr and leaves a stdout-only sink; a bad log path never stops the daemon.
+
+The event list is stable enough for an operator to follow a run without debug output:
+
+| Event | Level | Fields |
+|---|---|---|
+| Startup | `info` | host, user, interval, failure threshold, cooldown, `max_reboots_per_run`, scheduled interval, log file, socket path |
+| One line per cycle | `info` | `ok`, per-step `link`/`modem`/`wan`/`sites`, outcome (`success`/`failure`/`skip`), consecutive failures, `reboots_last_24h`, cooldown, origin (`scheduled`/`manual`) |
+| Reboot, before | `info`/`warn` | reason (`threshold`/`manual`/`scheduled`), reboot count |
+| Reboot, after | `info` | reason and outcome (`ok`/`accepted`/`failed`) |
+| Suppressed reboot | `info`/`warn` | cooldown or cap, with the limit |
+| Control actions | `info` | check-now request/refusal/completion, changed config fields, stop request, manual reboot refusal and outcome |
+| Re-login | `info`/`warn` | request, success, failure count |
+| Shutdown | `info` | reason (`shutdown`/`failure`/`usage`/`relogin_limit`/`network`) and uptime |
+
+The log never carries the password, the auth key, a cnonce, a session id, or a cookie value
+(§14). Linux operators read the same events with `journalctl --user -u sagemcom-daemon`.
 
 ## 11. Control plane
 
@@ -874,7 +935,7 @@ Status response:
 `last_check` and `last_reboot` are `null` before the first cycle / first reboot. Timestamps are UTC
 RFC 3339 from a pure `std::time` helper (Howard Hinnant's days-to-civil algorithm, clamped to
 1970-01-01T00:00:00Z .. 9999-12-31T23:59:59Z); no `chrono`, no `time`. `last_reboot.reason` is
-`threshold` or `manual`, derived at the call site.
+`threshold`, `manual` or `scheduled`, derived at the call site.
 
 The step literals are fixed: `link` is `up|down`; `modem` is `ok|failed`; `wan` is
 `up|down|unknown|failed`; `sites` is `ok|failed|skipped`. `skipped` marks a step that did not run
@@ -1225,7 +1286,10 @@ pub enum TransportError {
 - Daemon: `tracing`. Default `info`; `RUST_LOG` overrides. Fields: cycle outcome, step, failure
   count, cooldown, reboot reason, socket path. Never: password, auth key, cnonce, session id,
   cookie value.
-- macOS writes to the plist's log files (0600). Linux writes to journald.
+- The rotating sink, its paths, `--log-file`/`SAGEMCOM_LOG_FILE`, and the event list are §10.9.
+  macOS tees to stdout and its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600, five files of
+  10 MiB); launchd keeps `StandardErrorPath` for stderr and sets no `StandardOutPath`. Linux writes
+  to journald unless a file is selected explicitly.
 - CLI: no `tracing` (the runbook bans it for the bespoke output). Errors are the JSON envelope.
 - The library's `Debug` implementations redact with the literal `<redacted>`: `ClientConfig`
   (password), `Session` (session id, nonce), and `EnvelopeBody` (session id, auth key). `WanStatus`
@@ -1259,7 +1323,7 @@ Kani runs on pure functions only. Suggested set:
 5. `policy::decide`: total over all inputs; a reboot is never returned while cooling down or at
    the cap; the counter stays within `0..=threshold`.
 6. `policy::window`: pruning never panics; the window length is bounded by
-   `max_reboots_per_day + 1`.
+   `max_reboots_per_run + 1`.
 7. `config::validate`: rejects zero/negative interval, timeout and threshold; accepts defaults.
 
 Kani needs nightly and a separate CI job; it does not gate the normal test job.
@@ -1354,6 +1418,12 @@ Each epic is one PR series on a `topic/*` branch, squash-merged. Tests come firs
 - The Rust CLI accepts `SALTROUTER_*` environment names during migration, then deprecates them.
 - Rollback is uninstall: stop and remove the service, delete the binaries. No data migration, no
   destructive change. The modem is untouched.
+- **Distribution and update.** macOS installs and updates through a Homebrew cask
+  (`brew install --cask sagemcom`, `brew upgrade --cask sagemcom`); Linux installs and updates through
+  an apt repository on GitHub Pages (`apt update && apt upgrade sagemcom`), or the one-shot
+  `curl -fsSL https://mbuckaway.github.io/sagemcom-cli-rs/install.sh | bash`. There is **no CLI
+  self-updater**: the package manager owns the binaries, and the running daemon is restarted through
+  its service manager after an upgrade (`docs/runbooks/updating.md`).
 
 ## 17. Open questions
 

@@ -233,6 +233,68 @@ fn test_policy_decide_returns_skipcooldown_at_threshold_while_cooling() {
 }
 
 #[test]
+fn test_policy_scheduled_bypasses_cooldown() {
+    // Arrange — a reboot starts the cooldown, then the timer fires inside it.
+    let start = Instant::now();
+    let cfg = cfg();
+    let mut policy = Policy::new();
+    policy.record_reboot(start, &cfg);
+    let due = start + Duration::from_secs(1);
+
+    // Act
+    let accepted = policy.request_scheduled(due, &cfg);
+
+    // Assert — the schedule ignores the cooldown but records the reboot.
+    assert_eq!(
+        (
+            accepted,
+            policy.reboot_count(due),
+            policy.is_cooling(due),
+            policy.consecutive_failures()
+        ),
+        (true, 2, true, 0)
+    );
+}
+
+#[test]
+fn test_policy_scheduled_at_cap_refused() {
+    // Arrange — twelve recorded reboots fill the rolling cap.
+    let start = Instant::now();
+    let cfg = burst_cfg();
+    let mut policy = Policy::new();
+    (0..12).for_each(|index| policy.record_reboot(start + Duration::from_secs(index), &cfg));
+    let now = start + Duration::from_secs(12);
+
+    // Act
+    let accepted = policy.request_scheduled(now, &cfg);
+
+    // Assert
+    assert_eq!((accepted, policy.reboot_count(now)), (false, 12));
+}
+
+#[test]
+fn test_policy_scheduled_records_reboot_and_starts_cooldown() {
+    // Arrange — no failures and no prior reboot.
+    let now = Instant::now();
+    let cfg = cfg();
+    let mut policy = Policy::new();
+
+    // Act
+    let accepted = policy.request_scheduled(now, &cfg);
+
+    // Assert
+    assert_eq!(
+        (
+            accepted,
+            policy.reboot_count(now),
+            policy.is_cooling(now),
+            policy.consecutive_failures()
+        ),
+        (true, 1, true, 0)
+    );
+}
+
+#[test]
 fn policy_totality() {
     // Arrange — every small combination of threshold, failures, cooldown and
     // recent reboots, against a cap of two.

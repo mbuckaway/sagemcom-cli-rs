@@ -17,6 +17,7 @@ use sagemcom_daemon::client::ModemClient;
 use sagemcom_daemon::config::DaemonConfig;
 use sagemcom_daemon::daemon::Daemon;
 use sagemcom_daemon::probes::{LinkStatus, ProbeError, Probes};
+use sagemcom_daemon::state::RebootReason;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -198,8 +199,15 @@ fn config(failure_threshold: i64, cooldown_secs: i64, max_reboots: i64) -> Daemo
     config.daemon.interval_secs = 1;
     config.daemon.failure_threshold = failure_threshold;
     config.daemon.reboot_cooldown_secs = cooldown_secs;
-    config.daemon.max_reboots_per_day = max_reboots;
+    config.daemon.max_reboots_per_run = max_reboots;
     "modem.invalid".clone_into(&mut config.modem.host);
+    config
+}
+
+/// Build a configuration whose periodic timer is armed.
+fn scheduled_config(scheduled_reboot_secs: i64, max_reboots: i64) -> DaemonConfig {
+    let mut config = config(5, 1_800, max_reboots);
+    config.daemon.scheduled_reboot_secs = scheduled_reboot_secs;
     config
 }
 
@@ -463,6 +471,86 @@ async fn daemon_shutdown_within_deadline() {
         (status, logouts(&counts), elapsed <= Duration::from_secs(8)),
         (ExitStatus::Success, 1, true)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_scheduled_reboot() {
+    // Arrange — a healthy link and modem with a one-second timer.
+    let (client, counts) = client();
+    let (probes, _probe_counts) = probes(ProbePlan {
+        link: LinkStatus::Up,
+        modem: true,
+        modem_delay: None,
+        sites: Ok(true),
+    });
+    let (shutdown, daemon) = shutdown_pair();
+    let daemon = Daemon::new(client, probes, scheduled_config(1, 12), daemon);
+    let shared = daemon.shared();
+
+    // Act
+    let status = run_for(daemon, shutdown, 3_500)
+        .await
+        .expect("the daemon must stay up until the trigger");
+
+    // Assert — the timer fires once a second and records its reason.
+    assert_eq!((status, reboots(&counts)), (ExitStatus::Success, 3));
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_scheduled_reboot_disabled() {
+    // Arrange — the default zero interval leaves the timer off.
+    let (client, counts) = client();
+    let (probes, _probe_counts) = probes(ProbePlan {
+        link: LinkStatus::Up,
+        modem: true,
+        modem_delay: None,
+        sites: Ok(true),
+    });
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act
+    let status = run_for(
+        Daemon::new(client, probes, config(5, 1_800, 12), daemon),
+        shutdown,
+        3_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — no scheduled reboot is sent.
+    assert_eq!((status, reboots(&counts)), (ExitStatus::Success, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_scheduled_reboot_cap() {
+    // Arrange — a one-second timer with a rolling cap of two.
+    let (client, counts) = client();
+    let (probes, _probe_counts) = probes(ProbePlan {
+        link: LinkStatus::Up,
+        modem: true,
+        modem_delay: None,
+        sites: Ok(true),
+    });
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act
+    let status = run_for(
+        Daemon::new(client, probes, scheduled_config(1, 2), daemon),
+        shutdown,
+        4_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — the cap stops the third and later timer fires.
+    assert_eq!((status, reboots(&counts)), (ExitStatus::Success, 2));
 }
 
 #[tokio::test(start_paused = true)]

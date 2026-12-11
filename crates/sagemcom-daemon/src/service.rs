@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-//! Render and install the platform service file.
+//! Render, install, start and remove the platform service file.
 //!
 //! The templates are runtime data, never `include_str!`-ed into the binary.
 //! [`install`] resolves the platform template, renders it once against a
 //! placeholder table, writes it 0644 through a same-directory temporary file
 //! and a rename, and returns the exact enable command. It never runs a service
-//! manager. [`uninstall`] always runs the platform stop through an injected
-//! closure, ignores its status, removes the file, and then reloads Linux.
+//! manager. [`start`] starts the installed service through an injected closure,
+//! and [`uninstall`] stops it the same way, removes the file, and then reloads
+//! Linux.
 //!
-//! Both functions take the platform, the install paths and the environment
-//! lookup as seams, so every branch is testable without a real service
-//! manager (`CI-AND-RELEASE.md` §7.1).
+//! Every function takes the platform, the install paths and the environment
+//! lookup as seams, so every branch is testable without a real service manager
+//! (`CI-AND-RELEASE.md` §7.1).
 
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -23,15 +24,17 @@ use crate::cli::ExitStatus;
 use crate::config::{self, Platform};
 
 /// Set the `LaunchAgent` label and the systemd instance name.
-const LABEL: &str = "com.mbuckaway.sagemcom-daemon";
+const LABEL: &str = "ca.buckaway.sagemcom-daemon";
 /// Set the `LaunchAgent` template file name.
-const PLIST_TEMPLATE: &str = "com.mbuckaway.sagemcom-daemon.plist.in";
+const PLIST_TEMPLATE: &str = "ca.buckaway.sagemcom-daemon.plist.in";
 /// Set the installed `LaunchAgent` file name.
-const PLIST_FILE: &str = "com.mbuckaway.sagemcom-daemon.plist";
+const PLIST_FILE: &str = "ca.buckaway.sagemcom-daemon.plist";
 /// Set the systemd template file name.
 const UNIT_TEMPLATE: &str = "sagemcom-daemon.service.in";
 /// Set the installed systemd unit file name.
 const UNIT_FILE: &str = "sagemcom-daemon.service";
+/// Set the systemd instance name that `start` passes to `systemctl`.
+const SYSTEMD_SERVICE: &str = "sagemcom-daemon";
 /// Set the data directories that Linux searches when `$XDG_DATA_DIRS` is unset.
 const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 /// Set the systemd enable command that `install` prints.
@@ -60,6 +63,13 @@ pub struct InstallReport {
     pub target: PathBuf,
     /// Set the exact enable command for the operator to run.
     pub enable: String,
+}
+
+/// Report one completed start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartReport {
+    /// Set the service name that the command started.
+    pub service: String,
 }
 
 /// Report one completed uninstall.
@@ -136,6 +146,18 @@ pub enum ServiceError {
         /// Set the operating-system message.
         message: String,
     },
+    /// Report that the platform service file is absent.
+    #[error("the service file {path} is missing; run `sagemcom-daemon install` first")]
+    NotInstalled {
+        /// Set the expected service file path.
+        path: PathBuf,
+    },
+    /// Report a service manager command that failed.
+    #[error("cannot start the service: {message}")]
+    Start {
+        /// Set the command failure and its hint.
+        message: String,
+    },
 }
 
 impl ServiceError {
@@ -156,8 +178,6 @@ struct Placeholders {
     config: String,
     /// Set the `LaunchAgent` label.
     label: &'static str,
-    /// Set the macOS standard-output log path.
-    stdout_log: String,
     /// Set the macOS standard-error log path.
     stderr_log: String,
 }
@@ -169,7 +189,6 @@ impl Placeholders {
             "BINARY" => Some(&self.binary),
             "CONFIG" => Some(&self.config),
             "LABEL" => Some(self.label),
-            "STDOUT_LOG" => Some(&self.stdout_log),
             "STDERR_LOG" => Some(&self.stderr_log),
             _ => None,
         }
@@ -243,6 +262,112 @@ pub fn uninstall(
     };
     reload_service(platform, run);
     Ok(UninstallReport { target, removed })
+}
+
+/// Start the installed platform service.
+///
+/// Every `launchctl` or `systemctl` call goes through `run`, the same seam that
+/// [`uninstall`] uses, so the command never starts a service manager itself. On
+/// macOS the function asks `launchctl print` whether the label is loaded and
+/// chooses `bootstrap` for a stopped label or `kickstart -k` for a running one.
+/// On Linux it reloads the user manager and starts the unit. A missing service
+/// file is an error that tells the operator to run `sagemcom-daemon install`.
+///
+/// # Errors
+///
+/// Return [`ServiceError::Home`] when `HOME` is absent,
+/// [`ServiceError::HomeRead`] when the home metadata cannot be read,
+/// [`ServiceError::NotInstalled`] when the installed service file is absent,
+/// and [`ServiceError::Start`] when a service manager command fails.
+pub fn start(
+    platform: Platform,
+    env: &dyn Fn(&str) -> Option<String>,
+    run: &dyn Fn(&[&str]) -> std::io::Result<()>,
+) -> Result<StartReport, ServiceError> {
+    match platform {
+        Platform::MacOs => start_macos(env, run)?,
+        Platform::Linux => start_linux(env, run)?,
+    }
+    Ok(StartReport {
+        service: service_name(platform).to_owned(),
+    })
+}
+
+/// Return the service name that `start` reports.
+fn service_name(platform: Platform) -> &'static str {
+    match platform {
+        Platform::MacOs => LABEL,
+        Platform::Linux => SYSTEMD_SERVICE,
+    }
+}
+
+/// Start the installed `LaunchAgent`.
+fn start_macos(
+    env: &dyn Fn(&str) -> Option<String>,
+    run: &dyn Fn(&[&str]) -> std::io::Result<()>,
+) -> Result<(), ServiceError> {
+    let home = config::home_path(env).ok_or(ServiceError::Home)?;
+    let uid = home_uid(&home)?;
+    let target = install_target(Platform::MacOs, &home, env);
+    require_installed(&target)?;
+    let service = format!("gui/{uid}/{LABEL}");
+    let result = if run(&["launchctl", "print", &service]).is_ok() {
+        run(&["launchctl", "kickstart", "-k", &service])
+    } else {
+        let target_text = display(&target);
+        run(&["launchctl", "bootstrap", &service, target_text.as_str()])
+    };
+    result.map_err(|error| start_error(Platform::MacOs, env, &error))
+}
+
+/// Start the installed systemd user unit.
+fn start_linux(
+    env: &dyn Fn(&str) -> Option<String>,
+    run: &dyn Fn(&[&str]) -> std::io::Result<()>,
+) -> Result<(), ServiceError> {
+    let target = target_path(Platform::Linux, env)?;
+    require_installed(&target)?;
+    let failure = |error: std::io::Error| start_error(Platform::Linux, env, &error);
+    run(&["systemctl", "--user", "daemon-reload"]).map_err(failure)?;
+    run(&["systemctl", "--user", "start", SYSTEMD_SERVICE]).map_err(failure)?;
+    Ok(())
+}
+
+/// Reject a service file that `install` has not written.
+fn require_installed(path: &Path) -> Result<(), ServiceError> {
+    if path.is_file() {
+        return Ok(());
+    }
+    Err(ServiceError::NotInstalled {
+        path: path.to_path_buf(),
+    })
+}
+
+/// Build the error of a failed service manager command.
+///
+/// Linux adds the lingering hint: without `loginctl enable-linger`, the user
+/// manager is not running and `systemctl --user` fails.
+fn start_error(
+    platform: Platform,
+    env: &dyn Fn(&str) -> Option<String>,
+    error: &std::io::Error,
+) -> ServiceError {
+    let message = match platform {
+        Platform::MacOs => error.to_string(),
+        Platform::Linux => format!(
+            "{error}; run `loginctl enable-linger {}` so the user manager starts at login",
+            linux_user(env)
+        ),
+    };
+    ServiceError::Start { message }
+}
+
+/// Return the user name that the Linux hint names.
+fn linux_user(env: &dyn Fn(&str) -> Option<String>) -> String {
+    env("USER")
+        .filter(|value| !value.is_empty())
+        .or_else(|| env("LOGNAME").filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "<user>".to_owned())
 }
 
 /// Return the template file name that the platform uses.
@@ -351,24 +476,17 @@ fn placeholders(
     } else {
         escape_value(platform, &display(&config_path))
     };
-    let (stdout_log, stderr_log) = match platform {
-        Platform::MacOs => (
-            escape_value(
-                platform,
-                &display(&home.join("Library/Logs/sagemcom-daemon.log")),
-            ),
-            escape_value(
-                platform,
-                &display(&home.join("Library/Logs/sagemcom-daemon.err.log")),
-            ),
+    let stderr_log = match platform {
+        Platform::MacOs => escape_value(
+            platform,
+            &display(&home.join("Library/Logs/sagemcom-daemon.err.log")),
         ),
-        Platform::Linux => (String::new(), String::new()),
+        Platform::Linux => String::new(),
     };
     Ok(Placeholders {
         binary,
         config,
         label: LABEL,
-        stdout_log,
         stderr_log,
     })
 }

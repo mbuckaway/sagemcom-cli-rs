@@ -46,7 +46,7 @@ changelog = "../../packaging/debian-changelog"
 assets = [
   ["target/release/sagemcom", "usr/bin/", "755"],
   ["target/release/sagemcom-daemon", "usr/bin/", "755"],
-  ["../../packaging/com.mbuckaway.sagemcom-daemon.plist.in", "usr/share/sagemcom/packaging/", "644"],
+  ["../../packaging/ca.buckaway.sagemcom-daemon.plist.in", "usr/share/sagemcom/packaging/", "644"],
   ["../../packaging/sagemcom-daemon.service.in", "usr/share/sagemcom/packaging/", "644"],
   ["../../packaging/sagemcom.lintian-overrides", "usr/share/lintian/overrides/sagemcom", "644"],
 ]

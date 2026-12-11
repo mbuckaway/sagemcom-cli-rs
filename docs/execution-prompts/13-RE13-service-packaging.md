@@ -152,7 +152,7 @@ Epic-specific:
 
 ```sh
 test -f crates/sagemcom-daemon/src/service.rs
-test -f packaging/com.mbuckaway.sagemcom-daemon.plist.in
+test -f packaging/ca.buckaway.sagemcom-daemon.plist.in
 test -f packaging/sagemcom-daemon.service.in
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/service.rs
 ! rg -n 'plist::|sd_notify' crates/sagemcom-daemon/src

@@ -67,24 +67,40 @@ The nextest default profile selects **no** tests (`default-filter = "none()"`), 
 
 ## Install
 
-macOS (Apple Silicon). The release ships a signed, notarized `.pkg` inside a signed, notarized
-`.dmg`. The package installs both binaries, the service templates, the licence, this README and
-`daemon.toml.example`; it installs no service and never writes a password.
+macOS (Apple Silicon) uses a Homebrew cask backed by the signed, notarized `.pkg`. The tap is
+two-argument because the repository has no `homebrew-` prefix; Homebrew 7 also needs the tap trusted:
 
 ```sh
-hdiutil attach -nobrowse -readonly -mountpoint /tmp/sagemcom-dmg sagemcom-<version>.dmg
-pkgutil --check-signature /tmp/sagemcom-dmg/sagemcom-<version>.pkg
-spctl --assess --type install /tmp/sagemcom-dmg/sagemcom-<version>.pkg
-sudo installer -pkg /tmp/sagemcom-dmg/sagemcom-<version>.pkg -target /
+brew tap mbuckaway/sagemcom-cli-rs https://github.com/mbuckaway/sagemcom-cli-rs
+brew trust mbuckaway/sagemcom-cli-rs
+brew install --cask sagemcom
 sagemcom --version
 ```
 
-Linux (arm64 or amd64):
+The auto-tapping form is `brew install --cask mbuckaway/sagemcom-cli-rs/sagemcom`. The package
+installs both binaries, the service templates, the licence, this README and `daemon.toml.example`
+into `/usr/local/bin` and `/usr/local/share`; it installs no service and never writes a password.
+
+Linux (`amd64`, `arm64` or `armhf`) uses the apt repository:
 
 ```sh
-sudo apt-get install ./sagemcom_<version>_<arch>.deb
+curl -fsSL https://mbuckaway.github.io/sagemcom-cli-rs/install.sh | bash
 sagemcom --version
 ```
+
+The script adds the signed apt source and installs `sagemcom`. To inspect it first:
+
+```sh
+curl -fsSL https://mbuckaway.github.io/sagemcom-cli-rs/install.sh -o /tmp/install.sh
+less /tmp/install.sh
+bash /tmp/install.sh --dry-run       # prints the commands, changes nothing
+bash /tmp/install.sh
+```
+
+A single downloaded `.deb` also works: `sudo apt-get install ./sagemcom_<version>_<arch>.deb`.
+
+Updates are `brew upgrade --cask sagemcom` (macOS) and `sudo apt update && sudo apt upgrade sagemcom`
+(Linux). There is no CLI self-updater. See [`docs/runbooks/updating.md`](docs/runbooks/updating.md).
 
 From source:
 
@@ -97,18 +113,21 @@ Install the daemon as a user service after the package is installed. The package
 ```sh
 sagemcom-daemon init      # writes ~/.config/sagemcom/daemon.toml; refuses to overwrite without --force
 sagemcom-daemon install   # renders the LaunchAgent or systemd user unit; prints the enable command
+sagemcom-daemon start     # starts the installed service (launchctl / systemctl --user)
 sagemcom-daemon uninstall # stops the service and removes the unit; leaves the config and logs
 ```
 
-The password is not a config key. The daemon reads `SAGEMCOM_PASSWORD` (`SAGEMCOM_PW` is the
+The daemon keeps its own rotating log at `~/Library/Logs/sagemcom-daemon.log` on macOS (current file
+plus `.1`–`.4`, 10 MiB each); Linux uses journald. `--log-file`/`SAGEMCOM_LOG_FILE` select another
+path. The password is not a config key. The daemon reads `SAGEMCOM_PASSWORD` (`SAGEMCOM_PW` is the
 fallback) or `~/.config/sagemcom/.env` with mode `0600`. Never pass it on a command line.
 
 ## Platform support
 
-- macOS on Apple Silicon (arm64) only; no Intel build.
-- Linux arm64 and amd64 (Ubuntu 22.04 or newer, glibc 2.35 floor).
+- macOS on Apple Silicon (arm64) only; no Intel build. The cask requires macOS 14 (Sonoma) or newer;
+  the `.pkg` itself still carries no `os-version min`.
+- Linux `arm64`, `amd64` and `armhf` (Ubuntu 22.04 or newer, glibc 2.35 floor).
 - No Windows.
-- The package does not yet declare a minimum macOS version.
 
 ## Usage
 
@@ -151,13 +170,20 @@ once, runs one cycle per interval without overlap, re-logs in on a session error
 modem when its policy allows; no agent-run test reboots anything.
 
 ```sh
-sagemcom-daemon init [--config PATH] [--force]   # write a commented daemon.toml template
-sagemcom-daemon [--config PATH] [--env-file PATH] # run the monitor loop
+sagemcom-daemon init [--config PATH] [--force]    # write a commented daemon.toml template
+sagemcom-daemon install                           # render the LaunchAgent or systemd user unit
+sagemcom-daemon start                             # start the installed service
+sagemcom-daemon uninstall                         # stop it and remove the unit; keep config and logs
+sagemcom-daemon [--config PATH] [--env-file PATH] [--log-file PATH] # run the monitor loop
 ```
 
-`init` refuses to overwrite without `--force` and writes no secret. With no subcommand the binary
-resolves the config path (`--config`, then `$XDG_CONFIG_HOME/sagemcom/daemon.toml`, then
-`~/.config/sagemcom/daemon.toml`), loads and validates it, then loads `SAGEMCOM_PASSWORD` or
+`init` refuses to overwrite without `--force` and writes no secret. The monitor logs every cycle,
+each reboot's reason and outcome, control actions, startup and shutdown; the rotating file is
+`~/Library/Logs/sagemcom-daemon.log` on macOS and journald on Linux (`docs/DESIGN.md` §10.9).
+
+With no subcommand the binary resolves the config path (`--config`, then
+`$XDG_CONFIG_HOME/sagemcom/daemon.toml`, then `~/.config/sagemcom/daemon.toml`), loads and validates
+it, then loads `SAGEMCOM_PASSWORD` or
 `SAGEMCOM_PW` (or `--env-file`), logs in, and runs the loop until SIGTERM/SIGINT. Exit codes: 0 on a
 clean shutdown, 2 for an invalid config or an unresolvable path, 3 for a missing password or an auth
 failure, 5 for a network or protocol failure. It refuses to start with `AGENT=1` unless
@@ -185,11 +211,14 @@ let the next run refetch it.
 ## Release
 
 Per tag `v<version>` the release workflow builds, signs and notarizes a macOS `.pkg`, wraps it in a
-signed, notarized `.dmg`, builds arm64 and amd64 Ubuntu `.deb` packages, and publishes `SHA256SUMS`
-plus `SHA256SUMS.minisig`. There is no tarball and no installer bootstrap. Verify a downloaded
-artifact against `SHA256SUMS` with `sha256sum -c` (Linux) or `shasum -a 256 -c` (macOS); the
-checksum signature is published as `SHA256SUMS.minisig`. No release has been published yet; the
-operator procedure is [`docs/runbooks/release.md`](docs/runbooks/release.md).
+signed, notarized `.dmg`, builds `arm64`, `amd64` and `armhf` Ubuntu `.deb` packages (armhf is
+cross-compiled), and publishes `SHA256SUMS` plus `SHA256SUMS.minisig`. The tag also opens a PR that
+bumps the Homebrew cask, and publishing the release rebuilds the signed apt repository on GitHub
+Pages (`https://mbuckaway.github.io/sagemcom-cli-rs/`). There is no tarball and no CLI self-updater.
+Verify a downloaded artifact against `SHA256SUMS` with `sha256sum -c` (Linux) or `shasum -a 256 -c`
+(macOS); the checksum signature is published as `SHA256SUMS.minisig`. No release has been published
+yet; the operator procedure is [`docs/runbooks/release.md`](docs/runbooks/release.md), and the
+archive layout is [`docs/runbooks/apt-repo.md`](docs/runbooks/apt-repo.md).
 
 ## Licence
 

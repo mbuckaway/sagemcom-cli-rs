@@ -242,7 +242,7 @@ The full sequence with the same captures is what `scripts/operator/daemon-accept
 --i-am-the-operator` runs; commit its redacted evidence directory (no session id, auth key, cnonce
 or cookie) with the manual transcript.
 
-If the cap is exhausted by the manual test plus earlier activity, do not raise `max_reboots_per_day`
+If the cap is exhausted by the manual test plus earlier activity, do not raise `max_reboots_per_run`
 just to make the test pass. Record the cap refusal as evidence that the cap works, and either wait
 for the window or record the daemon-path reboot as blocked with the reason.
 
