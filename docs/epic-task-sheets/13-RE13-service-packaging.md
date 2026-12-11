@@ -193,7 +193,7 @@ Epic-specific:
 
 ```sh
 test -f crates/sagemcom-daemon/src/service.rs
-test -f packaging/com.mbuckaway.sagemcom-daemon.plist.in
+test -f packaging/ca.buckaway.sagemcom-daemon.plist.in
 test -f packaging/sagemcom-daemon.service.in
 ! rg -n 'unwrap\(|expect\(' crates/sagemcom-daemon/src/service.rs
 ! rg -n 'plist::|sd_notify' crates/sagemcom-daemon/src
@@ -257,8 +257,8 @@ Status line: `2026-12-10 — RE13 merged as P1 (squash b9df370, PR #30, branch d
 
 **Open questions**
 
-- `CLOSED 2026-12-09: LaunchAgent label and plist path.` Use `com.mbuckaway.sagemcom-daemon` and
-  `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist` verbatim (`ARCHITECTURE.md` §8.1,
+- `CLOSED 2026-12-09: LaunchAgent label and plist path.` Use `ca.buckaway.sagemcom-daemon` and
+  `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist` verbatim (`ARCHITECTURE.md` §8.1,
   `CI-AND-RELEASE.md` §7.2); no repo-versioned variant.
 - `CLOSED 2026-12-09: macOS install artifact.` The `.pkg` is RE15's distribution artifact; `install`
   writes the user plist. The two are not in conflict (`DESIGN.md` §10.8, `CI-AND-RELEASE.md` §7).

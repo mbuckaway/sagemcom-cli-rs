@@ -19,8 +19,8 @@ use tokio::time::Instant;
 
 use super::{
     Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, client_config, interval_from,
-    log_startup, next_deadline, prepare, relogin, run_with_control_plane, shutdown_reason,
-    shutdown_request,
+    log_startup, next_deadline, prepare, relogin, resolve_log_file, run_with_control_plane,
+    shutdown_reason, shutdown_request,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
@@ -788,6 +788,32 @@ fn test_daemon_startup_logs_operational_fields() {
     assert!(
         text.contains("socket_path="),
         "the startup log must name the socket path: {text}"
+    );
+}
+
+#[test]
+fn test_daemon_startup_logs_the_resolved_log_file() {
+    // Arrange — the log file comes from the environment, not the flag.
+    let (capture, _guard) = capture_logs();
+    let settings = client_config(&config(), "unused"); // gitleaks:allow - test-only fake credential
+    let env =
+        |key: &str| (key == crate::logging::LOG_FILE_ENV).then(|| "/tmp/from-env.log".to_owned());
+    let cli = Cli::try_parse_from(["sagemcom-daemon"]).expect("the default arguments parse");
+
+    // Act
+    let log_file = resolve_log_file(&cli, &env);
+    log_startup(
+        &settings,
+        &config(),
+        Duration::from_secs(60),
+        log_file.as_deref(),
+    );
+
+    // Assert — the summary names the resolved file, not `none`.
+    let text = capture.text();
+    assert!(
+        text.contains("log_file=/tmp/from-env.log"),
+        "the startup log must name the resolved log file: {text}"
     );
 }
 

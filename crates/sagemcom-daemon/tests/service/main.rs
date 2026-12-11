@@ -34,15 +34,19 @@ fn command(home: &Path, data: &Path, path_dir: &Path) -> Result<Command, Box<dyn
 }
 
 /// Write a fake `launchctl` and `systemctl` that record each call and exit zero.
+///
+/// The fake `launchctl` prints a property list for `print`, exactly as the real
+/// one does, so a probe whose stdout leaks into `start` is caught.
 fn fake_service_manager(directory: &Path) -> Result<(), Box<dyn Error>> {
     let marker = directory.join("calls");
-    let body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> '{}'\nexit 0\n",
-        marker.display()
+    let record = format!("printf '%s\\n' \"$0 $*\" >> '{}'\n", marker.display());
+    let launchctl = format!(
+        "#!/bin/sh\n{record}if [ \"$1\" = print ]; then printf 'launchctl property list\\n'; fi\nexit 0\n"
     );
-    for name in ["launchctl", "systemctl"] {
+    let systemctl = format!("#!/bin/sh\n{record}exit 0\n");
+    for (name, body) in [("launchctl", launchctl), ("systemctl", systemctl)] {
         let path = directory.join(name);
-        fs::write(&path, &body)?;
+        fs::write(&path, body)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
@@ -276,10 +280,10 @@ fn test_daemon_start_after_install_runs_the_manager() -> Result<(), Box<dyn Erro
     let mut start = command(&home, &data_dir(), &bin)?;
     let output = start.arg("start").output()?;
 
-    // Assert
+    // Assert — stdout carries the success line only, never the probe output.
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(started_message()), "stdout: {stdout}");
+    assert_eq!(stdout.trim_end(), started_message(), "stdout: {stdout}");
     assert_eq!(
         fs::read_to_string(calls(&bin))?,
         expected_start_calls(&home, &bin)?

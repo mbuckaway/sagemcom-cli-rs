@@ -20,7 +20,14 @@ cask "sagemcom" do
 
   pkg "sagemcom-#{version}.pkg"
 
-  uninstall pkgutil: "com.mbuckaway.sagemcom"
+  uninstall launchctl: "ca.buckaway.sagemcom-daemon",
+            pkgutil:   "com.mbuckaway.sagemcom",
+            delete:    [
+              "/usr/local/bin/sagemcom",
+              "/usr/local/bin/sagemcom-daemon",
+              "/usr/local/share/doc/sagemcom",
+              "/usr/local/share/sagemcom",
+            ]
 
   caveats <<~EOS
     The sagemcom daemon does not start automatically.

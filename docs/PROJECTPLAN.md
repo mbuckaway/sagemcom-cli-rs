@@ -736,9 +736,9 @@ The placement `OPEN:` is recorded in §1.4.
 | §6.3 policy | 6 | RFR-68 |
 | §6.4 control plane | 8 | RFR-69 |
 | §6.5 CLI daemon group | 6 | RFR-70 |
-| §6.6 service | 3 | RFR-71 |
-| **Daemon self-spec total** | **42** | — |
-| **Grand total** | **198** | 0 orphan rows |
+| §6.6 service | 4 | RFR-71 |
+| **Daemon self-spec total** | **43** | — |
+| **Grand total** | **199** | 0 orphan rows |
 
 `RFR-0` and `RFR-72`–`RFR-74` are enablement/documentation traces with no parity row; they are
 deliberately non-oracle and are listed here so the “every RFR has a task” check is exact.

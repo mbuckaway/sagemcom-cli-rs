@@ -101,6 +101,10 @@ The three Linux architectures are `amd64`, `arm64` and `armhf`; the apt archive 
 is `~/Library/Logs/sagemcom-daemon.log` on macOS and journald on Linux
 (`docs/DESIGN.md` §10.9).
 
+**Migration — daemon config key:** `daemon.max_reboots_per_day` was renamed to
+`daemon.max_reboots_per_run`; the rename is hard (the loader rejects unknown keys), so rename the key
+in `daemon.toml` before upgrading.
+
 ## 4. Restart the daemon after an upgrade
 
 The package upgrade replaces the binary; the running service keeps the old image. Restart it through

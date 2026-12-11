@@ -61,23 +61,34 @@ if [ "$dry_run" -eq 1 ]; then
   printf 'DRY RUN: nothing is installed.\n'
 fi
 
+# Download the keyring to a temporary file and only replace the installed one
+# after it is verified and parses as OpenPGP. A failed run never removes a
+# keyring that a previous install wrote.
+keyring_tmp="$(mktemp)"
+trap 'rm -f "$keyring_tmp"' EXIT
+
 run "${sudo_cmd[@]}" install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d
 run "${sudo_cmd[@]}" curl -fsSL \
-  -o "$KEYRING" "$BASE_URL/sagemcom-archive-keyring.gpg"
-run "${sudo_cmd[@]}" chmod 0644 "$KEYRING"
+  -o "$keyring_tmp" "$BASE_URL/sagemcom-archive-keyring.gpg"
 
 if [ "$dry_run" -eq 0 ]; then
-  if ! [ -s "$KEYRING" ]; then
+  if ! [ -s "$keyring_tmp" ]; then
     printf 'The downloaded keyring is empty; refusing to continue.\n' >&2
-    "${sudo_cmd[@]}" rm -f "$KEYRING"
+    exit 1
+  fi
+  if ! gpg --show-keys --with-colons "$keyring_tmp" >/dev/null 2>&1; then
+    printf 'The downloaded keyring is not a valid OpenPGP file; refusing to continue.\n' >&2
     exit 1
   fi
 fi
+
+run "${sudo_cmd[@]}" install -m 0644 "$keyring_tmp" "$KEYRING"
 
 printf 'Writing %s\n' "$SOURCES"
 if [ "$dry_run" -eq 0 ]; then
   printf 'Types: deb\nURIs: %s/\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
     "$BASE_URL" "$KEYRING" | "${sudo_cmd[@]}" tee "$SOURCES" >/dev/null
+  run "${sudo_cmd[@]}" chmod 0644 "$SOURCES"
 else
   printf 'Types: deb\nURIs: %s/\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
     "$BASE_URL" "$KEYRING"
@@ -86,4 +97,6 @@ fi
 run "${sudo_cmd[@]}" apt-get update
 run "${sudo_cmd[@]}" apt-get install -y sagemcom
 
-printf 'sagemcom installed.\n'
+if [ "$dry_run" -eq 0 ]; then
+  printf 'sagemcom installed.\n'
+fi

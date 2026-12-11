@@ -12,9 +12,9 @@
 //! `~/Library/Logs/sagemcom-daemon.log`; Linux keeps journald and writes no
 //! file (`DESIGN.md` §14).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -30,6 +30,8 @@ pub const DEFAULT_MAX_FILES: usize = 5;
 pub const LOG_FILE_ENV: &str = "SAGEMCOM_LOG_FILE";
 /// Set the mode of the log file.
 const FILE_MODE: u32 = 0o600;
+/// Set the mode of the log file's parent directory.
+const DIR_MODE: u32 = 0o700;
 /// Set the macOS log path below the home directory.
 const MACOS_LOG_SUFFIX: &str = "Library/Logs/sagemcom-daemon.log";
 
@@ -121,6 +123,11 @@ impl LogSink {
         }
         let state = match path {
             Some(path) => {
+                // A fresh HOME has no `Library/Logs`, so the open would fail
+                // ENOENT and the sink would silently degrade to stdout only.
+                // A create failure is not fatal on its own: the open below
+                // reports the real error when the path stays unusable.
+                let _ = create_parent(&path);
                 let file = open_private(&path, false)?;
                 let len = file.metadata()?.len();
                 Some(Mutex::new(State { file, path, len }))
@@ -153,7 +160,14 @@ impl LogSink {
         if state.len.saturating_add(size) > self.max_bytes {
             state.rotate(self.max_files)?;
         }
-        state.file.write_all(buffer)?;
+        if let Err(error) = state.file.write_all(buffer) {
+            // A partial write leaves the byte count wrong, so count what is
+            // actually on disk before reporting the failure.
+            if let Ok(metadata) = state.file.metadata() {
+                state.len = metadata.len();
+            }
+            return Err(error);
+        }
         state.len = state.len.saturating_add(size);
         Ok(())
     }
@@ -178,13 +192,31 @@ pub struct LogWriter<'a> {
     sink: &'a LogSink,
 }
 
-impl Write for LogWriter<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.sink.append(buffer)?;
-        let mut stdout = io::stdout().lock();
+impl LogWriter<'_> {
+    /// Write one event to stdout, then append it to the file.
+    ///
+    /// The stdout copy never depends on the file, so it is written first. A
+    /// file failure is reported on stderr without failing the event, because
+    /// the event already reached the other sink.
+    fn write_event(
+        stdout: &mut dyn Write,
+        file: impl FnOnce(&[u8]) -> io::Result<()>,
+        buffer: &[u8],
+    ) -> io::Result<usize> {
         stdout.write_all(buffer)?;
         stdout.flush()?;
+        if let Err(error) = file(buffer) {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "warning: cannot write the log file: {error}");
+        }
         Ok(buffer.len())
+    }
+}
+
+impl Write for LogWriter<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let mut stdout = io::stdout().lock();
+        Self::write_event(&mut stdout, |bytes| self.sink.append(bytes), buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -202,7 +234,7 @@ impl<'a> MakeWriter<'a> for LogSink {
 }
 
 /// Return the log path for the CLI flag, the environment and the platform.
-fn resolve_log_path(
+pub(crate) fn resolve_log_path(
     cli: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
     platform: Platform,
@@ -217,6 +249,23 @@ fn resolve_log_path(
         Platform::MacOs => config::home_path(env).map(|home| home.join(MACOS_LOG_SUFFIX)),
         Platform::Linux => None,
     }
+}
+
+/// Create the parent directory of one log file with mode `0700`.
+///
+/// The recursive builder leaves an existing directory untouched, so only the
+/// missing components that a fresh HOME lacks are created.
+fn create_parent(path: &Path) -> io::Result<()> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    DirBuilder::new()
+        .recursive(true)
+        .mode(DIR_MODE)
+        .create(parent)
 }
 
 /// Open one log file with mode `0600`, appending or truncating it.

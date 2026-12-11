@@ -35,6 +35,10 @@ jobs:
       GNUPGHOME: ${{ github.workspace }}/.apt-repo/gnupg
       PAGES_DIR: ${{ github.workspace }}/.apt-repo/pages
     steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Resolve the package version
         run: |
           set -euo pipefail
@@ -54,9 +58,10 @@ jobs:
           printf 'DEB_VERSION=%s\n' "${TAG#v}" >> "$GITHUB_ENV"
       - name: Install the apt repository tools
         # apt-ftparchive is not in every Ubuntu image, so install apt-utils.
+        # minisign verifies the release digests before they reach `stable`.
         run: |
           sudo apt-get update
-          sudo apt-get install -y apt-utils gnupg
+          sudo apt-get install -y apt-utils gnupg minisign
       - name: Download the release packages
         run: |
           set -euo pipefail
@@ -68,6 +73,17 @@ jobs:
           for arch in amd64 arm64 armhf; do
             test -s "debs/sagemcom_${DEB_VERSION}_${arch}.deb"
           done
+      - name: Verify the release packages
+        # The minisign trust root gates the bytes that reach `stable`: an
+        # unsigned digest list or a mismatched package stops the job here.
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber \
+            --pattern SHA256SUMS --pattern SHA256SUMS.minisig
+          minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          test "$(grep -Ec " sagemcom_${DEB_VERSION}_(amd64|arm64|armhf)\.deb" dist/SHA256SUMS)" = "3"
+          (cd debs && sha256sum -c <(grep -E " sagemcom_${DEB_VERSION}_(amd64|arm64|armhf)\.deb" ../dist/SHA256SUMS))
       - name: Build the apt repository
         run: |
           set -euo pipefail
@@ -78,6 +94,7 @@ jobs:
           done
           # Serve the installer at the URL the docs advertise.
           cp scripts/install.sh "$PAGES_DIR/install.sh"
+          test -s "$PAGES_DIR/install.sh"
           cd "$PAGES_DIR"
           for arch in amd64 arm64 armhf; do
             index="dists/stable/main/binary-$arch"

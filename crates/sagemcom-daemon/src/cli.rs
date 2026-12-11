@@ -9,6 +9,7 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use clap::{Parser, Subcommand};
 
@@ -203,6 +204,14 @@ fn run_start(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     }
 }
 
+/// Return whether one service command only probes the manager state.
+///
+/// `launchctl print` prints the full property list to stdout, so the probe
+/// must not write to the operator's stdout.
+fn is_state_probe(program: &str, rest: &[&str]) -> bool {
+    program == "launchctl" && rest.first() == Some(&"print")
+}
+
 /// Run one service manager command and reject a non-zero status.
 fn process_command(args: &[&str]) -> io::Result<()> {
     let Some((program, rest)) = args.split_first() else {
@@ -214,7 +223,12 @@ fn process_command(args: &[&str]) -> io::Result<()> {
     let mut command = std::process::Command::new(program);
     command.args(rest);
     remove_password_env(&mut command);
-    let status = command.status()?;
+    let status = if is_state_probe(program, rest) {
+        command.stdout(Stdio::null()).stderr(Stdio::piped());
+        command.output()?.status
+    } else {
+        command.status()?
+    };
     if status.success() {
         return Ok(());
     }

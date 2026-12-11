@@ -213,18 +213,50 @@ jobs:
           fi
           brew audit --cask "$tap/sagemcom"
 
+  installer:
+    # `scripts/install.sh` is Bash, so a Linux runner can exercise its syntax,
+    # help, dry-run flow and the macOS refusal without touching a real host.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the installer syntax
+        run: bash -n scripts/install.sh
+      - name: Check the installer help
+        run: ./scripts/install.sh --help
+      - name: Check the dry-run flow and the macOS refusal
+        run: |
+          set -euo pipefail
+          if [ "$(uname -s)" != 'Linux' ]; then
+            echo 'not a Linux kernel; the Linux dry-run cannot be exercised here' >&2
+            bash -n scripts/install.sh
+            ./scripts/install.sh --help
+            exit 0
+          fi
+          out=$(./scripts/install.sh --dry-run)
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -Fq 'DRY RUN: nothing is installed.'
+          printf '%s\n' "$out" | grep -Fq 'apt-get install -y sagemcom'
+          # Shadow `uname` so the Darwin refusal is exercised on Linux.
+          stub=$(mktemp -d)
+          trap 'rm -rf "$stub"' EXIT
+          printf '#!/bin/sh\nprintf "Darwin\\n"\n' > "$stub/uname"
+          chmod +x "$stub/uname"
+          refusal=$(PATH="$stub:$PATH" ./scripts/install.sh --dry-run)
+          printf '%s\n' "$refusal"
+          printf '%s\n' "$refusal" | grep -Fq 'This installer is Linux-only'
+
   gate-success:
     name: Gate success
     if: always()
-    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask]
+    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask, installer]
     runs-on: ubuntu-24.04
     env:
       NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Assert every gate job succeeded
         run: |
-          if echo "$NEEDS" | jq -e 'length == 9 and all(.[]; .result == "success")'; then
-            echo 'all 9 gate jobs succeeded'
+          if echo "$NEEDS" | jq -e 'length == 10 and all(.[]; .result == "success")'; then
+            echo 'all 10 gate jobs succeeded'
           else
             echo 'a gate job did not succeed; refusing to report green' >&2
             printf '%s\n' "$NEEDS" >&2

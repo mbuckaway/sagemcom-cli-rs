@@ -214,9 +214,9 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | API public methods | 15 |
 | Committed fixtures | 90 |
 | Fixtures with an asserting source test | 9 |
-| Daemon self-spec rows (separate gate) | 40 |
+| Daemon self-spec rows (separate gate) | 43 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE13 they stand at 39 `match` / 1 `unverified` of 40 and change none of the oracle counts above.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE13 and the post-RE15 `start` row they stand at 42 `match` / 1 `unverified` of 43 and change none of the oracle counts above.
 
 RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
@@ -244,9 +244,10 @@ gate, not an oracle row: the oracle matrix is unchanged at 156 rows (138 `match`
 RE11 promoted the §6.3 policy rows it could prove plus the manual-reboot row, RE12 promoted all
 eight §6.4 control rows, RE9 promoted the six §6.5 CLI rows, and RE13 promoted the two §6.6 service
 rows on 2026-12-09. The out-of-plan periodic-reboot work added one §6.1 config row and one §6.3
-policy row on 2026-12-11 (`daemon.scheduled_reboot_secs`). The daemon matrix is now 41 `match` / 0
-`fixed` / 0 `mismatch` / 1 `unverified` of 42 (42 = 14 config + 5 ladder + 6 policy + 8 control + 6
-CLI + 3 service; the one `unverified` row is policy-Kani).
+policy row on 2026-12-11 (`daemon.scheduled_reboot_secs`), and the post-RE15 observability/delivery
+change added the fourth §6.6 `start` row. The daemon matrix is now 42 `match` / 0 `fixed` / 0
+`mismatch` / 1 `unverified` of 43 (43 = 14 config + 5 ladder + 6 policy + 8 control + 6 CLI + 4
+service; the one `unverified` row is policy-Kani).
 
 ---
 
@@ -1138,6 +1139,7 @@ The gate is open only when **all** of the following are true. Anything else is `
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
 | Daemon self-spec (§6) | 43 | 42 | 0 | 0 | 1 |
+| **Grand total** | **199** | **180** | **5** | **0** | **14** |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache

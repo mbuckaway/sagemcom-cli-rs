@@ -1,8 +1,9 @@
 # CI-AND-RELEASE.md — the gate, the pipeline, and the packaging
 
 Status: **the gate contract plus the current-tree record.** `Cargo.toml`, `crates/`, `scripts/`,
-`docs/runbooks/` and all three workflows exist. `.github/workflows/gate.yml` runs eight jobs (`lint`,
-`docs`, `unit`, `coverage`, `secret-scan`, `supply-chain`, `msrv`, `drift`) plus `gate-success`.
+`docs/runbooks/` and all three workflows exist. `.github/workflows/gate.yml` runs ten jobs (`lint`,
+`docs`, `unit`, `coverage`, `secret-scan`, `supply-chain`, `msrv`, `drift`, `cask`, `installer`) plus
+`gate-success`.
 `.github/workflows/kani.yml` and `.github/workflows/release.yml` are committed, and
 `scripts/validate-rust.sh` exists. Every workflow, job, context, label, secret and command below
 describes the committed tree. Where this document and a committed workflow disagree, the workflow
@@ -124,7 +125,7 @@ Four workflows. Only `gate.yml` is a required context.
 
 | Workflow | Path | Trigger | Jobs (in order) | Runner | Required context |
 |---|---|---|---|---|---|
-| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → `secret-scan` → `supply-chain` → `msrv` → `drift` → `cask` → **`gate-success`** | `ubuntu-24.04`, `macos-15` (`cask`) | **`Gate success`** (job id `gate-success`) |
+| Gate | `.github/workflows/gate.yml` | `pull_request`, `push: branches: [main]`, `workflow_dispatch` | `lint` → `docs` → `unit` → `coverage` → `secret-scan` → `supply-chain` → `msrv` → `drift` → `cask` → `installer` → **`gate-success`** | `ubuntu-24.04`, `macos-15` (`cask`) | **`Gate success`** (job id `gate-success`) |
 | Kani | `.github/workflows/kani.yml` | `schedule` (weekly), `workflow_dispatch` | `kani` | `ubuntu-24.04` | no (scheduled lane) |
 | Release | `.github/workflows/release.yml` | `push: tags: ["v*"]`, `workflow_dispatch` (inputs `version`, `ref`) | `prepare` → `build-macos` → `build-linux` (matrix) → `integrity` → `publish` → `roundtrip-macos` → `roundtrip-deb` (matrix) → `promote` | see §6 | no (release jobs are not required contexts) |
 | Apt repository | `.github/workflows/apt-repo.yml` | `release: types: [published]` | `publish` | `ubuntu-24.04` | no (post-publish Pages deployment) |
@@ -135,8 +136,9 @@ Notes that prevent a false green:
   cheaper than a required context that never appears.
 - `gate-success` runs `if: always()` and `needs:` every other gate job. It fails if any needed job is
   `failure`, `skipped` or `cancelled`; it passes only when all are `success`.
-- The committed `gate.yml` has nine gate jobs: `lint`, `docs`, `unit`, `coverage`, `secret-scan`,
-  `supply-chain`, `msrv`, `drift` and `cask`. Each one is a required dependency of `gate-success`.
+- The committed `gate.yml` has ten gate jobs: `lint`, `docs`, `unit`, `coverage`, `secret-scan`,
+  `supply-chain`, `msrv`, `drift`, `cask` and `installer`. Each one is a required dependency of
+  `gate-success`.
 - `cask` runs on `macos-15` and only when `Casks/` changes; it runs `brew style` and an offline
   `brew audit` of the cask from a temporary trusted tap (§4.10).
 - Kani is a scheduled lane, not a merge gate (`DESIGN.md` §15.2). Adding it to the required
@@ -153,15 +155,15 @@ Notes that prevent a false green:
 gate-success:
   name: Gate success
   if: always()
-  needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask]
+  needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask, installer]
   runs-on: ubuntu-24.04
   env:
     NEEDS: ${{ toJSON(needs) }}
   steps:
     - name: Assert every gate job succeeded
       run: |
-        if echo "$NEEDS" | jq -e 'length == 9 and all(.[]; .result == "success")'; then
-          echo 'all 9 gate jobs succeeded'
+        if echo "$NEEDS" | jq -e 'length == 10 and all(.[]; .result == "success")'; then
+          echo 'all 10 gate jobs succeeded'
         else
           echo 'a gate job did not succeed; refusing to report green' >&2
           printf '%s\n' "$NEEDS" >&2
@@ -169,14 +171,14 @@ gate-success:
         fi
 ```
 
-The check asserts `length == 9` and that every result is `success`, over `toJSON(needs)`. A new job
+The check asserts `length == 10` and that every result is `success`, over `toJSON(needs)`. A new job
 added to `needs:` without raising the count fails the aggregator until the count is updated.
 
 ---
 
 ## 4. The gate — ordered steps
 
-Each numbered group is one job in `gate.yml`. The committed workflow has all nine gate jobs named
+Each numbered group is one job in `gate.yml`. The committed workflow has all ten gate jobs named
 below plus `gate-success`. Every command runs from the workspace root. Every command that accepts
 `--locked` uses it. `cargo audit` rejects the flag, and `cargo machete` does not take it. The order is
 the order of feedback, not a dependency chain; jobs may run in parallel except where `needs:` is
@@ -402,6 +404,20 @@ flag, while the release asset does not exist before a tag. The audit therefore c
 its metadata, not the URL contents. A cask change that fails either command is a red gate; never
 land a cask edit with the check skipped.
 
+### 4.11 `installer`
+
+`scripts/install.sh` is the Linux one-shot installer. The job proves the script parses and that its
+two modes behave: `--help` exits 0, and `--dry-run` prints the documented apt flow without changing
+the host. On a Linux runner it also shadows `uname` to prove the macOS refusal prints the Homebrew
+message and exits 0; on a non-Linux kernel the dry-run cannot be exercised, so the job falls back to
+`bash -n` and `--help`.
+
+```sh
+bash -n scripts/install.sh
+./scripts/install.sh --help
+./scripts/install.sh --dry-run   # DRY RUN: nothing is installed. + the apt commands
+```
+
 ---
 
 ## 5. Required contexts and branch protection
@@ -426,7 +442,7 @@ context. The rule:
 - Apply the protection **after** the first gate run has produced the context. Enabling a required
   check for a context that does not exist yet blocks every PR.
 - Never add a second required context without adding it to `gate-success`'s `needs:` and raising
-  its `length == 9` count. Never mark `gate-success` itself optional.
+  its `length == 10` count. Never mark `gate-success` itself optional.
 
 `gh` form (run by the repo owner once, after the first gate run):
 

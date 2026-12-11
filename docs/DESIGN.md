@@ -55,12 +55,13 @@ crates/
     src/
       main.rs         startup, signal loop, shutdown
       config.rs       daemon.toml schema, validation, persistence
+      logging.rs      stdout plus one rotating log file (tracing writer)
       ladder.rs       one cycle, pure decision function
       probes.rs       local link, TCP, HTTP site probes
       policy.rs       counter, cooldown, rolling cap (pure arithmetic)
       state.rs        shared status snapshot
       control.rs      axum router over the Unix socket
-      service.rs      renders the packaging/*.in templates; install and uninstall
+      service.rs      renders the packaging/*.in templates; install, start, and uninstall
 ```
 
 As built in RE11, the crate also holds `client.rs` (the `ModemClient` seam over the API client and

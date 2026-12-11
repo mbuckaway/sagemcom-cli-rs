@@ -46,7 +46,7 @@ installed service).
 |---|---|---|---|
 | `prepare` | `ubuntu-24.04` | — | tag and dispatch |
 | `build-macos` | `macos-15` | `prepare` | tag and dispatch |
-| `build-linux` (`arm64`, `amd64`) | `ubuntu-24.04-arm`, `ubuntu-24.04` | `prepare` | tag and dispatch |
+| `build-linux` (`arm64`, `amd64`, `armhf`) | `ubuntu-24.04-arm`, `ubuntu-24.04` | `prepare` | tag and dispatch |
 | `integrity` | `ubuntu-24.04` | `prepare`, `build-macos`, `build-linux` | tag and dispatch |
 | `publish` | `ubuntu-24.04` | `integrity` | tag only |
 | `roundtrip-macos` | `macos-15` | `prepare`, `publish` | tag only |
@@ -224,7 +224,7 @@ gh run view <run-id> --log-failed
 |---|---|
 | `prepare` | tag/version/ancestry/gate/acceptance/pins all hold |
 | `build-macos` | arm64 runner; both identities imported; binaries built and signed; pkg built, signed, notarized, stapled, verified; dmg built, signed, notarized, stapled |
-| `build-linux` (×2) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
+| `build-linux` (×3) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
 | `integrity` | `SHA256SUMS` covers the five installable artifacts (pkg, dmg, arm64/amd64/armhf debs); the signature verifies |
 | `publish` | draft created; every asset uploaded; no asset overwritten; the cask PR opened on a tag |
 | `roundtrip-macos` | public download; signature and digest verified; `spctl` accepts the dmg; pkg installed; versions match; daemon service rendered and removed |

@@ -25,6 +25,7 @@ use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::{LoginFailure, ModemClient, classify_login_error};
 use crate::config::{self, DaemonConfig};
 use crate::control;
+use crate::logging;
 use crate::probes::{Probes, RealProbes};
 use crate::state::{CycleOrigin, Shared};
 
@@ -213,6 +214,15 @@ fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Auto,
     }
+}
+
+/// Return the log path that startup reports.
+///
+/// The process sink resolves the same path from the flag, the environment and
+/// the platform default, so the startup summary names the file that is really
+/// written, not only an explicit `--log-file`.
+fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    logging::resolve_log_path(cli.log_file.as_deref(), env, config::current_platform())
 }
 
 /// Log the startup fields that are safe to share.
@@ -481,7 +491,7 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         &settings,
         &prepared.config,
         interval_from(&prepared.config),
-        cli.log_file.as_deref(),
+        resolve_log_file(cli, context.env).as_deref(),
     );
     let socket_path = prepared.config.control.socket_path.clone();
     let client = Client::new(transport, settings, RandNonceSource);

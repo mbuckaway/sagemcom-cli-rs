@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::{DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LOG_FILE_ENV, LogSink, resolve_log_path};
+use super::{
+    DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LOG_FILE_ENV, LogSink, LogWriter, resolve_log_path,
+};
 use crate::config::Platform;
 
 /// Return no environment value.
@@ -282,6 +284,65 @@ fn test_log_sink_from_cli_open_failure_degrades_to_stdout() -> Result<(), Box<dy
 
     // Assert
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn test_log_sink_new_creates_a_missing_parent_directory() -> Result<(), Box<dyn Error>> {
+    // Arrange — the parent directory does not exist yet.
+    let dir = TempDir::new()?;
+    let path = dir.path().join("Library/Logs/sagemcom-daemon.log");
+
+    // Act
+    let sink = LogSink::new(Some(path.clone()), 10, 3)?;
+    append(&sink, b"hello")?;
+
+    // Assert
+    assert_eq!(fs::read_to_string(&path)?, "hello");
+    assert_eq!(
+        mode(path.parent().expect("the log path has a parent"))?,
+        0o700
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_log_sink_from_cli_creates_the_macos_default_parent() -> Result<(), Box<dyn Error>> {
+    // Arrange — a fresh HOME without `Library/Logs`.
+    let dir = TempDir::new()?;
+    let home = dir.path();
+    let env = env(vec![("HOME", home.to_string_lossy().into_owned())]);
+    let path = home.join("Library/Logs/sagemcom-daemon.log");
+
+    // Act
+    let sink = LogSink::from_cli(None, &env);
+    append(&sink, b"hello")?;
+
+    // Assert — the default file exists and received the event.
+    assert_eq!(fs::read_to_string(&path)?, "hello");
+    assert_eq!(
+        mode(path.parent().expect("the log path has a parent"))?,
+        0o700
+    );
+    Ok(())
+}
+
+#[test]
+fn test_log_sink_failing_file_still_writes_stdout() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let mut stdout = Vec::new();
+
+    // Act — the file append fails after the stdout copy.
+    let written = LogWriter::write_event(
+        &mut stdout,
+        |_buffer| Err(io::Error::other("the disk is full")),
+        b"event",
+    )?;
+
+    // Assert — the event reached stdout despite the file failure.
+    assert_eq!(written, b"event".len());
+    assert_eq!(stdout, b"event");
     Ok(())
 }
 
