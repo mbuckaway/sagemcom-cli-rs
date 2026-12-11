@@ -325,7 +325,8 @@ jobs:
             bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends \
-                build-essential curl ca-certificates pkg-config gcc-arm-linux-gnueabihf
+                build-essential curl ca-certificates pkg-config \
+                gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
               curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
               . "$HOME/.cargo/env"
               rustup target add armv7-unknown-linux-gnueabihf
