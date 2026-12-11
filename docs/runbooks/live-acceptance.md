@@ -83,7 +83,7 @@ execute them, because they open a session against the live modem:
 
 ```sh
 sagemcom login
-sagemcom info -o json | jq '{up_time, reboot_count}'
+sagemcom info -o json | jq '{RebootCount, UpTime}'
 sagemcom wan -o json | jq '.status'
 curl -fsS -o /dev/null -w '%{http_code}\n' https://www.google.com/generate_204
 ```
@@ -121,12 +121,12 @@ OUT=$(mktemp -d)
 TZ=UTC date -u +%Y-%m-%dT%H:%M:%SZ | tee "$OUT/pre-time.txt"
 ./target/release/sagemcom info -o json  > "$OUT/pre-info.json"
 ./target/release/sagemcom wan  -o json  > "$OUT/pre-wan.json"
-jq '{up_time, reboot_count}' "$OUT/pre-info.json"
+jq '{RebootCount, UpTime}' "$OUT/pre-info.json"
 jq '.status' "$OUT/pre-wan.json"
 ```
 
-Record the numbers verbatim. `reboot_count` incrementing is the primary assertion; a reset
-`up_time` is the fallback when the firmware does not expose a usable counter.
+Record the numbers verbatim. `RebootCount` incrementing is the primary assertion; a reset
+`UpTime` is the fallback when the firmware does not expose a usable counter.
 
 ---
 
@@ -175,16 +175,22 @@ The release is blocked. Do not tag and hope; a modem that needed a physical powe
 ```sh
 ./target/release/sagemcom info -o json  > "$OUT/post-info.json"
 ./target/release/sagemcom wan  -o json  > "$OUT/post-wan.json"
-jq '{up_time, reboot_count}' "$OUT/post-info.json"
+jq '{RebootCount, UpTime}' "$OUT/post-info.json"
 jq '.status' "$OUT/post-wan.json"
 curl -fsS -o /dev/null -w '%{http_code}\n' https://www.google.com/generate_204
 ```
 
 Pass requires all three:
 
-1. `reboot_count` incremented (or `up_time` reset — record which one the firmware exposes), and
+1. `RebootCount` incremented (or `UpTime` reset — record which one the firmware exposes), and
 2. WAN status is up, and
 3. an internet site probe succeeds.
+
+The operator wrapper (`scripts/operator/reboot-acceptance.sh --i-am-the-operator`) enforces this
+sequence itself: it first proves the modem actually **dropped** (a modem that never drops did not
+reboot), then polls its HTTP endpoint until it answers again, then polls `wan --no-cache` until
+`.status == UP`, then retries the post reads and the site probe before printing `PASS`. It reads
+`SAGEMCOM_HOST`/`SAGEMCOM_PORT` when the modem is not at the default `192.168.1.1:80`.
 
 If any is false, the acceptance failed. Record the literal values; do not retry the reboot to "see if
 it works this time".
@@ -219,7 +225,7 @@ output. The script never triggers a check: the daemon runs its own cycle, observ
    ./target/release/sagemcom wan -o json
    ```
 
-   Record the pre-WAN status and the `reboot_count` from `status`.
+   Record the pre-WAN status and the `RebootCount` from `status`.
 
 3. Exercise the daemon reboot path **once** (never retried):
 
@@ -232,7 +238,7 @@ output. The script never triggers a check: the daemon runs its own cycle, observ
 
 4. Poll and verify exactly as in §5–§6.
 
-5. Capture the post state — post-WAN status and the post `reboot_count` from `daemon status` — and
+5. Capture the post state — post-WAN status and the post `RebootCount` from `daemon status` — and
    confirm the count moved by exactly one for this reboot.
 
 6. Stop the daemon with Ctrl-C or `sagemcom daemon stop`. Do not leave the foreground daemon running
@@ -294,7 +300,7 @@ delete the file from history, and record the incident.
 | Login fails before the reboot | credentials/config, not the reboot path | Fix and restart from §3 |
 | Reboot request errors before sending | the modem was unreachable; nothing happened | Fix reachability; restart from §3 |
 | Modem not back in ~5 min | a real recovery problem | Power-cycle by hand; record FAIL; block the release |
-| Back, but `reboot_count` unchanged and `up_time` not reset | the firmware ignored the reboot | Record FAIL; the must-have is not proven; block the release |
+| Back, but `RebootCount` unchanged and `UpTime` not reset | the firmware ignored the reboot | Record FAIL; the must-have is not proven; block the release |
 | Back, WAN down | the reboot worked but the uplink did not recover | Wait one more minute and re-check; if still down, record FAIL and block |
 | Daemon returns 409 | the cap/cooldown did the right thing | Record it; do not raise the cap to force a pass |
 | Daemon returns 400 | missing `confirm` (a CLI bug) | Record FAIL for the daemon path; fix the CLI; re-run |
@@ -311,10 +317,10 @@ and the test runs again on the new candidate. What is forbidden is tagging anywa
       this.
 - [ ] Candidate SHA is `origin/main` HEAD; binaries built from that SHA; gate green.
 - [ ] Pre-flight login, read, WAN and site all pass.
-- [ ] Pre-state recorded (`reboot_count`, `up_time`, WAN, site).
+- [ ] Pre-state recorded (`RebootCount`, `UpTime`, WAN, site).
 - [ ] Exactly one reboot issued through `sagemcom system reboot --yes`; no retry.
 - [ ] Modem returned within ~5 minutes; time-to-return recorded.
-- [ ] `reboot_count` incremented or `up_time` reset; WAN up; site probe succeeds.
+- [ ] `RebootCount` incremented or `UpTime` reset; WAN up; site probe succeeds.
 - [ ] Daemon path exercised once: `sagemcom daemon reboot --yes` (202, or a recorded 409/400).
 - [ ] Transcript written, redacted, stored with the ticket.
 - [ ] `LIVE_ACCEPTANCE_SHA` set to the tested commit.

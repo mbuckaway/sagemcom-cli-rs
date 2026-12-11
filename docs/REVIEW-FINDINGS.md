@@ -328,22 +328,24 @@ negative CI runs. Dispositions:
 
 ### Live reboot acceptance (2026-12-11, `v0.9.0-rc.1`)
 
-Candidate: `01cf9e1` (`v0.9.0-rc.1`), operator onsite, the notarized rc1 binary from the published
-pkg. The operator ran `scripts/operator/reboot-acceptance.sh --i-am-the-operator` with
-`SAGEMCOM_HOST=192.168.2.1`, `SAGEMCOM_USER=admin` and the password from `~/.sagpass.txt`.
+Candidate: `01cf9e1` (`v0.9.0-rc.1`), operator onsite. The first run used the notarized rc1 binary
+from the published pkg; the fixes were then re-tested with the local release build from this branch.
 
-Result: **PASS**. The reboot request was issued once (`system reboot --yes` returned
-`XMO_RESET_ERR`; the link drops by design, and the wrapper does not retry). The modem returned with
-`RebootCount=4`, `UpTime=383 s`, `wan.status=UP`, and the internet probe returned `204`.
+Result: **PASS**. One reboot request per run (`system reboot --yes` returns `XMO_RESET_ERR`; the link
+drops by design and is never retried). Final run: the modem dropped 26 s after the request, answered
+HTTP again 123 s in, WAN reported `UP` 28 s after that, `RebootCount` went 6 → 7, `UpTime` was
+112 s, and the internet probe returned `204`.
 
-Two defects found and fixed in the same change:
+Defects found and fixed:
 
-- `sagemcom login` restored the cached session and then posted a login that still carried it, so the
-  modem replied `XMO_INVALID_SESSION_ERR` (or a reply without a session id). `login` now calls
+- `sagemcom login` restored the cached session and posted a login that still carried it; after a
+  reboot the modem rejected it (`XMO_INVALID_SESSION_ERR` / no session id). `login` now calls
   `Client::forget_session()` first; `--no-cache login` was already green.
-- The operator wrapper polled `login` with that stale cache and parsed `reboot_count`/`up_time`
-  (lowercase), so it never saw recovery and printed empty pre/post values. It now polls
-  `info --no-cache` every 10 s and reads `RebootCount`/`UpTime`.
+- The wrapper polled `login` with that stale cache and parsed lowercase `reboot_count`/`up_time`, so
+  it never saw recovery and printed empty values. It now proves the reboot actually dropped the link
+  (poll until the first failure), then waits for HTTP to answer (every 2 s), then for
+  `wan.status == UP` (every 5 s), then reads the post-state with a short retry for a transient
+  `WAN reply has no interface`.
 
-Scope: this acceptance arms `LIVE_ACCEPTANCE_SHA` for `01cf9e1` only. A final `0.9.0` tag on a
-different commit needs its own run, per `docs/runbooks/live-acceptance.md`.
+Scope: this acceptance arms `LIVE_ACCEPTANCE_SHA` for `01cf9e1` (the rc1 candidate). A final `0.9.0`
+tag on a different commit needs its own run on that exact commit.
