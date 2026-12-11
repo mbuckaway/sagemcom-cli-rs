@@ -3,9 +3,14 @@ name: Apt repository
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag to publish (e.g. v1.0.0)"
+        required: true
 
 concurrency:
-  group: 'apt-repo-${{ github.event.release.tag_name }}'
+  group: 'apt-repo-${{ inputs.tag || github.event.release.tag_name }}'
   cancel-in-progress: false
 
 permissions:
@@ -15,11 +20,15 @@ jobs:
   publish:
     name: Publish the apt repository
     # A prerelease tag (a `-` in the version) is a distribution test and does
-    # not update the stable archive.
+    # not update the stable archive. workflow_dispatch exists because a release
+    # published by the default GITHUB_TOKEN does not trigger this workflow.
     if: >-
-      startsWith(github.event.release.tag_name, 'v') &&
-      !contains(github.event.release.tag_name, '-') &&
-      github.event.release.prerelease == false
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(inputs.tag, 'v') && !contains(inputs.tag, '-')) ||
+      (github.event_name == 'release' &&
+       startsWith(github.event.release.tag_name, 'v') &&
+       !contains(github.event.release.tag_name, '-') &&
+       github.event.release.prerelease == false)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -31,7 +40,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
       GNUPGHOME: ${{ github.workspace }}/.apt-repo/gnupg
       PAGES_DIR: ${{ github.workspace }}/.apt-repo/pages
     steps:
