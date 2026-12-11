@@ -68,8 +68,9 @@ keyring_tmp="$(mktemp)"
 trap 'rm -f "$keyring_tmp"' EXIT
 
 run "${sudo_cmd[@]}" install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d
-run "${sudo_cmd[@]}" curl -fsSL \
-  -o "$keyring_tmp" "$BASE_URL/sagemcom-archive-keyring.gpg"
+# Download as the invoking user: `root` cannot write a user-owned file in a
+# sticky `/tmp` when `fs.protected_regular` is set.
+run curl -fsSL -o "$keyring_tmp" "$BASE_URL/sagemcom-archive-keyring.gpg"
 
 if [ "$dry_run" -eq 0 ]; then
   if ! [ -s "$keyring_tmp" ]; then
