@@ -504,18 +504,18 @@ jobs:
           config="$home/.config/sagemcom/daemon.toml"
           plist="$home/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
 
-          HOME="$home" /usr/local/bin/sagemcom-daemon init
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon init
           test "$(stat -f '%Lp' "$config")" = "644"
           if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
             echo 'daemon.toml contains a password key' >&2
             exit 1
           fi
-          if HOME="$home" /usr/local/bin/sagemcom-daemon init; then
+          if HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon init; then
             echo 'init overwrote daemon.toml without --force' >&2
             exit 1
           fi
 
-          HOME="$home" /usr/local/bin/sagemcom-daemon install
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon install
           for key in Label ProgramArguments RunAtLoad KeepAlive Umask \
             StandardOutPath StandardErrorPath; do
             grep -q "<key>$key</key>" "$plist"
@@ -526,7 +526,7 @@ jobs:
             exit 1
           fi
 
-          HOME="$home" /usr/local/bin/sagemcom-daemon uninstall
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon uninstall
           test ! -e "$plist"
           test -f "$config"
       - name: Remove the installed package
@@ -608,18 +608,18 @@ jobs:
           config="$home/.config/sagemcom/daemon.toml"
           unit="$home/.config/systemd/user/sagemcom-daemon.service"
 
-          HOME="$home" /usr/bin/sagemcom-daemon init
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon init
           test "$(stat -c '%a' "$config")" = "644"
           if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
             echo 'daemon.toml contains a password key' >&2
             exit 1
           fi
-          if HOME="$home" /usr/bin/sagemcom-daemon init; then
+          if HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon init; then
             echo 'init overwrote daemon.toml without --force' >&2
             exit 1
           fi
 
-          HOME="$home" /usr/bin/sagemcom-daemon install
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon install
           grep -F 'ExecStart="/usr/bin/sagemcom-daemon" --config "%h/.config/sagemcom/daemon.toml"' \
             "$unit"
           grep -Fx 'Restart=on-failure' "$unit"
@@ -632,7 +632,7 @@ jobs:
             exit 1
           fi
 
-          HOME="$home" /usr/bin/sagemcom-daemon uninstall
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon uninstall
           test ! -e "$unit"
           test -f "$config"
       - name: Purge the package
