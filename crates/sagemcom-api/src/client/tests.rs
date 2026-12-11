@@ -6145,6 +6145,29 @@ fn client_restore_session_sets_legacy_mode() {
     assert!(client.is_logged_in());
 }
 
+#[test]
+fn client_forget_session_clears_a_restored_session() {
+    // Arrange
+    let transport = RecordingTransport::new(Vec::new());
+    let mut client = Client::new(transport, config(), SequenceNonceSource::new(Vec::new()));
+    client.restore_session(SessionState {
+        session_id: 7,
+        nonce: "server-nonce".to_owned(),
+        request_id: 42,
+    });
+    assert!(client.is_logged_in());
+
+    // Act
+    client.forget_session();
+
+    // Assert
+    assert!(!client.is_logged_in());
+    let state = client.session_state();
+    assert_eq!(state.session_id, 0);
+    assert_eq!(state.request_id, -1);
+    assert!(state.nonce.is_empty());
+}
+
 #[tokio::test]
 async fn client_logout_without_session_sends_nothing() {
     // Arrange

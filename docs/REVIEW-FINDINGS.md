@@ -325,3 +325,25 @@ negative CI runs. Dispositions:
   entry at that tag. Both are recorded in the runbook.
 - The local `cargo audit` failed once on a malformed `~/.cargo/advisory-db` cache; the CI
   `supply-chain` job is green, and the local fix is to refetch the cache.
+
+### Live reboot acceptance (2026-12-11, `v0.9.0-rc.1`)
+
+Candidate: `01cf9e1` (`v0.9.0-rc.1`), operator onsite, the notarized rc1 binary from the published
+pkg. The operator ran `scripts/operator/reboot-acceptance.sh --i-am-the-operator` with
+`SAGEMCOM_HOST=192.168.2.1`, `SAGEMCOM_USER=admin` and the password from `~/.sagpass.txt`.
+
+Result: **PASS**. The reboot request was issued once (`system reboot --yes` returned
+`XMO_RESET_ERR`; the link drops by design, and the wrapper does not retry). The modem returned with
+`RebootCount=4`, `UpTime=383 s`, `wan.status=UP`, and the internet probe returned `204`.
+
+Two defects found and fixed in the same change:
+
+- `sagemcom login` restored the cached session and then posted a login that still carried it, so the
+  modem replied `XMO_INVALID_SESSION_ERR` (or a reply without a session id). `login` now calls
+  `Client::forget_session()` first; `--no-cache login` was already green.
+- The operator wrapper polled `login` with that stale cache and parsed `reboot_count`/`up_time`
+  (lowercase), so it never saw recovery and printed empty pre/post values. It now polls
+  `info --no-cache` every 10 s and reads `RebootCount`/`UpTime`.
+
+Scope: this acceptance arms `LIVE_ACCEPTANCE_SHA` for `01cf9e1` only. A final `0.9.0` tag on a
+different commit needs its own run, per `docs/runbooks/live-acceptance.md`.

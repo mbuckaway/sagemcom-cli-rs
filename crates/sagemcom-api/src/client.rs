@@ -165,6 +165,15 @@ impl<T: Transport> Client<T> {
         self.session.restore(state);
     }
 
+    /// Discard a restored or active session so the next login starts clean.
+    ///
+    /// The CLI calls this before an explicit `login`: a cached session is stale
+    /// after a modem reboot, and a login request that still carries it is
+    /// rejected (`XMO_INVALID_SESSION_ERR`).
+    pub fn forget_session(&mut self) {
+        self.session = crate::session::Session::default();
+    }
+
     /// Return whether a positive legacy session id is present.
     ///
     /// A logout clears the session to the `-1` sentinel (`client.py:583-585`),

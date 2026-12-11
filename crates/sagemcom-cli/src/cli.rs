@@ -1991,6 +1991,8 @@ async fn run_login(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
         cache,
         warning,
     } = build_client(context.global, context.resolved)?;
+    // A cached session is stale after a modem reboot; log in from a clean state.
+    client.forget_session();
     client.login().await?;
     let state = client.session_state();
     let mut warnings: Vec<String> = warning.into_iter().collect();
