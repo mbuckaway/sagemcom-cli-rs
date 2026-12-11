@@ -258,6 +258,7 @@ fn expected_start_calls(home: &Path, bin: &Path) -> Result<String, Box<dyn Error
 
 /// Return the exact calls that `start` records on this platform.
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::unnecessary_wraps)] // mirrors the macOS variant's Result signature
 fn expected_start_calls(_home: &Path, bin: &Path) -> Result<String, Box<dyn Error>> {
     let systemctl = bin.join("systemctl");
     Ok(format!(
