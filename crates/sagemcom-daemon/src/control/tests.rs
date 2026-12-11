@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Json;
 use axum::extract::State;
@@ -144,6 +144,14 @@ fn config() -> DaemonConfig {
     let mut config = DaemonConfig::default();
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
+    config
+}
+
+/// Build a validated configuration whose weekly timer is armed.
+fn weekly_config() -> DaemonConfig {
+    let mut config = config();
+    config.daemon.scheduled_reboot_weekday = "wed".to_owned();
+    config.daemon.scheduled_reboot_time = "08:00".to_owned();
     config
 }
 
@@ -684,6 +692,40 @@ async fn control_reboot_defers_the_scheduled_timer() {
         *shared.scheduled_next(),
         Some(now + Duration::from_secs(60))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn control_reboot_defers_the_weekly_timer() {
+    // Arrange — a weekly slot one minute ahead and a weekly schedule.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared_with(client, FakeProbes::up(), weekly_config());
+    let now = SystemTime::now();
+    let due = now + Duration::from_secs(60);
+    *shared.scheduled_weekly_next() = Some(due);
+
+    // Act — the manual reboot succeeds.
+    let (status, _body) = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect("an allowed reboot is accepted");
+
+    // Assert — the slot stays armed in the future.
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(reboot_count(&reboots), 1);
+    let armed = shared
+        .scheduled_weekly_next()
+        .expect("the weekly timer stays armed");
+    assert!(armed > now, "the weekly slot stays in the future");
+
+    // Act — the next scheduled cycle runs.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the deferred weekly slot did not fire.
+    assert!(run.report.is_some_and(|report| report.ok));
+    assert_eq!(reboot_count(&reboots), 1);
 }
 
 #[tokio::test]

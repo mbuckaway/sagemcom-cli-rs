@@ -460,21 +460,17 @@ pub enum DaemonConfigCommand {
     /// Return the effective daemon configuration.
     #[command(about = "Return the effective daemon configuration.")]
     Show,
-    /// Change one daemon configuration value.
-    #[command(about = "Change one daemon configuration value.")]
+    /// Change one or more daemon configuration values in one request.
+    #[command(about = "Change one or more daemon configuration values in one request.")]
     Set {
-        /// Set the dotted key to change.
+        /// Set one or more `KEY VALUE` pairs.
         #[arg(
-            value_name = "KEY",
-            help = "Set the dotted key to change (for example daemon.interval_secs)."
+            required = true,
+            num_args = 2..,
+            value_name = "KEY VALUE",
+            help = "Set one or more KEY VALUE pairs, so a pair that validates together is sent in one request."
         )]
-        key: String,
-        /// Set the new value.
-        #[arg(
-            value_name = "VALUE",
-            help = "Set the new value; the key fixes its type."
-        )]
-        value: String,
+        pairs: Vec<String>,
     },
 }
 
@@ -1502,11 +1498,8 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
                 DaemonConfigCommand::Show => {
                     crate::commands::run_daemon_config_show(context, socket.as_deref()).await
                 }
-                DaemonConfigCommand::Set { key, value } => {
-                    let set = crate::commands::DaemonSetArgs {
-                        key: &key,
-                        value: &value,
-                    };
+                DaemonConfigCommand::Set { pairs } => {
+                    let set = crate::commands::DaemonSetArgs { pairs: &pairs };
                     crate::commands::run_daemon_config_set(context, socket.as_deref(), set).await
                 }
             },

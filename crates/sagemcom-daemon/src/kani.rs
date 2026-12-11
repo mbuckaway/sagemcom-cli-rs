@@ -40,6 +40,8 @@ fn base_config() -> DaemonConfig {
             reboot_cooldown_secs: 1800,
             max_reboots_per_run: 12,
             scheduled_reboot_secs: 0,
+            scheduled_reboot_weekday: String::new(),
+            scheduled_reboot_time: String::new(),
             interface: AUTO_INTERFACE.to_owned(),
         },
         modem: ModemSection {

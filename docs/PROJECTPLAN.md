@@ -45,7 +45,7 @@ each one gates.
 | **Task** (`RTnn`) | An atomic unit for one writer agent, ≤~1 day, ≤~5 acceptance criteria, one parent phase. |
 | **Dev-step** | Red → Green → Refactor → validate. The Pulumi exception does not apply here (no infrastructure code). |
 | **Oracle** | One of the two pinned Python trees. Behaviour is read from the pin, never from memory. |
-| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (42 daemon self-spec rows). |
+| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (45 daemon self-spec rows). |
 | **RFR-n** | A port functional requirement in §4.0: the trace key from a task to one or more parity rows. |
 | **Operator-gated** | The live action is performed only by the human operator, never by an agent or CI. |
 | **Walking skeleton** | One job end-to-end through every layer it will ever cross, mocked at the network edge. |
@@ -81,7 +81,7 @@ exist for the operator; they are never executed by an agent.
 
 ### 1.4 Scope, exclusions, change control, and carried blockers
 
-**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 42 daemon self-spec rows
+**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 45 daemon self-spec rows
 (`PARITY.md` §6); the 70 CLI leaves and 10 groups; four encryption methods plus REST and
 `ApiMode::AUTO`; `cli.toml`/`daemon.toml`; the UDS control plane; user-level service packaging;
 macOS ARM and Linux ARM/x86.
@@ -184,6 +184,15 @@ reboots the modem on its own timer, independent of the ladder, bypassing `reboot
 consuming the same `max_reboots_per_run` per-run cap. It is traced by the widened RFR-66
 (config) and RFR-68 (policy) entries and promoted in `PARITY.md` §6.1/§6.3. No live reboot was
 issued; the tests use the recording fake and a paused clock.
+
+**Status (2026-12-11):** the local-time weekly reboot schedule landed. `daemon.scheduled_reboot_weekday`
+(`mon`..`sun` or a full English name, case-insensitive) and `daemon.scheduled_reboot_time` (strict
+`HH:MM`) default to `""`/disabled, are both-or-neither, and are mutually exclusive with a non-zero
+`scheduled_reboot_secs`; the first fire is the next local occurrence after startup and is skipped on
+a manual check or re-login cycle. Local time is DST-aware through the pinned `jiff` crate (a gap
+resolves forward). Both keys are traced by RFR-66 and promoted in `PARITY.md` §6.1; the tests use
+the recording fake and a paused clock, and no live reboot was issued. `sagemcom-daemon start` now
+bootstraps the `gui/<uid>` domain, fixing the exit-64 failure.
 
 **Status (2026-12-11):** the post-RE15 observability and delivery change landed. The daemon now writes
 a size-based rotating log (`sagemcom-daemon.log` plus `.1`–`.4`, 10 MiB each; macOS
@@ -707,7 +716,7 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-63` | `parse_json` trailing-comma retry | §4.5 `parse_json` | RT56 |
 | `RFR-64` | `rpc` primitive and reboot parameter override | §4.5 `rpc` | RT57 |
 | `RFR-65` | `get_many` chunking and failure behaviour | §4.5 `get_many` | RT56 |
-| `RFR-66` | `daemon.toml` schema, defaults, validation, secret source (including the periodic `scheduled_reboot_secs` key) | §6.1 all 14 rows | RT95, RT96, RT100 |
+| `RFR-66` | `daemon.toml` schema, defaults, validation, secret source (including the periodic `scheduled_reboot_secs` key and the weekly `scheduled_reboot_weekday`/`_time` pair) | §6.1 all 16 rows | RT95, RT96, RT100 |
 | `RFR-67` | Ladder: link, modem, WAN, sites, one failure/cycle | §6.2 all 5 rows | RT97–RT103 |
 | `RFR-68` | Policy: threshold, cooldown, rolling cap, manual reboot, scheduled timer, Kani | §6.3 all 6 rows | RT104, RT105, RT106, RT107, RT112 |
 | `RFR-69` | Control plane: UDS lifecycle, endpoints, error body | §6.4 all 8 rows | RT108–RT114 |
@@ -731,14 +740,14 @@ The placement `OPEN:` is recorded in §1.4.
 | §4.4 output/redaction/exit/config/cache | 17 | RFR-31 – RFR-40 |
 | §4.5 raw-action primitives | 12 | RFR-60 – RFR-65 |
 | **Oracle total** | **156** | — |
-| §6.1 config | 14 | RFR-66 |
+| §6.1 config | 16 | RFR-66 |
 | §6.2 ladder | 5 | RFR-67 |
 | §6.3 policy | 6 | RFR-68 |
 | §6.4 control plane | 8 | RFR-69 |
 | §6.5 CLI daemon group | 6 | RFR-70 |
 | §6.6 service | 4 | RFR-71 |
-| **Daemon self-spec total** | **43** | — |
-| **Grand total** | **199** | 0 orphan rows |
+| **Daemon self-spec total** | **45** | — |
+| **Grand total** | **201** | 0 orphan rows |
 
 `RFR-0` and `RFR-72`–`RFR-74` are enablement/documentation traces with no parity row; they are
 deliberately non-oracle and are listed here so the “every RFR has a task” check is exact.
@@ -1337,7 +1346,7 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 
 #### RE10.P1 — Config and probes
 
-- **RT95 [PORT]** `daemon.toml` schema and validation. Define the strict schema (11 fields,
+- **RT95 [PORT]** `daemon.toml` schema and validation. Define the strict schema (14 fields,
   defaults, ranges); the unknown-key rejection and the password-source check are separate validation
   rows, and all of it validates before any probe. *Acceptance:* each §6.1 row has a unit test; a
   non-positive interval/timeout/threshold fails fast; a port outside 1..=65535 fails; a missing host

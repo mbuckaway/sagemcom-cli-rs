@@ -36,12 +36,21 @@ fn command(home: &Path, data: &Path, path_dir: &Path) -> Result<Command, Box<dyn
 /// Write a fake `launchctl` and `systemctl` that record each call and exit zero.
 ///
 /// The fake `launchctl` prints a property list for `print`, exactly as the real
-/// one does, so a probe whose stdout leaks into `start` is caught.
+/// one does, so a probe whose stdout leaks into `start` is caught. A
+/// `print-fails` marker in the same directory makes `print` exit non-zero, so a
+/// test can exercise the `bootstrap` path for a label that is not loaded.
 fn fake_service_manager(directory: &Path) -> Result<(), Box<dyn Error>> {
     let marker = directory.join("calls");
+    let print_fails = directory.join("print-fails");
     let record = format!("printf '%s\\n' \"$0 $*\" >> '{}'\n", marker.display());
     let launchctl = format!(
-        "#!/bin/sh\n{record}if [ \"$1\" = print ]; then printf 'launchctl property list\\n'; fi\nexit 0\n"
+        "#!/bin/sh\n{record}\
+         if [ \"$1\" = print ]; then\n\
+           if [ -f '{fails}' ]; then printf 'service not loaded\\n' >&2; exit 1; fi\n\
+           printf 'launchctl property list\\n'\n\
+         fi\n\
+         exit 0\n",
+        fails = print_fails.display()
     );
     let systemctl = format!("#!/bin/sh\n{record}exit 0\n");
     for (name, body) in [("launchctl", launchctl), ("systemctl", systemctl)] {
@@ -270,6 +279,19 @@ fn expected_start_calls(_home: &Path, bin: &Path) -> Result<String, Box<dyn Erro
     ))
 }
 
+/// Return the exact calls that `start` records when the label is not loaded.
+#[cfg(target_os = "macos")]
+fn expected_bootstrap_calls(home: &Path, bin: &Path) -> Result<String, Box<dyn Error>> {
+    let uid = std::os::unix::fs::MetadataExt::uid(&fs::metadata(home)?);
+    let launchctl = bin.join("launchctl");
+    Ok(format!(
+        "{0} print gui/{uid}/ca.buckaway.sagemcom-daemon\n\
+         {0} bootstrap gui/{uid} {1}\n",
+        launchctl.display(),
+        target(home).display()
+    ))
+}
+
 #[test]
 fn test_daemon_start_after_install_runs_the_manager() -> Result<(), Box<dyn Error>> {
     // Arrange
@@ -291,6 +313,33 @@ fn test_daemon_start_after_install_runs_the_manager() -> Result<(), Box<dyn Erro
     assert_eq!(
         fs::read_to_string(calls(&bin))?,
         expected_start_calls(&home, &bin)?
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_daemon_start_bootstraps_a_stopped_label() -> Result<(), Box<dyn Error>> {
+    // Arrange — an installed plist and a `launchctl print` that reports the
+    // label as not loaded.
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let mut install = command(&home, &data_dir(), &bin)?;
+    let installed = install.arg("install").output()?;
+    assert_eq!(installed.status.code(), Some(0));
+    fs::write(bin.join("print-fails"), "1\n")?;
+
+    // Act
+    let mut start = command(&home, &data_dir(), &bin)?;
+    let output = start.arg("start").output()?;
+
+    // Assert — the absent label is bootstrapped from the plist path.
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.trim_end(), started_message(), "stdout: {stdout}");
+    assert_eq!(
+        fs::read_to_string(calls(&bin))?,
+        expected_bootstrap_calls(&home, &bin)?
     );
     Ok(())
 }

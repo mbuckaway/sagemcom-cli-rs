@@ -31,6 +31,7 @@ toml = { workspace = true }
 [dev-dependencies]
 assert_cmd = { workspace = true }
 axum = { workspace = true }
+tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

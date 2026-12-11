@@ -82,6 +82,8 @@ const FIELD_THRESHOLD: &str = "daemon.failure_threshold";
 const FIELD_COOLDOWN: &str = "daemon.reboot_cooldown_secs";
 const FIELD_CAP: &str = "daemon.max_reboots_per_run";
 const FIELD_SCHEDULED: &str = "daemon.scheduled_reboot_secs";
+const FIELD_SCHEDULED_WEEKDAY: &str = "daemon.scheduled_reboot_weekday";
+const FIELD_SCHEDULED_TIME: &str = "daemon.scheduled_reboot_time";
 const FIELD_INTERFACE: &str = "daemon.interface";
 const FIELD_HOST: &str = "modem.host";
 const FIELD_PORT: &str = "modem.port";
@@ -128,6 +130,10 @@ pub struct DaemonSection {
     pub max_reboots_per_run: i64,
     /// Set the seconds between periodic reboots; `0` disables them.
     pub scheduled_reboot_secs: i64,
+    /// Set the weekday of the weekly reboot; empty disables it.
+    pub scheduled_reboot_weekday: String,
+    /// Set the local time of the weekly reboot as `HH:MM`; empty disables it.
+    pub scheduled_reboot_time: String,
     /// Set `"auto"` or one interface name.
     pub interface: String,
 }
@@ -188,6 +194,8 @@ struct DaemonPatch {
     reboot_cooldown_secs: Option<i64>,
     max_reboots_per_run: Option<i64>,
     scheduled_reboot_secs: Option<i64>,
+    scheduled_reboot_weekday: Option<String>,
+    scheduled_reboot_time: Option<String>,
     interface: Option<String>,
 }
 
@@ -370,6 +378,8 @@ impl Default for DaemonSection {
             reboot_cooldown_secs: DEFAULT_REBOOT_COOLDOWN_SECS,
             max_reboots_per_run: DEFAULT_MAX_REBOOTS_PER_RUN,
             scheduled_reboot_secs: DEFAULT_SCHEDULED_REBOOT_SECS,
+            scheduled_reboot_weekday: String::new(),
+            scheduled_reboot_time: String::new(),
             interface: AUTO_INTERFACE.to_owned(),
         }
     }
@@ -511,7 +521,42 @@ impl DaemonSection {
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
         require_positive(FIELD_CAP, self.max_reboots_per_run)?;
         require_scheduled(FIELD_SCHEDULED, self.scheduled_reboot_secs)?;
+        self.validate_weekly_schedule()?;
         self.validate_interface()
+    }
+
+    /// Check the weekly weekday and time as one pair.
+    ///
+    /// Both keys empty disable the weekly timer. One empty key is an error, so
+    /// an operator cannot arm half a schedule. A set pair replaces the
+    /// seconds timer, so a positive interval is ambiguous.
+    fn validate_weekly_schedule(&self) -> Result<(), ConfigError> {
+        let weekday = self.scheduled_reboot_weekday.trim();
+        let time = self.scheduled_reboot_time.trim();
+        if weekday.is_empty() && time.is_empty() {
+            return Ok(());
+        }
+        if weekday.is_empty() {
+            return Err(invalid(
+                FIELD_SCHEDULED_WEEKDAY,
+                "must be set with daemon.scheduled_reboot_time",
+            ));
+        }
+        if time.is_empty() {
+            return Err(invalid(
+                FIELD_SCHEDULED_TIME,
+                "must be set with daemon.scheduled_reboot_weekday",
+            ));
+        }
+        crate::schedule::WeeklySchedule::parse(weekday, time)
+            .map_err(|error| weekly_schedule_error(&error))?;
+        if self.scheduled_reboot_secs > 0 {
+            return Err(invalid(
+                FIELD_SCHEDULED,
+                "must be 0 when daemon.scheduled_reboot_weekday and daemon.scheduled_reboot_time are set",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_interface(&self) -> Result<(), ConfigError> {
@@ -576,6 +621,15 @@ fn invalid(field: &'static str, message: impl Into<String>) -> ConfigError {
         field,
         message: message.into(),
     }
+}
+
+/// Map one schedule parse failure to the field that holds the bad value.
+fn weekly_schedule_error(error: &crate::schedule::ScheduleError) -> ConfigError {
+    let field = match error {
+        crate::schedule::ScheduleError::Weekday { .. } => FIELD_SCHEDULED_WEEKDAY,
+        crate::schedule::ScheduleError::Time { .. } => FIELD_SCHEDULED_TIME,
+    };
+    invalid(field, error.to_string())
 }
 
 fn require_positive(field: &'static str, value: i64) -> Result<(), ConfigError> {
@@ -837,13 +891,15 @@ fn check_keys(
 /// Set the keys that the top-level patch accepts.
 const TOP_LEVEL_FIELDS: [&str; 4] = ["daemon", "modem", "probes", "control"];
 /// Set the keys that the `[daemon]` patch accepts.
-const DAEMON_FIELDS: [&str; 7] = [
+const DAEMON_FIELDS: [&str; 9] = [
     "interval_secs",
     "probe_timeout_secs",
     "failure_threshold",
     "reboot_cooldown_secs",
     "max_reboots_per_run",
     "scheduled_reboot_secs",
+    "scheduled_reboot_weekday",
+    "scheduled_reboot_time",
     "interface",
 ];
 /// Set the keys that the `[modem]` patch accepts.
@@ -932,6 +988,14 @@ pub(crate) fn changed_fields(current: &DaemonConfig, updated: &DaemonConfig) -> 
             current.daemon.scheduled_reboot_secs != updated.daemon.scheduled_reboot_secs,
         ),
         (
+            FIELD_SCHEDULED_WEEKDAY,
+            current.daemon.scheduled_reboot_weekday != updated.daemon.scheduled_reboot_weekday,
+        ),
+        (
+            FIELD_SCHEDULED_TIME,
+            current.daemon.scheduled_reboot_time != updated.daemon.scheduled_reboot_time,
+        ),
+        (
             FIELD_INTERFACE,
             current.daemon.interface != updated.daemon.interface,
         ),
@@ -969,6 +1033,12 @@ fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     }
     if let Some(value) = patch.scheduled_reboot_secs {
         target.scheduled_reboot_secs = value;
+    }
+    if let Some(value) = &patch.scheduled_reboot_weekday {
+        target.scheduled_reboot_weekday.clone_from(value);
+    }
+    if let Some(value) = &patch.scheduled_reboot_time {
+        target.scheduled_reboot_time.clone_from(value);
     }
     if let Some(value) = &patch.interface {
         target.interface.clone_from(value);
@@ -1231,12 +1301,21 @@ const TEMPLATE_HEADER: &str = "# sagemcom-daemon configuration. Edit modem.host 
 # The password is not stored here. Set SAGEMCOM_PASSWORD or SAGEMCOM_PW, or add it to\n\
 # ~/.config/sagemcom/.env (mode 0600), or pass --env-file.\n";
 
+/// Render the weekly schedule lines of one template.
+fn weekly_schedule_lines(daemon: &DaemonSection) -> String {
+    format!(
+        "# Reboot weekly on this weekday and time instead of the N-second timer.\n\
+         # Set both keys or leave both empty. Weekday is mon..sun or a full English name; time is HH:MM.\n\
+         scheduled_reboot_weekday = {weekday}\n\
+         scheduled_reboot_time = {time}\n",
+        weekday = toml_string(&daemon.scheduled_reboot_weekday),
+        time = toml_string(&daemon.scheduled_reboot_time),
+    )
+}
+
 /// Render the commented template for one configuration.
 pub(crate) fn template(config: &DaemonConfig) -> String {
     let daemon = &config.daemon;
-    let modem = &config.modem;
-    let control = &config.control;
-    let sites = sites_list(&config.probes.sites);
     format!(
         "{TEMPLATE_HEADER}\n\
          [daemon]\n\
@@ -1253,6 +1332,7 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
          # Reboot the modem every N seconds; the timer is checked once per cycle,\n\
          # so the effective cadence is max(interval_secs, N). 0 disables it.\n\
          scheduled_reboot_secs = {scheduled}\n\
+         {weekly}\
          # Use \"auto\" to pick the first usable interface, or name one.\n\
          interface = {interface}\n\
          \n\
@@ -1274,12 +1354,13 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
         cooldown = daemon.reboot_cooldown_secs,
         cap = daemon.max_reboots_per_run,
         scheduled = daemon.scheduled_reboot_secs,
+        weekly = weekly_schedule_lines(daemon),
         interface = toml_string(&daemon.interface),
-        host = toml_string(&modem.host),
-        port = modem.port,
-        user = toml_string(&modem.user),
-        sites = sites,
-        socket = toml_string(&control.socket_path.to_string_lossy()),
+        host = toml_string(&config.modem.host),
+        port = config.modem.port,
+        user = toml_string(&config.modem.user),
+        sites = sites_list(&config.probes.sites),
+        socket = toml_string(&config.control.socket_path.to_string_lossy()),
     )
 }
 

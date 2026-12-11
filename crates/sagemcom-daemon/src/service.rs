@@ -310,12 +310,16 @@ fn start_macos(
     let uid = home_uid(&home)?;
     let target = install_target(Platform::MacOs, &home, env);
     require_installed(&target)?;
-    let service = format!("gui/{uid}/{LABEL}");
+    let domain = format!("gui/{uid}");
+    let service = format!("{domain}/{LABEL}");
     let result = if run(&["launchctl", "print", &service]).is_ok() {
         run(&["launchctl", "kickstart", "-k", &service])
     } else {
+        // `launchctl bootstrap` takes a domain and the plist path. A service
+        // target makes macOS exit 64 with "<service-target> takes a form of
+        // <domain-target>/<service-id>" (macOS `launchctl` usage).
         let target_text = display(&target);
-        run(&["launchctl", "bootstrap", &service, target_text.as_str()])
+        run(&["launchctl", "bootstrap", &domain, target_text.as_str()])
     };
     result.map_err(|error| start_error(Platform::MacOs, env, &error))
 }

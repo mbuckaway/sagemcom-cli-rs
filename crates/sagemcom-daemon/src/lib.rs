@@ -18,6 +18,7 @@ pub mod ladder;
 pub mod logging;
 pub mod policy;
 pub mod probes;
+pub mod schedule;
 pub mod service;
 pub mod state;
 

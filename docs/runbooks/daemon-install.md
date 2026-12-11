@@ -119,6 +119,8 @@ loudly instead of being ignored. Defaults are the operating values until you cha
 | `daemon.reboot_cooldown_secs` | `1800` |
 | `daemon.max_reboots_per_run` | `12` |
 | `daemon.scheduled_reboot_secs` | `0` |
+| `daemon.scheduled_reboot_weekday` | `""` (off) |
+| `daemon.scheduled_reboot_time` | `""` (off) |
 | `daemon.interface` | `"auto"` |
 | `modem.port` | `80` |
 | `modem.user` | `"admin"` |
@@ -321,6 +323,27 @@ failure reboot, so a timer can use up the budget a real outage needs. It still f
 link-down or aborted cycle, and it is skipped on a cycle that needs re-login. `0` disables it, which
 is the default (`DESIGN.md` §10.3).
 
+A weekly schedule is the local-time alternative. Set both weekly keys and keep
+`scheduled_reboot_secs = 0`:
+
+```toml
+[daemon]
+# Reboot every Saturday at 03:00 local time instead of the N-second timer.
+scheduled_reboot_secs = 0
+scheduled_reboot_weekday = "Sat"
+scheduled_reboot_time = "03:00"
+```
+
+The weekday is `mon`..`sun` or a full English name, case-insensitive; the time is strict `HH:MM`,
+24-hour, from `00:00` to `23:59`. Set **both** keys or leave **both** empty: exactly one is a config
+error (exit 2, naming the missing key). The pair is also an error while `scheduled_reboot_secs > 0`,
+because two schedules are ambiguous; set the seconds timer to `0` to use the weekly one. The first
+fire is the next occurrence of that local weekday and time after the daemon starts — never at
+startup. A manual `sagemcom daemon check-now` cycle and a cycle that needs re-login never fire it.
+Local time comes from the system time zone and is DST-aware (`jiff`): a gap time moves forward, so
+02:30 on a spring-forward day runs at 03:30. The weekly reboot consumes the same
+`max_reboots_per_run` cap as a failure reboot.
+
 The ladder never reboots because the laptop's Wi-Fi dropped: the link gate skips the cycle. The
 periodic timer, when due, is unaffected. The daemon also does not count an auth error mid-run as a
 failure; it logs, re-logs in, and takes no failure count.
@@ -364,7 +387,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
 | `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
-| Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero | Set `daemon.scheduled_reboot_secs = 0` (the off switch); `sagemcom daemon config show` confirms it |
+| Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero, or the weekly pair `daemon.scheduled_reboot_weekday`/`_time` is set | For the periodic timer set `daemon.scheduled_reboot_secs = 0`; for the weekly one clear **both** weekly keys (the pair is both-or-neither, and a set pair requires `scheduled_reboot_secs = 0`, so zeroing the interval alone does not stop it); `sagemcom daemon config show` confirms it |
 | Daemon never reboots a dead modem | link gate is down (no non-link-local address) | The skip is correct; fix the local link. Check `daemon status` for the last step result |
 | `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | The daemon falls back to `~/.local/state/sagemcom/daemon.sock`; log in normally or set `control.socket_path` explicitly |
 | Service stops at logout | user-level service | `loginctl enable-linger "$USER"` (Linux); macOS has no exact equivalent without a root agent |

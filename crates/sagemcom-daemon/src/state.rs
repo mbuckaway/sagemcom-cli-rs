@@ -17,21 +17,22 @@
 //! 2. `config_lock`: one `PUT /v1/config` read-merge-persist-replace at a time.
 //! 3. `config`: a short read that clones the configuration, then releases it.
 //! 4. `policy`: a short synchronous update, never held across an `.await`.
-//! 5. `scheduled_next`: a short synchronous timer update, never held across an
-//!    `.await`.
+//! 5. `scheduled_next` and `scheduled_weekly_next`: short synchronous timer
+//!    updates, never held across an `.await`.
 //! 6. `client`: a `tokio::sync::Mutex` held across the modem call.
 //! 7. `status`: the last write, after the modem call returns.
 //!
-//! No `std` lock is held across an `.await`, and `policy` or `scheduled_next` is
-//! never nested inside `status` or `config`. [`Shared::status_snapshot`] reads `status`, releases
-//! it, then reads `policy`.
+//! No `std` lock is held across an `.await`, and `policy`, `scheduled_next` or
+//! `scheduled_weekly_next` is never nested inside `status` or `config`.
+//! [`Shared::status_snapshot`] reads `status`, releases it, then reads `policy`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use jiff::tz::TimeZone;
 use sagemcom_api::{ApiError, WanStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +44,7 @@ use crate::config::DaemonConfig;
 use crate::ladder::{self, LadderInput, LadderOutcome, WanOutcome, outcome_from_status};
 use crate::policy::{self, Decision, Policy, PolicyConfig};
 use crate::probes::{LinkStatus, Probes};
+use crate::schedule::WeeklySchedule;
 
 /// Report the last observed WAN state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +330,8 @@ pub struct Shared {
     policy: Mutex<Policy>,
     /// Hold the next instant at which the periodic timer may reboot.
     scheduled_next: Mutex<Option<Instant>>,
+    /// Hold the next instant at which the weekly timer may reboot.
+    scheduled_weekly_next: Mutex<Option<SystemTime>>,
     /// Hold the state that the last check published.
     status: RwLock<Status>,
     /// Serialise the scheduled cycle and a control check.
@@ -364,6 +368,7 @@ impl Shared {
             config: RwLock::new(config),
             policy: Mutex::new(Policy::new()),
             scheduled_next: Mutex::new(None),
+            scheduled_weekly_next: Mutex::new(None),
             status: RwLock::new(Status::default()),
             cycle_lock: AsyncMutex::new(()),
             config_lock: AsyncMutex::new(()),
@@ -382,15 +387,25 @@ impl Shared {
 
     /// Replace the live configuration after a successful persist.
     ///
-    /// A changed periodic interval clears the armed deadline, so the next
-    /// scheduled cycle re-arms one interval from then instead of waiting for a
-    /// deadline that the old value fixed.
+    /// A changed periodic interval or weekly schedule clears the armed
+    /// deadline, so the next scheduled cycle re-arms one interval or one
+    /// occurrence from then instead of waiting for a deadline that the old
+    /// value fixed.
     pub(crate) fn replace_config(&self, config: DaemonConfig) {
-        let interval_changed =
-            read(&self.config).daemon.scheduled_reboot_secs != config.daemon.scheduled_reboot_secs;
+        let (interval_changed, weekly_changed) = {
+            let current = read(&self.config);
+            (
+                current.daemon.scheduled_reboot_secs != config.daemon.scheduled_reboot_secs,
+                current.daemon.scheduled_reboot_weekday != config.daemon.scheduled_reboot_weekday
+                    || current.daemon.scheduled_reboot_time != config.daemon.scheduled_reboot_time,
+            )
+        };
         *write(&self.config) = config;
         if interval_changed {
             *self.scheduled_next() = None;
+        }
+        if weekly_changed {
+            *self.scheduled_weekly_next() = None;
         }
     }
 
@@ -447,6 +462,11 @@ impl Shared {
         lock(&self.scheduled_next)
     }
 
+    /// Return the weekly-timer lock, with poison refused.
+    pub(crate) fn scheduled_weekly_next(&self) -> MutexGuard<'_, Option<SystemTime>> {
+        lock(&self.scheduled_weekly_next)
+    }
+
     /// Return the configuration path that the daemon loaded.
     #[must_use]
     pub fn config_path(&self) -> &Path {
@@ -497,11 +517,13 @@ impl Shared {
         };
         if origin == CycleOrigin::Scheduled && !run.relogin {
             let rebooted = self.policy().reboot_count(now) != reboots_before;
+            let policy_values = policy_config(&config);
             if rebooted {
                 self.advance_scheduled_slot(now);
+                self.arm_weekly_slot(at);
             } else {
-                self.maybe_scheduled_reboot(now, &policy_config(&config))
-                    .await;
+                self.maybe_scheduled_reboot(now, &policy_values).await;
+                self.maybe_weekly_reboot(at, &policy_values).await;
             }
         }
         if run.relogin {
@@ -612,12 +634,98 @@ impl Shared {
         self.record_last_reboot(at, RebootReason::Scheduled);
     }
 
-    /// Move the periodic timer one interval on after a manual reboot.
+    /// Fire the weekly reboot when its slot is due.
     ///
-    /// A successful manual reboot must not be followed one cycle later by a
-    /// scheduled one, so it defers the slot. A disabled timer clears it.
+    /// The first scheduled cycle arms the slot at the next occurrence, so a
+    /// reboot never fires at startup. The slot moves forward before any I/O, so
+    /// one due slot fires at most once. A next occurrence that is not strictly
+    /// after `now` (an instant the calendar cannot advance) clears the slot
+    /// instead of storing a deadline that is already due, so a broken schedule
+    /// cannot fire every cycle. A reboot that the rolling cap refuses is logged
+    /// by the policy layer and never retried.
+    pub(crate) async fn maybe_weekly_reboot(&self, now: SystemTime, config: &PolicyConfig) {
+        let daemon = self.config();
+        let Some((schedule, tz)) = weekly_schedule(&daemon) else {
+            *self.scheduled_weekly_next() = None;
+            return;
+        };
+        let stored = *self.scheduled_weekly_next();
+        let Some(due) = stored else {
+            *self.scheduled_weekly_next() = weekly_occurrence(&schedule, &tz, now);
+            return;
+        };
+        if now < due {
+            return;
+        }
+        let Some(next) = weekly_occurrence(&schedule, &tz, now) else {
+            *self.scheduled_weekly_next() = None;
+            return;
+        };
+        *self.scheduled_weekly_next() = Some(next);
+        let accepted = {
+            let mut policy = self.policy();
+            policy.request_scheduled(Instant::now(), config)
+        };
+        if !accepted {
+            return;
+        }
+        self.fire_weekly_reboot().await;
+    }
+
+    /// Run one weekly reboot and log both ends of it.
+    async fn fire_weekly_reboot(&self) {
+        let reboots = self.policy().reboot_count(Instant::now());
+        tracing::info!(
+            reason = %"weekly",
+            reboots = reboots,
+            "rebooting the modem"
+        );
+        let result = {
+            let mut client = self.client.lock().await;
+            client.reboot().await
+        };
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    reason = %"weekly",
+                    outcome = %"ok",
+                    "the reboot request finished"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the weekly reboot request failed; it is not retried");
+                tracing::info!(
+                    reason = %"weekly",
+                    outcome = %"failed",
+                    "the reboot request finished"
+                );
+            }
+        }
+        self.record_last_reboot(SystemTime::now(), RebootReason::Scheduled);
+    }
+
+    /// Move the weekly slot to its next occurrence without firing it.
+    ///
+    /// A cycle that already rebooted must not fire the weekly timer too, so it
+    /// defers the slot. A disabled weekly schedule clears it, and a next
+    /// occurrence that the calendar cannot advance past `now` clears it too.
+    fn arm_weekly_slot(&self, now: SystemTime) {
+        let config = self.config();
+        let Some((schedule, tz)) = weekly_schedule(&config) else {
+            *self.scheduled_weekly_next() = None;
+            return;
+        };
+        *self.scheduled_weekly_next() = weekly_occurrence(&schedule, &tz, now);
+    }
+
+    /// Move both timers forward after a manual reboot.
+    ///
+    /// A successful manual reboot must not be followed minutes later by a
+    /// scheduled or weekly one, so it defers both slots. A disabled timer
+    /// clears its slot.
     pub(crate) fn defer_scheduled_reboot(&self, now: Instant) {
         self.advance_scheduled_slot(now);
+        self.arm_weekly_slot(SystemTime::now());
     }
 
     /// Move the periodic timer forward without firing it.
@@ -1022,6 +1130,63 @@ pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
         ),
         max_reboots: u32::try_from(config.daemon.max_reboots_per_run).unwrap_or(u32::MAX),
     }
+}
+
+/// Return the parsed weekly schedule and its system time zone, or `None`.
+///
+/// A configuration that omits either key disables the weekly timer. A pair that
+/// the schema would reject also disables it, so a directly built daemon cannot
+/// panic here.
+fn weekly_schedule(config: &DaemonConfig) -> Option<(WeeklySchedule, TimeZone)> {
+    let weekday = config.daemon.scheduled_reboot_weekday.trim();
+    let time = config.daemon.scheduled_reboot_time.trim();
+    if weekday.is_empty() || time.is_empty() {
+        return None;
+    }
+    let schedule = WeeklySchedule::parse(weekday, time).ok()?;
+    Some((schedule, system_time_zone()))
+}
+
+/// Return the next occurrence that is strictly after `now`, or `None`.
+///
+/// [`WeeklySchedule::next_after`] returns `after` unchanged when the instant or
+/// date cannot advance. That is not a usable deadline, so the caller clears the
+/// slot rather than storing a time that is already due.
+fn weekly_occurrence(
+    schedule: &WeeklySchedule,
+    tz: &TimeZone,
+    now: SystemTime,
+) -> Option<SystemTime> {
+    let next = schedule.next_after(now, tz);
+    (next > now).then_some(next)
+}
+
+/// Report whether the daemon has already logged its UTC fallback warning.
+static UTC_FALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Return the system time zone, or UTC when the system supplies none.
+///
+/// The fallback is logged once: a host without a readable time zone would
+/// otherwise warn on every cycle that reads the weekly schedule.
+fn system_time_zone() -> TimeZone {
+    match TimeZone::try_system() {
+        Ok(time_zone) => time_zone,
+        Err(error) => {
+            warn_utc_fallback(&UTC_FALLBACK_WARNED, &error.to_string());
+            TimeZone::UTC
+        }
+    }
+}
+
+/// Warn once that the daemon falls back to UTC.
+fn warn_utc_fallback(warned: &AtomicBool, detail: &str) {
+    if warned.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!(
+        %detail,
+        "cannot read the system time zone; falling back to UTC"
+    );
 }
 
 /// Return the next periodic-reboot deadline, kept representable.

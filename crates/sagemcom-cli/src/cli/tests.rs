@@ -183,9 +183,45 @@ fn test_cli_daemon_config_set_parses_key_and_value() -> Result<(), Box<dyn std::
         CliCommand::Daemon {
             socket: None,
             command: DaemonCommand::Config {
-                command: DaemonConfigCommand::Set { key, value },
+                command: DaemonConfigCommand::Set { pairs },
             },
-        } if key == "daemon.interval_secs" && value == "45"
+        } if pairs == ["daemon.interval_secs", "45"]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_daemon_config_set_parses_two_pairs() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — both halves of the weekly pair in one invocation.
+    let argv = [
+        "sagemcom",
+        "daemon",
+        "config",
+        "set",
+        "daemon.scheduled_reboot_weekday",
+        "Sat",
+        "daemon.scheduled_reboot_time",
+        "03:00",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert — the positional list keeps the pairs in order.
+    assert!(matches!(
+        cli.command,
+        CliCommand::Daemon {
+            socket: None,
+            command: DaemonCommand::Config {
+                command: DaemonConfigCommand::Set { pairs },
+            },
+        } if pairs
+            == [
+                "daemon.scheduled_reboot_weekday",
+                "Sat",
+                "daemon.scheduled_reboot_time",
+                "03:00",
+            ]
     ));
     Ok(())
 }

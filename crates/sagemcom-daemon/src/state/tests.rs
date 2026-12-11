@@ -3,9 +3,13 @@
 //! Unit tests for the shared runtime and its published state.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use jiff::Timestamp;
+use jiff::civil::date;
+use jiff::tz::TimeZone;
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -14,12 +18,14 @@ use tokio::time::Instant;
 use super::{
     CheckReport, CycleOrigin, MAX_SCHEDULED_INTERVAL, RebootReason, RebootRecord, Shared, Status,
     StepError, StepState, Steps, WanState, policy_config, rfc3339, scheduled_deadline, status_body,
-    wan_outcome,
+    wan_outcome, warn_utc_fallback,
 };
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::ladder::WanOutcome;
+use crate::policy::PolicyConfig;
 use crate::probes::{LinkStatus, ProbeError, Probes};
+use crate::schedule::WeeklySchedule;
 use crate::test_util::capture_logs;
 
 /// Select the WAN result that one fake client reports.
@@ -154,6 +160,33 @@ fn scheduled_config(secs: i64) -> DaemonConfig {
     let mut config = config();
     config.daemon.scheduled_reboot_secs = secs;
     config
+}
+
+/// Build a valid configuration whose weekly timer is armed.
+fn weekly_config(weekday: &str, time: &str) -> DaemonConfig {
+    let mut config = config();
+    config.daemon.scheduled_reboot_weekday = weekday.to_owned();
+    config.daemon.scheduled_reboot_time = time.to_owned();
+    config
+}
+
+/// Return the UTC instant of one civil date and time.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the test helper spells one civil instant"
+)]
+fn instant(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> SystemTime {
+    let zoned = TimeZone::UTC
+        .to_zoned(date(year, month, day).at(hour, minute, 0, 0))
+        .expect("the test instant resolves");
+    SystemTime::from(zoned.timestamp())
+}
+
+/// Return the next occurrence of one test schedule in the system time zone.
+fn next_weekly(weekday: &str, time_value: &str, after: SystemTime) -> SystemTime {
+    WeeklySchedule::parse(weekday, time_value)
+        .expect("the test schedule is valid")
+        .next_after(after, &TimeZone::try_system().unwrap_or(TimeZone::UTC))
 }
 
 /// Build a fake client and the handle that reads its reboot count.
@@ -960,12 +993,14 @@ async fn test_shared_defer_scheduled_reboot_disabled_clears_slot() {
     let shared = shared(FakeClient::default(), FakeProbes::up(), scheduled_config(0));
     let now = Instant::now();
     *shared.scheduled_next() = Some(now);
+    *shared.scheduled_weekly_next() = Some(SystemTime::now());
 
     // Act
     shared.defer_scheduled_reboot(now);
 
-    // Assert — a disabled timer has no deadline.
+    // Assert — a disabled timer has no deadline, and the weekly timer is off.
     assert_eq!(*shared.scheduled_next(), None);
+    assert_eq!(*shared.scheduled_weekly_next(), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1148,6 +1183,31 @@ async fn test_shared_scheduled_reboot_logs_before_and_after() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_shared_weekly_reboot_logs_before_and_after() {
+    // Arrange — a due weekly slot.
+    let (capture, _guard) = capture_logs();
+    let (client, _reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the before-line names the reason and the reboot count, and the
+    // after-line names the outcome.
+    let text = capture.text();
+    assert!(text.contains("reason=weekly"), "weekly reason: {text}");
+    assert!(text.contains("reboots=1"), "the reboot count: {text}");
+    assert!(
+        text.contains("the reboot request finished"),
+        "the end of the reboot is logged: {text}"
+    );
+    assert!(text.contains("outcome=ok"), "the outcome is logged: {text}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_shared_threshold_reboot_logs_before_and_after() {
     // Arrange — a dead modem and a threshold of one.
     let (capture, _guard) = capture_logs();
@@ -1201,5 +1261,364 @@ async fn test_shared_threshold_reboot_failure_logs_failed_outcome() {
     assert!(
         text.contains("outcome=failed"),
         "the failed outcome is logged: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_first_call_arms_without_io() {
+    // Arrange — a weekly schedule and no armed slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the slot waits for the next Wednesday 08:00 and no I/O ran.
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("wed", "08:00", at))
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_due_fires_once_and_advances() {
+    // Arrange — a due weekly slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — one reboot and the slot moved to the next occurrence.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("wed", "08:00", at))
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_refused_at_cap() {
+    // Arrange — a due slot and a cap of zero.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let mut policy = policy_config(&shared.config());
+    policy.max_reboots = 0;
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the cap refuses the reboot and the slot still advanced.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("wed", "08:00", at))
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_disabled_clears_slot() {
+    // Arrange — no weekly keys and an armed slot.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), config());
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let policy: PolicyConfig = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the slot is cleared and no I/O ran.
+    assert_eq!(*shared.scheduled_weekly_next(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_before_the_slot_does_nothing() {
+    // Arrange — a slot that is still one hour away.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    let due = at + Duration::from_secs(3_600);
+    *shared.scheduled_weekly_next() = Some(due);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the slot is untouched and no I/O ran.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(*shared.scheduled_weekly_next(), Some(due));
+}
+
+#[tokio::test]
+async fn test_shared_weekly_reboot_failure_is_not_retried() {
+    // Arrange — a due slot and a reboot call that fails.
+    let (client, reboots) = failing_client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — one call, a recorded attempt, and the next occurrence armed.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    let status = shared.status_snapshot();
+    assert_eq!(
+        status.last_reboot.as_ref().map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("wed", "08:00", at))
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_invalid_schedule_clears_slot() {
+    // Arrange — a directly built config whose weekly pair does not parse.
+    let (client, reboots) = client();
+    let mut config = config();
+    config.daemon.scheduled_reboot_weekday = "someday".to_owned();
+    config.daemon.scheduled_reboot_time = "99:99".to_owned();
+    let shared = shared(client, FakeProbes::up(), config);
+    let at = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(at);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Assert — the bad pair disables the timer and no I/O ran.
+    assert_eq!(*shared.scheduled_weekly_next(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn test_shared_weekly_unrepresentable_next_clears_slot() {
+    // Arrange — a due slot at the last instant the calendar can represent.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let now = SystemTime::from(Timestamp::MAX);
+    *shared.scheduled_weekly_next() = Some(now);
+    let policy = policy_config(&shared.config());
+
+    // Act
+    shared.maybe_weekly_reboot(now, &policy).await;
+
+    // Assert — a next occurrence that is not after `now` clears the slot and
+    // fires nothing, so the slot can never fire every cycle.
+    assert_eq!(*shared.scheduled_weekly_next(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn test_shared_cycle_weekly_skips_after_a_threshold_reboot() {
+    // Arrange — a dead modem, a threshold of one and a due weekly slot.
+    let (client, reboots) = client();
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = weekly_config("wed", "08:00");
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+    *shared.scheduled_weekly_next() = Some(instant(2024, 3, 6, 12, 0));
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — only the threshold reboot ran; the weekly timer did not.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_cycle_scheduled_fires_a_due_weekly_slot() {
+    // Arrange — a healthy modem and a weekly slot that is already past.
+    let (client, reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let before = SystemTime::now();
+    let past = before - Duration::from_secs(3_600);
+    *shared.scheduled_weekly_next() = Some(past);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — one weekly reboot ran and the slot moved into the future.
+    assert!(run.report.is_some_and(|report| report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    let armed = shared
+        .scheduled_weekly_next()
+        .expect("the weekly timer is re-armed");
+    assert!(armed > before, "the slot advanced past the test start");
+    assert_eq!(
+        shared
+            .status_snapshot()
+            .last_reboot
+            .map(|record| record.reason),
+        Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test]
+async fn test_shared_cycle_manual_never_fires_weekly() {
+    // Arrange — a dead modem and a due weekly slot.
+    let (client, reboots) = client();
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = weekly_config("wed", "08:00");
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+    let due = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(due);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Manual).await;
+
+    // Assert — a manual cycle never fires the weekly timer and leaves it due.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(*shared.scheduled_weekly_next(), Some(due));
+}
+
+#[tokio::test]
+async fn test_shared_cycle_relogin_skips_weekly() {
+    // Arrange — an expired session and a due weekly slot.
+    let (client, reboots, _wan) = relogin_client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let due = instant(2024, 3, 6, 12, 0);
+    *shared.scheduled_weekly_next() = Some(due);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — a re-login skips the weekly timer and leaves the slot due.
+    assert!(run.relogin);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(*shared.scheduled_weekly_next(), Some(due));
+}
+
+#[tokio::test]
+async fn test_shared_replace_config_rearms_the_weekly_timer() {
+    // Arrange — one armed weekly timer.
+    let (client, _reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    let policy = policy_config(&shared.config());
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Act — the weekday and the time both move.
+    shared.replace_config(weekly_config("sat", "09:00"));
+
+    // Assert — the armed slot is cleared, then the next call arms Saturday.
+    assert_eq!(*shared.scheduled_weekly_next(), None);
+    let policy = policy_config(&shared.config());
+    shared.maybe_weekly_reboot(at, &policy).await;
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("sat", "09:00", at))
+    );
+}
+
+#[tokio::test]
+async fn test_shared_replace_config_rearms_when_only_the_time_changes() {
+    // Arrange — one armed weekly timer.
+    let (client, _reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    let policy = policy_config(&shared.config());
+    shared.maybe_weekly_reboot(at, &policy).await;
+
+    // Act — only the time moves.
+    shared.replace_config(weekly_config("wed", "09:00"));
+
+    // Assert — the armed slot is cleared.
+    assert_eq!(*shared.scheduled_weekly_next(), None);
+}
+
+#[tokio::test]
+async fn test_shared_replace_config_keeps_the_weekly_timer_when_unchanged() {
+    // Arrange — one armed weekly timer.
+    let (client, _reboots) = client();
+    let shared = shared(client, FakeProbes::up(), weekly_config("wed", "08:00"));
+    let at = instant(2024, 3, 6, 12, 0);
+    let policy = policy_config(&shared.config());
+    shared.maybe_weekly_reboot(at, &policy).await;
+    let armed = *shared.scheduled_weekly_next();
+
+    // Act — the weekly schedule does not move.
+    shared.replace_config(weekly_config("wed", "08:00"));
+
+    // Assert — the armed slot is kept.
+    assert_eq!(*shared.scheduled_weekly_next(), armed);
+}
+
+#[test]
+fn test_warn_utc_fallback_logs_once() {
+    // Arrange — one capturing subscriber and one warning slot.
+    let (capture, _guard) = capture_logs();
+    let warned = AtomicBool::new(false);
+
+    // Act — the fallback runs twice.
+    warn_utc_fallback(&warned, "no system time zone");
+    warn_utc_fallback(&warned, "no system time zone");
+
+    // Assert — the operator sees one warning, not one per schedule read.
+    let text = capture.text();
+    assert_eq!(
+        text.matches("falling back to UTC").count(),
+        1,
+        "the fallback warning must be logged once: {text}"
     );
 }

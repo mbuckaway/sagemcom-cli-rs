@@ -169,6 +169,14 @@ drives it from the CLI (RE9). The loop logs in
 once, runs one cycle per interval without overlap, re-logs in on a session error, and can reboot the
 modem when its policy allows; no agent-run test reboots anything.
 
+Two local-time schedules are available in `daemon.toml` and both are off by default. A periodic
+timer (`daemon.scheduled_reboot_secs`) reboots every N seconds, and a weekly schedule
+(`daemon.scheduled_reboot_weekday` plus `daemon.scheduled_reboot_time`, e.g. `"Sat"` and `"03:00"`)
+reboots at the next occurrence of that local weekday and time after startup. The two are mutually
+exclusive; the weekly keys are both-or-neither, the time is strict `HH:MM`, and the local time is
+DST-aware. Either schedule consumes the same `max_reboots_per_run` cap as a failure reboot
+(`docs/DESIGN.md` §10.3).
+
 ```sh
 sagemcom-daemon init [--config PATH] [--force]    # write a commented daemon.toml template
 sagemcom-daemon install                           # render the LaunchAgent or systemd user unit

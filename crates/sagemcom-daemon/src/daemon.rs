@@ -246,6 +246,8 @@ fn log_startup(
         reboot_cooldown_secs = config.daemon.reboot_cooldown_secs,
         max_reboots_per_run = config.daemon.max_reboots_per_run,
         scheduled_reboot_secs = config.daemon.scheduled_reboot_secs,
+        scheduled_reboot_weekday = %config.daemon.scheduled_reboot_weekday,
+        scheduled_reboot_time = %config.daemon.scheduled_reboot_time,
         log_file = %log_file,
         socket_path = %socket_path,
         "starting the daemon"

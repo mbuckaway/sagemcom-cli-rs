@@ -672,6 +672,86 @@ fn cli_daemon_config_set() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn cli_daemon_config_set_weekly_pair_in_one_request() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — both halves of the weekly pair, which validate only together.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"config":{"daemon":{"scheduled_reboot_weekday":"Sat","scheduled_reboot_time":"03:00"}},"restart_required":false}"#;
+    let state = serve_recording(&socket, 200, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "config",
+            "set",
+            "daemon.scheduled_reboot_weekday",
+            "Sat",
+            "daemon.scheduled_reboot_time",
+            "03:00",
+            "--socket",
+            socket_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert — one PUT with both keys in one body.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "PUT".to_owned(),
+            path: "/v1/config".to_owned(),
+            body:
+                r#"{"daemon":{"scheduled_reboot_weekday":"Sat","scheduled_reboot_time":"03:00"}}"#
+                    .to_owned(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_config_set_weekly_pair_disable_in_one_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — empty values disable both halves in one request.
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"config":{"daemon":{"scheduled_reboot_weekday":"","scheduled_reboot_time":""}},"restart_required":false}"#;
+    let state = serve_recording(&socket, 200, body)?;
+    let socket_text = socket.to_string_lossy();
+    let mut command = cli_command(&dir)?;
+
+    // Act
+    let output = command
+        .args([
+            "daemon",
+            "config",
+            "set",
+            "daemon.scheduled_reboot_weekday",
+            "",
+            "daemon.scheduled_reboot_time",
+            "",
+            "--socket",
+            socket_text.as_ref(),
+        ])
+        .output()?;
+
+    // Assert — one PUT clears both keys together.
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        state.requests(),
+        vec![RecordedRequest {
+            method: "PUT".to_owned(),
+            path: "/v1/config".to_owned(),
+            body: r#"{"daemon":{"scheduled_reboot_weekday":"","scheduled_reboot_time":""}}"#
+                .to_owned(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
 fn cli_daemon_config_set_unknown_key_exits_two_with_no_request()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange

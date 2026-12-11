@@ -59,6 +59,7 @@ crates/
       ladder.rs       one cycle, pure decision function
       probes.rs       local link, TCP, HTTP site probes
       policy.rs       counter, cooldown, rolling cap (pure arithmetic)
+      schedule.rs     weekly weekday/time parse, next local occurrence (pure)
       state.rs        shared status snapshot
       control.rs      axum router over the Unix socket
       service.rs      renders the packaging/*.in templates; install, start, and uninstall
@@ -134,6 +135,14 @@ Manifest rules from `CODINGSTANDARDS-RUST.md:162` and `:387`:
 - `hmac` is exact-pinned at `=0.12.1` (RustCrypto; MIT OR Apache-2.0; crates.io; no `build.rs`,
   no proc-macro, no `unsafe`). HMAC-SHA512 is absent from `std` and `reqwest`, and the session-cache
   key needs it (ADR-010).
+- `jiff` is exact-pinned at `=0.2.46` (crates.io; `Unlicense OR MIT`; no `build.rs`; the only
+  proc-macro it can pull in, the optional `jiff-static`, is not enabled by the chosen features).
+  The features are `std`, `tz-system` and `tzdb-zoneinfo`. `jiff-core` holds one live `unsafe`
+  block (an unchecked UTF-8 view over its fixed-capacity string), and `jiff` itself keeps a
+  tagged-pointer `TimeZone` repr, so the audit surface is these two crates, not `std`. `std` has no
+  timezone database, and no other workspace dependency (`tokio`, `reqwest`) can read the system zone
+  or apply its daylight-saving rules, so the weekly timer (§10.3) needs `jiff` for the local
+  weekday/time conversion.
 
 Lints: `cargo clippy -- -D warnings`; `rustdoc -D warnings`; `cargo deny` with `deny.toml`;
 `cargo machete` for unused dependencies; `cargo hack --rust-version` for the MSRV check.
@@ -629,12 +638,17 @@ silently ignored.
 | `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
 | `daemon.max_reboots_per_run` | int | `12` | > 0 |
 | `daemon.scheduled_reboot_secs` | int | `0` | 0..=2592000 (30 days); `0` disables the timer |
+| `daemon.scheduled_reboot_weekday` | string | `""` | empty, or `mon`..`sun` or a full English weekday name (case-insensitive); set together with `daemon.scheduled_reboot_time`, and the pair requires `daemon.scheduled_reboot_secs = 0` |
+| `daemon.scheduled_reboot_time` | string | `""` | empty, or strict `HH:MM` 24-hour time in `00:00`..=`23:59`; set together with `daemon.scheduled_reboot_weekday` |
 | `daemon.interface` | string | `"auto"` | `"auto"` or an existing interface |
 | `modem.host` | string | required | non-empty |
 | `modem.port` | int | `80` | 1..=65535 |
 | `modem.user` | string | `"admin"` | non-empty |
 | `probes.sites` | array | see below | non-empty; at most 16; each an absolute `http`/`https` URL with a host, at most 2048 characters |
 | `control.socket_path` | string | platform default (below) | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
+
+The table lists 14 keys. The two weekly keys form one pair: both empty disable the weekly timer;
+a set pair is mutually exclusive with a non-zero `daemon.scheduled_reboot_secs` (§10.3).
 
 Default sites:
 
@@ -752,6 +766,24 @@ retried. A scheduled cycle that already rebooted at the threshold only advances 
 cycle never reboots twice. The status `last_reboot.reason` literal for a timer reboot is
 `scheduled`.
 
+The weekly timer is the local-time alternative to the periodic one. It is armed only when both
+`daemon.scheduled_reboot_weekday` and `daemon.scheduled_reboot_time` are set: the weekday is
+`mon`..`sun` or a full English name (case-insensitive) and the time is strict `HH:MM` 24-hour, from
+`00:00` to `23:59`. Both keys empty disable the timer; exactly one key set is a validation error, so
+an operator cannot arm half a schedule; and a set pair is an error when
+`daemon.scheduled_reboot_secs > 0`, because two schedules would be ambiguous. The deadline is the
+next occurrence of that **local** weekday and time after the daemon starts, using the system time
+zone through the pinned `jiff` crate; it is never "now", so the daemon never reboots at startup.
+`jiff`'s `compatible` disambiguation resolves a daylight-saving gap forward (for example `02:30` on
+a spring-forward day becomes `03:30` at the new offset) and a repeated fall-back hour at its first
+occurrence. Only scheduled check cycles evaluate the timer: a manual `POST /v1/check` cycle never
+fires it, and a cycle that needs re-login skips it and leaves the deadline in place. A live
+`PUT /v1/config` change to either key clears the armed slot, so the next scheduled cycle re-arms it
+at the next occurrence. Like the
+periodic timer, a weekly reboot bypasses the threshold and the cooldown, is recorded in the same
+rolling window, consumes the same `max_reboots_per_run` cap (a refusal is logged and not retried),
+and reports `last_reboot.reason = "scheduled"`; the log line names the reason `weekly`.
+
 The cap is **in-memory**: `reboot_times` is a `VecDeque` that is empty when the daemon process
 starts, so `max_reboots_per_run` bounds reboots **per daemon run**, not across a restart.
 There is no absolute "no more than 12 per rolling 24 h" guarantee once the daemon restarts; every
@@ -832,7 +864,9 @@ ends in a re-login records no failure, so the policy counter is unchanged.
 `install` never starts the service silently; it prints the exact `launchctl`/`systemctl`
 command. `start` is the explicit second step: it refuses when the service file is absent (exit 2,
 naming `sagemcom-daemon install`), and on Linux it adds the `loginctl enable-linger <user>` hint to a
-failed start. On Linux `start` runs `systemctl --user start` and does **not** enable the unit at
+failed start. On macOS, `start` bootstraps the `gui/<uid>` domain with the plist path
+(`launchctl bootstrap gui/<uid> <plist>`); passing a service target instead makes `launchctl` exit
+64. On Linux `start` runs `systemctl --user start` and does **not** enable the unit at
 login; `install` prints the `enable --now` form for that. This keeps the operator in control and
 makes the install auditable.
 
@@ -859,9 +893,9 @@ The event list is stable enough for an operator to follow a run without debug ou
 
 | Event | Level | Fields |
 |---|---|---|
-| Startup | `info` | host, user, interval, failure threshold, cooldown, `max_reboots_per_run`, scheduled interval, log file, socket path |
+| Startup | `info` | host, user, interval, failure threshold, cooldown, `max_reboots_per_run`, scheduled interval, `scheduled_reboot_weekday`/`scheduled_reboot_time`, log file, socket path |
 | One line per cycle | `info` | `ok`, per-step `link`/`modem`/`wan`/`sites`, outcome (`success`/`failure`/`skip`), consecutive failures, `reboots_last_24h`, cooldown, origin (`scheduled`/`manual`) |
-| Reboot, before | `info`/`warn` | reason (`threshold`/`manual`/`scheduled`), reboot count |
+| Reboot, before | `info`/`warn` | reason (`threshold`/`manual`/`scheduled`/`weekly`), reboot count |
 | Reboot, after | `info` | reason and outcome (`ok`/`accepted`/`failed`) |
 | Suppressed reboot | `info`/`warn` | cooldown or cap, with the limit |
 | Control actions | `info` | check-now request/refusal/completion, changed config fields, stop request, manual reboot refusal and outcome |
@@ -934,7 +968,9 @@ Status response:
 
 `last_check` and `last_reboot` are `null` before the first cycle / first reboot. Timestamps are UTC
 RFC 3339 from a pure `std::time` helper (Howard Hinnant's days-to-civil algorithm, clamped to
-1970-01-01T00:00:00Z .. 9999-12-31T23:59:59Z); no `chrono`, no `time`. `last_reboot.reason` is
+1970-01-01T00:00:00Z .. 9999-12-31T23:59:59Z); that **status formatter** uses no `chrono` and no
+`time`. Local-time scheduling is the separate case: the weekly timer (§10.3) uses the pinned `jiff`
+crate for the system time zone and its daylight-saving rules. `last_reboot.reason` is
 `threshold`, `manual` or `scheduled`, derived at the call site.
 
 The step literals are fixed: `link` is `up|down`; `modem` is `ok|failed`; `wan` is
