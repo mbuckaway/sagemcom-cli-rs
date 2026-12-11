@@ -3,7 +3,7 @@
 # (Sonoma) or newer, so that version is the supported floor.
 cask "sagemcom" do
   version "0.9.0-rc.2"
-  sha256 :no_check # placeholder; the release workflow writes the pkg digest
+  sha256 "2b06031a691d59603818b2be2bcee2d0f179ca66978aa8061962b74714ad0c34"
 
   url "https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v#{version}/sagemcom-#{version}.pkg"
   name "sagemcom"
