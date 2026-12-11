@@ -514,7 +514,8 @@ source; rewriting the manifest makes the tag and the source disagree.
 ```sh
 base="${tag%%-*}"
 pkg_version="$base"
-deb_version="${tag/-/\~}"
+# The artifact store rewrites `~` to `.` in file names; use the dot form everywhere.
+deb_version="${tag//-/.}"
 prerelease=false
 if [ "$tag" != "$base" ]; then
   prerelease=true
@@ -657,7 +658,9 @@ verifiable.
 ### 6.7 Round-trip proof
 
 A built artifact is not a verified one. Two independent jobs download from the **published release
-object** (draft, authenticated) and prove installation and operation.
+object** (draft, authenticated) and prove installation and operation. A draft release is visible to
+`GITHUB_TOKEN` only with `contents: write`; both round-trip jobs request it, or `gh release download`
+reports `release not found`.
 
 `roundtrip-macos` (`macos-15`):
 
