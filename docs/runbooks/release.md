@@ -29,8 +29,9 @@ installed service).
    `success` on that exact commit.
 4. **Never move or delete a published tag.** A published asset is immutable; fix a bad release with
    a new version.
-5. **Live acceptance is operator-only and runs before the tag.** `prepare` fails on a tag unless
-   `LIVE_ACCEPTANCE_SHA` equals the tagged commit.
+5. **Live acceptance is operator-only and runs before a final tag.** `prepare` fails a **final**
+   tag unless `LIVE_ACCEPTANCE_SHA` equals the tagged commit. A prerelease tag (`-rc`, `-beta`) is a
+   distribution test and is exempt; `promote` still marks it prerelease.
 6. **A green `publish` is not a release.** The release is green only when both round-trips and
    `promote` are green.
 
@@ -164,7 +165,7 @@ gh run watch <run-id>
 The dispatch runs `prepare`, both builds and `integrity`; it publishes nothing, so the tag-only jobs
 are skipped. `prepare` requires `version` == the root `[workspace.package] version`, no member
 `version =` line, the commit is an ancestor of `origin/main`, and a green `Gate success` check-run.
-A dispatch does not check `LIVE_ACCEPTANCE_SHA`; a tag does.
+A dispatch does not check `LIVE_ACCEPTANCE_SHA`; a **final** tag does. A prerelease tag is exempt.
 
 If a build leg fails on signing, notarization or an Apple credential, the rehearsal has done its
 job: fix the cause and dispatch again.
