@@ -16,11 +16,11 @@ use secrecy::ExposeSecret;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
     Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, client_config, interval_from,
-    log_startup, next_deadline, prepare, run_with_control_plane, shutdown_request,
+    log_startup, next_deadline, prepare, relogin, resolve_log_file, run_with_control_plane,
+    shutdown_reason, shutdown_request,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
@@ -28,6 +28,7 @@ use crate::config::DaemonConfig;
 use crate::policy::{Decision, decide};
 use crate::probes::{LinkStatus, ProbeError, Probes};
 use crate::state::{CycleOrigin, Shared, StepState, policy_config};
+use crate::test_util::capture_logs;
 
 /// Hold the calls that one recording client saw.
 #[derive(Debug, Default)]
@@ -301,51 +302,6 @@ fn script_auth_failure(client: &mut RecordingClient) {
         .push_back(Script::Return(Err(ApiError::Authentication(
             "expired".to_owned(),
         ))));
-}
-
-/// Capture the process log lines into one shared buffer.
-#[derive(Debug, Clone, Default)]
-struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for CaptureWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .expect("the capture lock is not poisoned")
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for CaptureWriter {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-impl CaptureWriter {
-    /// Return the captured bytes as text.
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().expect("the capture lock is not poisoned"))
-            .into_owned()
-    }
-}
-
-/// Install one capturing subscriber on the current thread.
-fn capture_logs() -> (CaptureWriter, tracing::subscriber::DefaultGuard) {
-    let writer = CaptureWriter::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(writer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    (writer, tracing::subscriber::set_default(subscriber))
 }
 
 /// Return the counters that one record holds.
@@ -774,7 +730,7 @@ fn test_daemon_login_never_logs_password() {
     let settings = client_config(&config(), password);
 
     // Act
-    log_startup(&settings, Duration::from_secs(60));
+    log_startup(&settings, &config(), Duration::from_secs(60), None);
 
     // Assert
     let text = capture.text();
@@ -789,6 +745,183 @@ fn test_daemon_login_never_logs_password() {
     assert!(
         !format!("{settings:?}").contains(password),
         "the client settings must redact the password"
+    );
+}
+
+#[test]
+fn test_daemon_startup_logs_operational_fields() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let settings = client_config(&config(), "unused"); // gitleaks:allow - test-only fake credential
+    let log_file = Path::new("/tmp/sagemcom-daemon.log");
+
+    // Act
+    log_startup(
+        &settings,
+        &config(),
+        Duration::from_secs(60),
+        Some(log_file),
+    );
+
+    // Assert — the operator sees the reboot limits and the two paths.
+    let text = capture.text();
+    assert!(
+        text.contains("failure_threshold="),
+        "the startup log must name the failure threshold: {text}"
+    );
+    assert!(
+        text.contains("reboot_cooldown_secs="),
+        "the startup log must name the cooldown: {text}"
+    );
+    assert!(
+        text.contains("max_reboots_per_run="),
+        "the startup log must name the reboot cap: {text}"
+    );
+    assert!(
+        text.contains("scheduled_reboot_secs="),
+        "the startup log must name the scheduled interval: {text}"
+    );
+    assert!(
+        text.contains("log_file=/tmp/sagemcom-daemon.log"),
+        "the startup log must name the log file: {text}"
+    );
+    assert!(
+        text.contains("socket_path="),
+        "the startup log must name the socket path: {text}"
+    );
+}
+
+#[test]
+fn test_daemon_startup_logs_the_resolved_log_file() {
+    // Arrange — the log file comes from the environment, not the flag.
+    let (capture, _guard) = capture_logs();
+    let settings = client_config(&config(), "unused"); // gitleaks:allow - test-only fake credential
+    let env =
+        |key: &str| (key == crate::logging::LOG_FILE_ENV).then(|| "/tmp/from-env.log".to_owned());
+    let cli = Cli::try_parse_from(["sagemcom-daemon"]).expect("the default arguments parse");
+
+    // Act
+    let log_file = resolve_log_file(&cli, &env);
+    log_startup(
+        &settings,
+        &config(),
+        Duration::from_secs(60),
+        log_file.as_deref(),
+    );
+
+    // Assert — the summary names the resolved file, not `none`.
+    let text = capture.text();
+    assert!(
+        text.contains("log_file=/tmp/from-env.log"),
+        "the startup log must name the resolved log file: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_shutdown_logs_uptime() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let (client, _record) = recording();
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
+        shutdown,
+        100,
+    )
+    .await
+    .expect("the shutdown trigger must fire");
+
+    // Assert — one shutdown line carries a reason and the uptime.
+    assert_eq!(status, ExitStatus::Success);
+    let text = capture.text();
+    assert!(
+        text.contains("stopping the daemon"),
+        "the shutdown must be logged: {text}"
+    );
+    assert!(
+        text.contains("reason=shutdown"),
+        "the shutdown log must name the reason: {text}"
+    );
+    assert!(
+        text.contains("uptime_secs="),
+        "the shutdown log must carry the uptime: {text}"
+    );
+}
+
+#[test]
+fn test_daemon_shutdown_reason_maps_each_status() {
+    // Arrange and act — one call per exit status.
+    let reasons = (
+        shutdown_reason(ExitStatus::Success),
+        shutdown_reason(ExitStatus::Failure),
+        shutdown_reason(ExitStatus::Usage),
+        shutdown_reason(ExitStatus::Authentication),
+        shutdown_reason(ExitStatus::Network),
+    );
+
+    // Assert — each status maps to its documented reason.
+    assert_eq!(
+        reasons,
+        ("shutdown", "failure", "usage", "relogin_limit", "network")
+    );
+}
+
+#[tokio::test]
+async fn test_daemon_relogin_logs_succeeded() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let (client, _record) = recording();
+    let (shutdown, _receiver) = watch::channel(false);
+    let shared = Daemon::new(client, FakeProbes::up(), config(), shutdown).shared();
+    let mut failures = 2;
+
+    // Act
+    let limit = relogin(&shared, &mut failures).await;
+
+    // Assert — a successful re-login resets the counter and is logged.
+    assert!(!limit);
+    assert_eq!(failures, 0);
+    let text = capture.text();
+    assert!(
+        text.contains("the re-login succeeded"),
+        "the re-login must be logged: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_relogin_logs_requested_and_succeeded() {
+    // Arrange — the first WAN call sees an expired session, the next is healthy.
+    let (capture, _guard) = capture_logs();
+    let (mut client, _record) = recording();
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::Authentication(
+            "expired".to_owned(),
+        ))));
+    client.wan_scripts.push_back(Script::Return(Ok(wan_up())));
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — the loop logs the request and the successful re-login.
+    assert_eq!(status, ExitStatus::Success);
+    let text = capture.text();
+    assert!(
+        text.contains("a re-login was requested"),
+        "the request must be logged: {text}"
+    );
+    assert!(
+        text.contains("the re-login succeeded"),
+        "the success must be logged: {text}"
     );
 }
 
@@ -1415,7 +1548,7 @@ async fn daemon_cap() {
     let mut cfg = config();
     cfg.daemon.failure_threshold = 1;
     cfg.daemon.reboot_cooldown_secs = 0;
-    cfg.daemon.max_reboots_per_day = 12;
+    cfg.daemon.max_reboots_per_run = 12;
     let (shutdown, daemon) = shutdown_pair();
 
     // Act

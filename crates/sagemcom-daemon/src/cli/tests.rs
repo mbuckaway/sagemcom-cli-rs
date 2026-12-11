@@ -87,6 +87,36 @@ fn test_cli_parses_init_with_config_and_force() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn test_cli_parses_start() -> Result<(), Box<dyn Error>> {
+    // Act
+    let cli = Cli::try_parse_from(["sagemcom-daemon", "start"])?;
+
+    // Assert
+    assert!(matches!(cli.command, Some(Command::Start)));
+    Ok(())
+}
+
+#[test]
+fn test_cli_parses_a_log_file() -> Result<(), Box<dyn Error>> {
+    // Act
+    let cli = Cli::try_parse_from(["sagemcom-daemon", "--log-file", "/tmp/daemon.log"])?;
+
+    // Assert
+    assert_eq!(cli.log_file, Some(PathBuf::from("/tmp/daemon.log")));
+    Ok(())
+}
+
+#[test]
+fn test_cli_log_file_defaults_to_none() -> Result<(), Box<dyn Error>> {
+    // Act
+    let cli = Cli::try_parse_from(["sagemcom-daemon"])?;
+
+    // Assert
+    assert_eq!(cli.log_file, None);
+    Ok(())
+}
+
+#[test]
 fn test_cli_exit_status_codes() {
     // Act
     let codes = (

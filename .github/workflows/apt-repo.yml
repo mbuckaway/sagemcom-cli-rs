@@ -1,0 +1,161 @@
+name: Apt repository
+
+on:
+  release:
+    types: [published]
+
+concurrency:
+  group: 'apt-repo-${{ github.event.release.tag_name }}'
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish the apt repository
+    # A prerelease tag (a `-` in the version) is a distribution test and does
+    # not update the stable archive.
+    if: >-
+      startsWith(github.event.release.tag_name, 'v') &&
+      !contains(github.event.release.tag_name, '-') &&
+      github.event.release.prerelease == false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+      GNUPGHOME: ${{ github.workspace }}/.apt-repo/gnupg
+      PAGES_DIR: ${{ github.workspace }}/.apt-repo/pages
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve the package version
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v?*) ;;
+            *)
+              echo "release tag $TAG does not start with v" >&2
+              exit 1
+              ;;
+          esac
+          case "$TAG" in
+            *-*)
+              echo "prerelease $TAG: no apt repository" >&2
+              exit 1
+              ;;
+          esac
+          printf 'DEB_VERSION=%s\n' "${TAG#v}" >> "$GITHUB_ENV"
+      - name: Install the apt repository tools
+        # apt-ftparchive is not in every Ubuntu image, so install apt-utils.
+        # minisign verifies the release digests before they reach `stable`.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils gnupg minisign
+      - name: Download the release packages
+        run: |
+          set -euo pipefail
+          mkdir -p debs
+          for arch in amd64 arm64 armhf; do
+            gh release download "$TAG" --dir debs --clobber \
+              --pattern "sagemcom_${DEB_VERSION}_${arch}.deb"
+          done
+          for arch in amd64 arm64 armhf; do
+            test -s "debs/sagemcom_${DEB_VERSION}_${arch}.deb"
+          done
+      - name: Verify the release packages
+        # The minisign trust root gates the bytes that reach `stable`: an
+        # unsigned digest list or a mismatched package stops the job here.
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber \
+            --pattern SHA256SUMS --pattern SHA256SUMS.minisig
+          minisign -Vm dist/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
+          test "$(grep -Ec " sagemcom_${DEB_VERSION}_(amd64|arm64|armhf)\.deb" dist/SHA256SUMS)" = "3"
+          (cd debs && sha256sum -c <(grep -E " sagemcom_${DEB_VERSION}_(amd64|arm64|armhf)\.deb" ../dist/SHA256SUMS))
+      - name: Build the apt repository
+        run: |
+          set -euo pipefail
+          rm -rf "$PAGES_DIR"
+          mkdir -p "$PAGES_DIR/pool/main"
+          for arch in amd64 arm64 armhf; do
+            cp "debs/sagemcom_${DEB_VERSION}_${arch}.deb" "$PAGES_DIR/pool/main/"
+          done
+          # Serve the installer at the URL the docs advertise.
+          cp scripts/install.sh "$PAGES_DIR/install.sh"
+          test -s "$PAGES_DIR/install.sh"
+          cd "$PAGES_DIR"
+          for arch in amd64 arm64 armhf; do
+            index="dists/stable/main/binary-$arch"
+            mkdir -p "$index"
+            apt-ftparchive --arch "$arch" packages pool/main > "$index/Packages"
+            gzip -9 -kf "$index/Packages"
+          done
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=sagemcom \
+            -o APT::FTPArchive::Release::Label=sagemcom \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o 'APT::FTPArchive::Release::Architectures=amd64 arm64 armhf' \
+            -o APT::FTPArchive::Release::Components=main \
+            release dists/stable > dists/stable/Release
+      - name: Assert every index lists its package
+        run: |
+          set -euo pipefail
+          cd "$PAGES_DIR"
+          for arch in amd64 arm64 armhf; do
+            index="dists/stable/main/binary-$arch/Packages"
+            test -s "$index"
+            test -s "$index.gz"
+            grep -Fx "Architecture: $arch" "$index"
+            grep -Fx "Filename: pool/main/sagemcom_${DEB_VERSION}_${arch}.deb" "$index"
+            test "$(grep -c '^Filename: ' "$index")" = "1"
+          done
+          grep -Fx 'Architectures: amd64 arm64 armhf' dists/stable/Release
+      - name: Sign the release file
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APT_SIGNING_KEY:-}" ]; then
+            echo 'secret APT_SIGNING_KEY is empty' >&2
+            exit 1
+          fi
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          key_id="$(gpg --batch --list-secret-keys --with-colons \
+            | awk -F: '$1 == "sec" { print $5; exit }')"
+          test -n "$key_id"
+          cd "$PAGES_DIR"
+          gpg --batch --yes --local-user "$key_id" \
+            --clearsign -o dists/stable/InRelease dists/stable/Release
+          gpg --batch --verify dists/stable/InRelease > /dev/null
+          # Export the public key from the imported secret so the archive is
+          # self-contained and no key material is committed to the repo.
+          gpg --batch --yes --export "$key_id" > sagemcom-archive-keyring.gpg
+          test -s sagemcom-archive-keyring.gpg
+          : > .nojekyll
+      - name: Remove the signing key
+        if: always()
+        run: |
+          gpgconf --kill all || true
+          rm -rf "$GNUPGHOME"
+      - name: Upload the Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.PAGES_DIR }}
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

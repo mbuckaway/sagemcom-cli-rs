@@ -25,6 +25,7 @@ use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::{LoginFailure, ModemClient, classify_login_error};
 use crate::config::{self, DaemonConfig};
 use crate::control;
+use crate::logging;
 use crate::probes::{Probes, RealProbes};
 use crate::state::{CycleOrigin, Shared};
 
@@ -136,12 +137,16 @@ impl Daemon {
         let mut shutdown = shared.shutdown().subscribe();
         let attempt = tokio::select! {
             biased;
-            () = shutdown_request(&mut shutdown) => return ExitStatus::Success,
+            () = shutdown_request(&mut shutdown) => {
+                log_shutdown(&shared, "shutdown");
+                return ExitStatus::Success;
+            }
             result = login(&shared) => result,
         };
         if let Err(error) = attempt {
             let failure = classify_login_error(&error);
             tracing::warn!(?failure, %error, "the startup login failed");
+            log_shutdown(&shared, "startup_login_failed");
             return startup_status(failure);
         }
         let interval = interval_from(&shared.config());
@@ -154,6 +159,7 @@ impl Daemon {
         }
         let status = run_loop(&shared, &mut shutdown).await;
         shutdown_client(&shared, &mut shutdown).await;
+        log_shutdown(&shared, shutdown_reason(status));
         status
     }
 }
@@ -210,13 +216,59 @@ fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
     }
 }
 
+/// Return the log path that startup reports.
+///
+/// The process sink resolves the same path from the flag, the environment and
+/// the platform default, so the startup summary names the file that is really
+/// written, not only an explicit `--log-file`.
+fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    logging::resolve_log_path(cli.log_file.as_deref(), env, config::current_platform())
+}
+
 /// Log the startup fields that are safe to share.
-fn log_startup(config: &ClientConfig, interval: Duration) {
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the startup summary reports the client, the limits, the interval and the log file"
+)]
+fn log_startup(
+    settings: &ClientConfig,
+    config: &DaemonConfig,
+    interval: Duration,
+    log_file: Option<&Path>,
+) {
+    let log_file = log_file.map_or_else(|| "none".to_owned(), |path| path.display().to_string());
+    let socket_path = config.control.socket_path.display().to_string();
     tracing::info!(
-        host = %config.host,
-        user = %config.user,
+        host = %settings.host,
+        user = %settings.user,
         interval_secs = interval.as_secs(),
+        failure_threshold = config.daemon.failure_threshold,
+        reboot_cooldown_secs = config.daemon.reboot_cooldown_secs,
+        max_reboots_per_run = config.daemon.max_reboots_per_run,
+        scheduled_reboot_secs = config.daemon.scheduled_reboot_secs,
+        log_file = %log_file,
+        socket_path = %socket_path,
         "starting the daemon"
+    );
+}
+
+/// Return the documented shutdown reason of one exit status.
+const fn shutdown_reason(status: ExitStatus) -> &'static str {
+    match status {
+        ExitStatus::Success => "shutdown",
+        ExitStatus::Failure => "failure",
+        ExitStatus::Usage => "usage",
+        ExitStatus::Authentication => "relogin_limit",
+        ExitStatus::Network => "network",
+    }
+}
+
+/// Log the one shutdown line with its reason and the current uptime.
+fn log_shutdown(shared: &Shared, reason: &str) {
+    tracing::info!(
+        reason = %reason,
+        uptime_secs = shared.status_snapshot().uptime_secs,
+        "stopping the daemon"
     );
 }
 
@@ -285,10 +337,6 @@ async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> Exit
             run = shared.run_cycle(CycleOrigin::Scheduled) => run,
         };
         drop(guard);
-        tracing::debug!(
-            ok = run.report.as_ref().is_some_and(|report| report.ok),
-            "the cycle finished"
-        );
         deadline = next_deadline(shared);
         if !run.relogin {
             continue;
@@ -310,6 +358,7 @@ async fn relogin(shared: &Shared, failures: &mut u32) -> bool {
     match login(shared).await {
         Ok(()) => {
             *failures = 0;
+            tracing::info!("the re-login succeeded");
             false
         }
         Err(error) => {
@@ -438,7 +487,12 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         }
     };
     let settings = client_config(&prepared.config, prepared.password.expose_secret());
-    log_startup(&settings, interval_from(&prepared.config));
+    log_startup(
+        &settings,
+        &prepared.config,
+        interval_from(&prepared.config),
+        resolve_log_file(cli, context.env).as_deref(),
+    );
     let socket_path = prepared.config.control.socket_path.clone();
     let client = Client::new(transport, settings, RandNonceSource);
     let (shutdown, _receiver) = watch::channel(false);

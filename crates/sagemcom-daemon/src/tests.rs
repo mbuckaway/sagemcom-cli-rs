@@ -37,8 +37,8 @@ struct ParityRow {
     tests: &'static [&'static str],
 }
 
-/// Set the 13 `PARITY.md` §6.1 rows.
-const CONFIG_ROWS: [ParityRow; 13] = [
+/// Set the 14 `PARITY.md` §6.1 rows.
+const CONFIG_ROWS: [ParityRow; 14] = [
     ParityRow {
         area: "daemon.interval_secs",
         tests: &["test_config_interval_positive_rejects_zero"],
@@ -56,8 +56,17 @@ const CONFIG_ROWS: [ParityRow; 13] = [
         tests: &["test_config_cooldown_nonnegative_rejects_negative"],
     },
     ParityRow {
-        area: "daemon.max_reboots_per_day",
+        area: "daemon.max_reboots_per_run",
         tests: &["test_config_cap_positive_rejects_zero"],
+    },
+    ParityRow {
+        area: "daemon.scheduled_reboot_secs",
+        tests: &[
+            "test_config_scheduled_defaults_to_zero",
+            "test_config_scheduled_nonnegative_rejects_negative",
+            "test_config_scheduled_rejects_above_max",
+            "test_config_scheduled_accepts_max",
+        ],
     },
     ParityRow {
         area: "daemon.interface",
@@ -133,8 +142,8 @@ const LADDER_ROWS: [ParityRow; 5] = [
     },
 ];
 
-/// Set the three promoted `PARITY.md` §6.3 rows.
-const POLICY_ROWS: [ParityRow; 3] = [
+/// Set the four promoted `PARITY.md` §6.3 rows.
+const POLICY_ROWS: [ParityRow; 4] = [
     ParityRow {
         area: "threshold",
         tests: &["policy_threshold_reboot", "daemon_reboot_after_threshold"],
@@ -154,6 +163,16 @@ const POLICY_ROWS: [ParityRow; 3] = [
             "policy_cap_refuses",
             "test_policy_cap_prunes_older_than_24h",
             "daemon_cap",
+        ],
+    },
+    ParityRow {
+        area: "scheduled",
+        tests: &[
+            "test_policy_scheduled_bypasses_cooldown",
+            "test_policy_scheduled_at_cap_refused",
+            "test_policy_scheduled_records_reboot_and_starts_cooldown",
+            "daemon_scheduled_reboot",
+            "daemon_scheduled_reboot_cap",
         ],
     },
 ];

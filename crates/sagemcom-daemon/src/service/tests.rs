@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 use super::{
     DEFAULT_XDG_DATA_DIRS, InstallPaths, Placeholders, ServiceError, install, render,
-    render_platform, template_dir, uninstall, xdg_data_dirs,
+    render_platform, start, template_dir, uninstall, xdg_data_dirs,
 };
 use crate::cli::ExitStatus;
 use crate::config::Platform;
@@ -32,7 +32,7 @@ const GOLDEN_BINARY: &str = "/opt/sagemcom/bin/sagemcom-daemon";
 const GOLDEN_HOME: &str = "/Users/operator";
 /// Hold the `LaunchAgent` plist that the renderer must reproduce.
 const PLIST_GOLDEN: &str =
-    include_str!("../../tests/service/golden/com.mbuckaway.sagemcom-daemon.plist");
+    include_str!("../../tests/service/golden/ca.buckaway.sagemcom-daemon.plist");
 /// Hold the systemd unit that the renderer must reproduce.
 const UNIT_GOLDEN: &str = include_str!("../../tests/service/golden/sagemcom-daemon.service");
 
@@ -75,8 +75,7 @@ fn empty_placeholders() -> Placeholders {
     Placeholders {
         binary: String::new(),
         config: String::new(),
-        label: "com.mbuckaway.sagemcom-daemon",
-        stdout_log: String::new(),
+        label: "ca.buckaway.sagemcom-daemon",
         stderr_log: String::new(),
     }
 }
@@ -84,6 +83,49 @@ fn empty_placeholders() -> Placeholders {
 /// Return one command as owned arguments.
 fn owned(args: &[&str]) -> Vec<String> {
     args.iter().map(|value| (*value).to_owned()).collect()
+}
+
+/// Write the `LaunchAgent` plist that `start` requires.
+fn install_plist(home: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
+    fs::create_dir_all(target.parent().expect("the plist has a parent"))?;
+    fs::write(&target, "plist\n")?;
+    Ok(target)
+}
+
+/// Write the systemd unit that `start` requires.
+fn install_unit(home: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let target = home.join(".config/systemd/user/sagemcom-daemon.service");
+    fs::create_dir_all(target.parent().expect("the unit has a parent"))?;
+    fs::write(&target, "unit\n")?;
+    Ok(target)
+}
+
+/// Return a runner that records each call and chooses the macOS probe result.
+fn recording_run(
+    calls: &RefCell<Vec<Vec<String>>>,
+    loaded: bool,
+) -> impl Fn(&[&str]) -> io::Result<()> + '_ {
+    move |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        if args.get(1) == Some(&"print") && !loaded {
+            Err(io::Error::other("not loaded"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Return a runner that records each call and rejects only the direct start.
+fn failing_start_run(calls: &RefCell<Vec<Vec<String>>>) -> impl Fn(&[&str]) -> io::Result<()> + '_ {
+    move |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        if args.contains(&"start") {
+            Err(io::Error::other("the service manager failed"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[test]
@@ -112,7 +154,7 @@ fn service_template_dir_exe_relative() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(&packaging)?;
     fs::write(bin.join("sagemcom-daemon"), "")?;
-    fs::write(packaging.join("com.mbuckaway.sagemcom-daemon.plist.in"), "")?;
+    fs::write(packaging.join("ca.buckaway.sagemcom-daemon.plist.in"), "")?;
     let env = env(vec![]);
 
     // Act
@@ -132,7 +174,7 @@ fn service_template_dir_xdg_fallbacks() -> Result<(), Box<dyn Error>> {
     let packaging = second.join("sagemcom/packaging");
     fs::create_dir_all(&first)?;
     fs::create_dir_all(&packaging)?;
-    fs::write(packaging.join("com.mbuckaway.sagemcom-daemon.plist.in"), "")?;
+    fs::write(packaging.join("ca.buckaway.sagemcom-daemon.plist.in"), "")?;
     let list = format!("{}:{}", first.display(), second.display());
     let env = env(vec![("XDG_DATA_DIRS", list)]);
 
@@ -170,7 +212,7 @@ fn service_template_missing_is_usage() -> Result<(), Box<dyn Error>> {
     assert!(
         error
             .to_string()
-            .contains("cannot find the service template com.mbuckaway.sagemcom-daemon.plist.in")
+            .contains("cannot find the service template ca.buckaway.sagemcom-daemon.plist.in")
     );
     Ok(())
 }
@@ -182,7 +224,7 @@ fn service_template_unreadable_is_usage() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     let data = dir.path().join("data");
     fs::create_dir_all(&home)?;
-    fs::create_dir_all(data.join("com.mbuckaway.sagemcom-daemon.plist.in"))?;
+    fs::create_dir_all(data.join("ca.buckaway.sagemcom-daemon.plist.in"))?;
     let env = env(vec![
         ("HOME", path_string(&home)),
         ("SAGEMCOM_DATA_DIR", path_string(&data)),
@@ -234,7 +276,7 @@ fn service_other_platform_template_is_usage() -> Result<(), Box<dyn Error>> {
     assert!(
         error
             .to_string()
-            .contains("com.mbuckaway.sagemcom-daemon.plist.in")
+            .contains("ca.buckaway.sagemcom-daemon.plist.in")
     );
     Ok(())
 }
@@ -253,7 +295,7 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert!(body.contains("<key>Label</key>"));
-    assert!(body.contains("<string>com.mbuckaway.sagemcom-daemon</string>"));
+    assert!(body.contains("<string>ca.buckaway.sagemcom-daemon</string>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains("<string>/opt/sagemcom/bin/sagemcom-daemon</string>"));
     assert!(body.contains("<string>--config</string>"));
@@ -263,7 +305,7 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("<key>Umask</key>"));
     assert!(body.contains("<!-- 0o077 -->"));
     assert!(body.contains("<integer>63</integer>"));
-    assert!(body.contains(&path_string(&home.join("Library/Logs/sagemcom-daemon.log"))));
+    assert!(!body.contains("<key>StandardOutPath</key>"));
     assert!(body.contains(&path_string(
         &home.join("Library/Logs/sagemcom-daemon.err.log")
     )));
@@ -450,7 +492,7 @@ fn service_unit_escapes_a_percent_in_a_custom_config() -> Result<(), Box<dyn Err
 /// Assert the `LaunchAgent` keys that `CI-AND-RELEASE.md` §7.2 requires.
 fn assert_plist_keys(body: &str) {
     assert!(body.contains("<key>Label</key>"));
-    assert!(body.contains("<string>com.mbuckaway.sagemcom-daemon</string>"));
+    assert!(body.contains("<string>ca.buckaway.sagemcom-daemon</string>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains("<string>--config</string>"));
     assert!(body.contains("<key>RunAtLoad</key>"));
@@ -458,7 +500,7 @@ fn assert_plist_keys(body: &str) {
     assert!(body.contains("<key>Umask</key>"));
     assert!(body.contains("<!-- 0o077 -->"));
     assert!(body.contains("<integer>63</integer>"));
-    assert!(body.contains("<key>StandardOutPath</key>"));
+    assert!(!body.contains("<key>StandardOutPath</key>"));
     assert!(body.contains("<key>StandardErrorPath</key>"));
 }
 
@@ -482,9 +524,8 @@ fn assert_unit_keys(body: &str) {
 fn daemon_templates_match_the_goldens() -> Result<(), Box<dyn Error>> {
     // The goldens render fixed inputs: the binary
     // `/opt/sagemcom/bin/sagemcom-daemon`, the home `/Users/operator`, the
-    // config `/Users/operator/.config/sagemcom/daemon.toml`, and the logs
-    // `/Users/operator/Library/Logs/sagemcom-daemon.log` and
-    // `/Users/operator/Library/Logs/sagemcom-daemon.err.log`.
+    // config `/Users/operator/.config/sagemcom/daemon.toml`, and the standard
+    // error log `/Users/operator/Library/Logs/sagemcom-daemon.err.log`.
     // Arrange
     let env = golden_env();
     let paths = default_paths(Path::new(GOLDEN_BINARY));
@@ -584,7 +625,7 @@ fn service_install_prints_the_enable_command_on_macos() -> Result<(), Box<dyn Er
 
     // Assert
     let uid = fs::metadata(&home)?.uid();
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     assert_eq!(report.target, target);
     assert_eq!(
         report.enable,
@@ -638,7 +679,7 @@ fn service_install_replaces_a_planted_symlink() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
     let env = home_env(&home);
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     fs::create_dir_all(target.parent().expect("the target has a parent"))?;
     let victim = dir.path().join("victim");
     fs::write(&victim, "victim\n")?;
@@ -666,7 +707,7 @@ fn service_install_failure_keeps_the_old_file() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     let parent = home.join("Library/LaunchAgents");
     fs::create_dir_all(&parent)?;
-    let target = parent.join("com.mbuckaway.sagemcom-daemon.plist");
+    let target = parent.join("ca.buckaway.sagemcom-daemon.plist");
     fs::write(&target, "old\n")?;
     let env = home_env(&home);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o500))?;
@@ -766,7 +807,7 @@ fn service_uninstall_runs_stop_and_removes_the_file() -> Result<(), Box<dyn Erro
         vec![vec![
             "launchctl".to_owned(),
             "bootout".to_owned(),
-            format!("gui/{uid}/com.mbuckaway.sagemcom-daemon"),
+            format!("gui/{uid}/ca.buckaway.sagemcom-daemon"),
         ]]
     );
     Ok(())
@@ -800,7 +841,7 @@ fn service_uninstall_is_idempotent() -> Result<(), Box<dyn Error>> {
         vec![vec![
             "launchctl".to_owned(),
             "bootout".to_owned(),
-            format!("gui/{uid}/com.mbuckaway.sagemcom-daemon"),
+            format!("gui/{uid}/ca.buckaway.sagemcom-daemon"),
         ]]
     );
     Ok(())
@@ -943,7 +984,7 @@ fn service_install_write_failure_is_usage() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let home = dir.path().join("home");
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     fs::create_dir_all(&target)?;
     let env = home_env(&home);
 
@@ -975,7 +1016,7 @@ fn service_template_dir_permission_error_is_read_template() -> Result<(), Box<dy
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700))?;
 
     // Assert — a permission error is not "missing".
-    let expected = blocked.join("sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in");
+    let expected = blocked.join("sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in");
     assert!(matches!(
         result,
         Err(ServiceError::ReadTemplate { ref path, .. }) if *path == expected
@@ -1005,4 +1046,328 @@ fn service_template_dir_linux_uses_the_default_when_xdg_is_unset() {
 
     // Assert
     assert_eq!(linux, Some(DEFAULT_XDG_DATA_DIRS.to_owned()));
+}
+
+#[test]
+fn test_service_start_macos_not_loaded_bootstraps() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    let plist = install_plist(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, false);
+
+    // Act
+    let report = start(Platform::MacOs, &env, &run)?;
+
+    // Assert
+    let uid = fs::metadata(&home)?.uid();
+    let service = format!("gui/{uid}/ca.buckaway.sagemcom-daemon");
+    let target = path_string(&plist);
+    assert_eq!(report.service, "ca.buckaway.sagemcom-daemon");
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![
+            owned(&["launchctl", "print", &service]),
+            owned(&["launchctl", "bootstrap", &service, &target]),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_macos_loaded_kickstarts() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_plist(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, true);
+
+    // Act
+    let report = start(Platform::MacOs, &env, &run)?;
+
+    // Assert
+    let uid = fs::metadata(&home)?.uid();
+    let service = format!("gui/{uid}/ca.buckaway.sagemcom-daemon");
+    assert_eq!(report.service, "ca.buckaway.sagemcom-daemon");
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![
+            owned(&["launchctl", "print", &service]),
+            owned(&["launchctl", "kickstart", "-k", &service]),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_reloads_then_starts() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_unit(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, true);
+
+    // Act
+    let report = start(Platform::Linux, &env, &run)?;
+
+    // Assert
+    assert_eq!(report.service, "sagemcom-daemon");
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![
+            owned(&["systemctl", "--user", "daemon-reload"]),
+            owned(&["systemctl", "--user", "start", "sagemcom-daemon"]),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_macos_missing_plist_is_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, false);
+
+    // Act
+    let error = start(Platform::MacOs, &env, &run).expect_err("the plist is absent");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(
+        error
+            .to_string()
+            .contains("run `sagemcom-daemon install` first")
+    );
+    assert_eq!(calls.borrow().len(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_missing_unit_is_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, true);
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("the unit is absent");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(
+        error
+            .to_string()
+            .contains("run `sagemcom-daemon install` first")
+    );
+    assert_eq!(calls.borrow().len(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_service_start_macos_missing_home_is_usage() {
+    // Arrange
+    let env = env(vec![]);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, false);
+
+    // Act
+    let error = start(Platform::MacOs, &env, &run).expect_err("HOME is absent");
+
+    // Assert
+    assert_eq!(error, ServiceError::Home);
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert_eq!(calls.borrow().len(), 0);
+}
+
+#[test]
+fn test_service_start_linux_missing_home_is_usage() {
+    // Arrange
+    let env = env(vec![]);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, true);
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("HOME is absent");
+
+    // Assert
+    assert_eq!(error, ServiceError::Home);
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert_eq!(calls.borrow().len(), 0);
+}
+
+#[test]
+fn test_service_start_macos_unreadable_home_is_usage() {
+    // Arrange — HOME names a directory whose metadata cannot be read.
+    let env = env(vec![("HOME", "/no/such/sagemcom-home".to_owned())]);
+    let calls = RefCell::new(Vec::new());
+    let run = recording_run(&calls, false);
+
+    // Act
+    let error = start(Platform::MacOs, &env, &run).expect_err("the home is absent");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(matches!(error, ServiceError::HomeRead { .. }));
+    assert_eq!(calls.borrow().len(), 0);
+}
+
+#[test]
+fn test_service_start_macos_bootstrap_failure_is_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_plist(&home)?;
+    let env = home_env(&home);
+    let calls = RefCell::new(Vec::new());
+    let run = |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        Err(io::Error::other("launchctl failed"))
+    };
+
+    // Act
+    let error = start(Platform::MacOs, &env, &run).expect_err("the bootstrap fails");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(
+        error
+            .to_string()
+            .starts_with("cannot start the service: launchctl failed")
+    );
+    assert_eq!(calls.borrow().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_reload_failure_names_loginctl() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_unit(&home)?;
+    let env = env(vec![
+        ("HOME", path_string(&home)),
+        ("USER", "alice".to_owned()),
+    ]);
+    let calls = RefCell::new(Vec::new());
+    let run = |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        Err(io::Error::other("systemctl failed"))
+    };
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("the reload fails");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(
+        error
+            .to_string()
+            .contains("run `loginctl enable-linger alice`")
+    );
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![owned(&["systemctl", "--user", "daemon-reload"])]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_start_failure_names_loginctl() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_unit(&home)?;
+    let env = env(vec![
+        ("HOME", path_string(&home)),
+        ("USER", "alice".to_owned()),
+    ]);
+    let calls = RefCell::new(Vec::new());
+    let run = failing_start_run(&calls);
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("the start fails");
+
+    // Assert
+    assert_eq!(error.status(), ExitStatus::Usage);
+    assert!(
+        error
+            .to_string()
+            .contains("run `loginctl enable-linger alice`")
+    );
+    assert_eq!(
+        calls.borrow().clone(),
+        vec![
+            owned(&["systemctl", "--user", "daemon-reload"]),
+            owned(&["systemctl", "--user", "start", "sagemcom-daemon"]),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_hint_uses_logname_when_user_is_blank() -> Result<(), Box<dyn Error>> {
+    // Arrange — an empty USER must not win over LOGNAME.
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_unit(&home)?;
+    let env = env(vec![
+        ("HOME", path_string(&home)),
+        ("USER", String::new()),
+        ("LOGNAME", "bob".to_owned()),
+    ]);
+    let calls = RefCell::new(Vec::new());
+    let run = |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        Err(io::Error::other("systemctl failed"))
+    };
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("the reload fails");
+
+    // Assert
+    assert!(
+        error
+            .to_string()
+            .contains("run `loginctl enable-linger bob`")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_start_linux_hint_uses_the_placeholder_without_a_user() -> Result<(), Box<dyn Error>>
+{
+    // Arrange
+    let dir = TempDir::new()?;
+    let home = dir.path().join("home");
+    install_unit(&home)?;
+    let env = env(vec![("HOME", path_string(&home))]);
+    let calls = RefCell::new(Vec::new());
+    let run = |args: &[&str]| {
+        calls.borrow_mut().push(owned(args));
+        Err(io::Error::other("systemctl failed"))
+    };
+
+    // Act
+    let error = start(Platform::Linux, &env, &run).expect_err("the reload fails");
+
+    // Assert
+    assert!(
+        error
+            .to_string()
+            .contains("run `loginctl enable-linger <user>`")
+    );
+    Ok(())
 }

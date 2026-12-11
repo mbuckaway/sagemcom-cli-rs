@@ -288,26 +288,32 @@ The endpoint table is in `DESIGN.md` §11.
 
 ### 8.1 macOS ARM
 
-- Binary: `sagemcom-daemon`, installed by the operator (Homebrew or `cargo install --path`).
-- LaunchAgent: `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`.
+- Binary: `sagemcom-daemon`, installed by the operator through the Homebrew cask
+  (`brew install --cask sagemcom`, from the tap in this repository) or `cargo install --path`.
+- LaunchAgent: `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`.
 - Keys: `RunAtLoad = true`, `KeepAlive = true`, `Umask = 077`, `ProgramArguments` = binary +
   `--config` path. The plist stores the umask as the decimal integer `63` (`0o077`); launchd reads
   an integer as decimal.
-- Logs: `StandardOutPath` / `StandardErrorPath` under `~/Library/Logs/`, mode 0600.
+- Logs: `StandardErrorPath` under `~/Library/Logs/`, mode 0600; the daemon writes its own
+  rotating `~/Library/Logs/sagemcom-daemon.log` (0600).
 - Socket: `~/Library/Application Support/sagemcom/daemon.sock`, mode 0600.
 - Config: `~/.config/sagemcom/daemon.toml`.
-- Install: `launchctl bootstrap gui/$UID <plist>`. Uninstall:
-  `launchctl bootout gui/$UID/com.mbuckaway.sagemcom-daemon`.
+- Install/start: `sagemcom-daemon install` then `sagemcom-daemon start` (or
+  `launchctl bootstrap gui/$UID <plist>`). Uninstall:
+  `launchctl bootout gui/$UID/ca.buckaway.sagemcom-daemon`.
 - No `plist` crate, no `sd-notify`: the plist is a static template with substituted paths.
 
-### 8.2 Linux ARM and x86
+### 8.2 Linux ARM and x86 (`arm64`, `amd64`, `armhf`)
 
+- Package: the signed apt repository on GitHub Pages (`amd64`, `arm64`, `armhf`); `install.sh` adds
+  the keyring and the deb822 source.
 - Unit: `~/.config/systemd/user/sagemcom-daemon.service`.
 - `ExecStart` = binary + `--config %h/.config/sagemcom/daemon.toml`.
 - `Restart=on-failure`, `TimeoutStopSec=10`, `Type=simple` (no notify socket).
-- Logs: journald (`journalctl --user -u sagemcom-daemon`).
+- Logs: journald (`journalctl --user -u sagemcom-daemon`); no file by default.
 - Socket: `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`, mode 0600.
-- Enable: `systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon`.
+- Enable/start: `sagemcom-daemon install` then `sagemcom-daemon start` (or
+  `systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon`).
 - Survive logout (optional): `loginctl enable-linger $USER`.
 
 ### 8.3 Permissions

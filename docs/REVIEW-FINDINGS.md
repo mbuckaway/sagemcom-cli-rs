@@ -35,7 +35,7 @@ the current state, not a pre-edit snapshot.
   merge-gate vs release-gate rule (`-P unit` in CI; functional/integration local release gates).
 - `PROJECTPLAN.md:1553–1557` — §5.2 gate list now runs `nextest -P unit`, adds `cargo test --doc`,
   and names `scripts/parity-tests-verify.sh`.
-- `DESIGN.md:1044–1048` — §15.3 amended to unit-only CI, branch coverage, doctest.
+- `DESIGN.md:1054–1058` — §15.3 amended to unit-only CI, branch coverage, doctest.
 - `PARITY.md:194` — §2.3 `match` may name a `-P unit` test **or** a `-P functional`/`-P integration`
   local-release-gate test.
 - `CI-AND-RELEASE.md:293–307` — §4.9 no longer records a `DESIGN.md` conflict; §13 (`:953–957`) is
@@ -44,13 +44,13 @@ the current state, not a pre-edit snapshot.
   script itself landed in RE14); `CI-AND-RELEASE.md:286` records the same owner.
 
 **Coverage metric**
-- `PROJECTPLAN.md:1532` and `DESIGN.md:1046` — replaced `--fail-under-regions` with
+- `PROJECTPLAN.md:1532` and `DESIGN.md:1056` — replaced `--fail-under-regions` with
   `--branch` + the `branches.percent ≥ 90` assert; `CI-AND-RELEASE.md` §4.5 already used it.
 
 **Invented host verbs**
 - `PROJECTPLAN.md:1121` — RT71 now implements only `host show IDENT`.
 - `epic-task-sheets/07-RE7-cli-read-surface.md:96,100,223` — `host show` only; RFR row fixed.
-- `DESIGN.md:807` — `host` leaves are `show, rename, set-type, forget`.
+- `DESIGN.md:817` — `host` leaves are `show, rename, set-type, forget`.
 - `execution-prompts/07-RE7-cli-read-surface.md:56` — `host show`.
 
 **API `logout()` ownership**
@@ -60,7 +60,7 @@ the current state, not a pre-edit snapshot.
 - `PARITY.md:233` — the `logout` row names the legacy/REST owners.
 
 **Reboot-cap caveat**
-- `DESIGN.md:637` — §10.3 states the cap is in-memory and **per daemon lifetime**.
+- `DESIGN.md:638` — §10.3 states the cap is in-memory and **per daemon lifetime**.
 - `runbooks/daemon-install.md:28–34,251–257` — absolute "12 per rolling 24 h" removed; caveat stated.
 - `ARCHITECTURE.md:83` and `PROJECTPLAN.md:1627` — qualified "per daemon lifetime".
 
@@ -71,12 +71,12 @@ the current state, not a pre-edit snapshot.
   `byte`: its contract is the action shape, not a float-bearing value.
 
 **Control-plane bodies and `config set`**
-- `DESIGN.md:755–785` — added the `POST /v1/check` result body, the partial `PUT /v1/config`
+- `DESIGN.md:765–795` — added the `POST /v1/check` result body, the partial `PUT /v1/config`
   object shape, the 202 reboot response, and the 200-then-unlink stop response.
-- `DESIGN.md:829` — `daemon config set KEY VALUE` grammar (dotted `section.key`, type-coerced).
+- `DESIGN.md:839` — `daemon config set KEY VALUE` grammar (dotted `section.key`, type-coerced).
 
 **TLS flags**
-- `DESIGN.md:807–816,914` — `--ca-cert <path>` / `--insecure` added to the global flags and
+- `DESIGN.md:817–826,924` — `--ca-cert <path>` / `--insecure` added to the global flags and
   `cli.toml [tls]`.
 - `PROJECTPLAN.md:744,611` — new task RT11A plus its RFR-38 trace.
 - `PARITY.md:502–507` — distinct target-only CLI TLS row (excluded from the 156 oracle total).
@@ -102,9 +102,9 @@ the current state, not a pre-edit snapshot.
   `DeviceInfo` 37, `PortMapping` 19, `SpeedTestResult` 6).
 - `ARCHITECTURE.md:80` — "session id never plaintext" scoped to password/auth-key; session id/nonce
   live only in the 0600 cache and the oracle-parity `login` output.
-- `DESIGN.md:560,709` and `PARITY.md:790` — `control.socket_path` parent must be 0700 and
+- `DESIGN.md:560,710` and `PARITY.md:790` — `control.socket_path` parent must be 0700 and
   daemon-uid-owned (created 0700 if missing) before bind.
-- `DESIGN.md:853` and `PARITY.md:475` — `system logs --save` writes mode 0600 and passes the
+- `DESIGN.md:863` and `PARITY.md:475` — `system logs --save` writes mode 0600 and passes the
   redaction pass.
 - Task-count references (`PROJECTPLAN.md:26,1486,1502,1695`; `docs/README.md:13`) — 126 → 127, with
   RT11A as the addition.

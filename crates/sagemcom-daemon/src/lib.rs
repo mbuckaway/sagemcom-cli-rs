@@ -15,6 +15,7 @@ pub mod config;
 pub mod control;
 pub mod daemon;
 pub mod ladder;
+pub mod logging;
 pub mod policy;
 pub mod probes;
 pub mod service;
@@ -22,6 +23,9 @@ pub mod state;
 
 #[cfg(kani)]
 mod kani;
+
+#[cfg(test)]
+mod test_util;
 
 #[cfg(test)]
 mod tests;
