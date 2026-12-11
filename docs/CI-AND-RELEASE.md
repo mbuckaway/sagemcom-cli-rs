@@ -584,7 +584,7 @@ docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
     . "$HOME/.cargo/env"
     cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
     cargo build --release --locked
-    cargo deb --no-build -p sagemcom-cli --target-dir target
+    cargo deb --no-build -p sagemcom-cli --deb-version "$DEB_VERSION"
   '
 ```
 
