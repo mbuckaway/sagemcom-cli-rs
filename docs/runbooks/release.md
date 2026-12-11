@@ -77,8 +77,9 @@ The `.pkg` is Developer ID-signed with `productsign`, notarized and stapled. It 
 The `.dmg` holds the signed `.pkg` and `README.txt`; it is signed with
 `DEVELOPER_ID_APPLICATION_IDENTITY`, notarized and stapled.
 
-`prepare` derives `pkg_version` (the tag up to the first hyphen), `deb_version` (the first hyphen
-becomes a tilde) and `prerelease`, so no later job parses the tag.
+`prepare` derives `pkg_version` (the tag up to the first hyphen), `deb_version` (every hyphen
+becomes a dot — the artifact store rewrites `~` to `.`, so the dot form is used for the control
+version and the file name alike) and `prerelease`, so no later job parses the tag.
 
 ## 3. Set the variables, secrets and the minisign key (once)
 

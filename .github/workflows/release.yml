@@ -95,7 +95,9 @@ jobs:
 
           base="${tag%%-*}"
           pkg_version="$base"
-          deb_version="${tag//-/\~}"
+          # The artifact store rewrites `~` to `.` in file names, so use the dot form for the
+          # Debian control version, the file name and SHA256SUMS alike.
+          deb_version="${tag//-/.}"
           prerelease=false
           if [ "$tag" != "$base" ]; then
             prerelease=true
@@ -450,6 +452,9 @@ jobs:
     needs: [prepare, publish]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-15
+    # A draft release is visible to the token only with contents: write.
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -546,6 +551,9 @@ jobs:
           - arch: amd64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
+    # A draft release is visible to the token only with contents: write.
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
