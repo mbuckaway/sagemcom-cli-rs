@@ -59,8 +59,8 @@ These are non-negotiables. A PR that weakens one is rejected on sight.
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` (`amd64`) |
 
 No Windows code path, no macOS Intel artifact, no universal binary. `ARCHITECTURE.md` C5 fixes the
-platforms; the `.pkg` declares `hostArchitectures="arm64"` so an Intel Mac is refused at install
-time rather than failing at exec time.
+platforms; the payload binaries are arm64-only, so an Intel Mac cannot run them and the README states
+the support boundary.
 
 ### 2.2 Runner labels (GitHub-hosted)
 
@@ -538,17 +538,17 @@ Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
    - `usr/local/share/sagemcom/packaging/{com.mbuckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
    - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
 5. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
-   --install-location / dist/sagemcom-component.pkg`, then
-   `productbuild --distribution packaging/Distribution.xml --package-path dist
-   dist/sagemcom-unsigned.pkg`, then
-   `productsign --sign "$DEVELOPER_ID_INSTALLER_IDENTITY" dist/sagemcom-unsigned.pkg
-   "dist/sagemcom-${VERSION}.pkg"`. The product archive uses `Distribution.xml`
-   (`hostArchitectures="arm64"`), so an Intel Mac is refused at install time. The receipt version is
+   --install-location / dist/sagemcom-component.pkg`, then `productsign --sign
+   "$DEVELOPER_ID_INSTALLER_IDENTITY" dist/sagemcom-component.pkg "dist/sagemcom-${VERSION}.pkg"`.
+   Ship the flat component pkg: a `productbuild` product archive that wraps it makes the notary
+   service unable to extract the payload (verified 2026-12-11 — the component pkg notarizes, the
+   wrapped product is rejected with "contents could not be extracted"). The receipt version is
    `PKG_VERSION`, not the SemVer string (Installer does not order a hyphenated version; `rules` §4).
 6. Notarize and staple the pkg: `xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg"
-   --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPSTORE_API_KEY_ID"
-   --issuer "$APPSTORE_API_ISSUER_ID" --wait`, then
-   `xcrun stapler staple "dist/sagemcom-${VERSION}.pkg"`.
+   --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPSTORE_API_KEY_ID" [--issuer
+   "$APPSTORE_API_ISSUER_ID"] --wait`, then `xcrun stapler staple
+   "dist/sagemcom-${VERSION}.pkg"`. Pass `--issuer` for a Team API key and omit it for an
+   Individual key; the workflow adds it only when `APPSTORE_API_ISSUER_ID` is set.
 7. Build the dmg with `hdiutil create -volname "sagemcom ${VERSION}" -srcfolder dist/dmg -ov
    -format UDZO "dist/sagemcom-${VERSION}.dmg"`. Sign it with
    `codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION_IDENTITY"`, then notarize and
@@ -556,8 +556,8 @@ Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
 8. Verify before upload: `pkgutil --check-signature "dist/sagemcom-${VERSION}.pkg"` and
    `spctl --assess --type install "dist/sagemcom-${VERSION}.pkg"`.
 
-The binary is signed **before** `pkgbuild`/`productbuild`; a package around an unsigned binary is
-rejected by Gatekeeper even when the package itself is signed.
+The binary is signed **before** `pkgbuild`; a package around an unsigned binary is rejected by
+Gatekeeper even when the package itself is signed.
 
 ### 6.4 Build — Linux `.deb` (`ubuntu-24.04`, `ubuntu-24.04-arm`; matrix)
 
