@@ -504,7 +504,46 @@ impl Shared {
                     .await;
             }
         }
+        if run.relogin {
+            tracing::info!("a re-login was requested");
+        }
+        self.log_cycle_summary(&run, origin);
         run
+    }
+
+    /// Log the one summary that every completed cycle emits.
+    ///
+    /// The summary is the operator's main signal: one `info!` line per cycle,
+    /// from the loop and from `POST /v1/check`, including the skip, abort and
+    /// re-login paths.
+    fn log_cycle_summary(&self, run: &CycleRun, origin: CycleOrigin) {
+        let steps = run.report.as_ref().map(|report| &report.steps);
+        let link = steps.map_or("skipped", |steps| step_literal(steps.link));
+        let modem = steps.map_or("skipped", |steps| step_literal(steps.modem));
+        let wan = steps.map_or("skipped", |steps| step_literal(steps.wan));
+        let sites = steps.map_or("skipped", |steps| step_literal(steps.sites));
+        let now = Instant::now();
+        let (failures, reboots, cooldown) = {
+            let policy = self.policy();
+            (
+                policy.consecutive_failures(),
+                policy.reboot_count(now),
+                policy.cooldown_remaining(now).as_secs(),
+            )
+        };
+        tracing::info!(
+            ok = run.report.as_ref().is_some_and(|report| report.ok),
+            link = %link,
+            modem = %modem,
+            wan = %wan,
+            sites = %sites,
+            outcome = %cycle_outcome(run),
+            failures,
+            reboots_last_24h = reboots,
+            cooldown_secs = cooldown,
+            origin = %origin_literal(origin),
+            "the cycle finished"
+        );
     }
 
     /// Fire the periodic reboot when its timer is due.
@@ -536,17 +575,39 @@ impl Shared {
         if !accepted {
             return;
         }
-        tracing::warn!(
+        self.fire_scheduled_reboot(now, secs).await;
+    }
+
+    /// Run one due scheduled reboot and log both ends of it.
+    async fn fire_scheduled_reboot(&self, now: Instant, secs: i64) {
+        let reboots = self.policy().reboot_count(now);
+        tracing::info!(
+            reason = %"scheduled",
+            reboots = reboots,
             interval_secs = secs,
-            "rebooting the modem on the scheduled timer"
+            "rebooting the modem"
         );
         let at = SystemTime::now();
         let result = {
             let mut client = self.client.lock().await;
             client.reboot().await
         };
-        if let Err(error) = result {
-            tracing::error!(%error, "the scheduled reboot request failed; it is not retried");
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    reason = %"scheduled",
+                    outcome = %"ok",
+                    "the reboot request finished"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the scheduled reboot request failed; it is not retried");
+                tracing::info!(
+                    reason = %"scheduled",
+                    outcome = %"failed",
+                    "the reboot request finished"
+                );
+            }
         }
         self.record_last_reboot(at, RebootReason::Scheduled);
     }
@@ -747,17 +808,42 @@ impl Shared {
                     let mut policy = self.policy();
                     policy.record_reboot(now, config);
                 }
-                let at = SystemTime::now();
-                let result = {
-                    let mut client = self.client.lock().await;
-                    client.reboot().await
-                };
-                if let Err(error) = result {
-                    tracing::error!(%error, "the reboot request failed; it is not retried");
-                }
-                self.record_last_reboot(at, RebootReason::Threshold);
+                self.fire_threshold_reboot(now).await;
             }
         }
+    }
+
+    /// Run one threshold reboot and log both ends of it.
+    async fn fire_threshold_reboot(&self, now: Instant) {
+        let reboots = self.policy().reboot_count(now);
+        tracing::info!(
+            reason = %"threshold",
+            reboots = reboots,
+            "rebooting the modem"
+        );
+        let at = SystemTime::now();
+        let result = {
+            let mut client = self.client.lock().await;
+            client.reboot().await
+        };
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    reason = %"threshold",
+                    outcome = %"ok",
+                    "the reboot request finished"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the reboot request failed; it is not retried");
+                tracing::info!(
+                    reason = %"threshold",
+                    outcome = %"failed",
+                    "the reboot request finished"
+                );
+            }
+        }
+        self.record_last_reboot(at, RebootReason::Threshold);
     }
 
     /// Store one report and the policy values that follow it.
@@ -816,6 +902,36 @@ impl fmt::Debug for Shared {
             .field("started", &self.started)
             .field("owner_uid", &self.owner_uid())
             .finish_non_exhaustive()
+    }
+}
+
+/// Return the summary outcome of one cycle.
+///
+/// A cycle with a report is a success when the ladder allowed it and a failure
+/// when the run aborted or a step failed. Every other report is a skip, because
+/// the cycle proved nothing: the link was down or a probe could not run. A
+/// re-login publishes no report, so it is a skip too.
+fn cycle_outcome(run: &CycleRun) -> &'static str {
+    let Some(report) = &run.report else {
+        return "skip";
+    };
+    if report.ok {
+        return "success";
+    }
+    let steps = &report.steps;
+    if run.aborted || [steps.link, steps.modem, steps.wan, steps.sites].contains(&StepState::Failed)
+    {
+        "failure"
+    } else {
+        "skip"
+    }
+}
+
+/// Return the summary literal of one cycle origin.
+const fn origin_literal(origin: CycleOrigin) -> &'static str {
+    match origin {
+        CycleOrigin::Scheduled => "scheduled",
+        CycleOrigin::Manual => "manual",
     }
 }
 
@@ -904,7 +1020,7 @@ pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
         cooldown: Duration::from_secs(
             u64::try_from(config.daemon.reboot_cooldown_secs).unwrap_or(0),
         ),
-        max_reboots: u32::try_from(config.daemon.max_reboots_per_day).unwrap_or(u32::MAX),
+        max_reboots: u32::try_from(config.daemon.max_reboots_per_run).unwrap_or(u32::MAX),
     }
 }
 

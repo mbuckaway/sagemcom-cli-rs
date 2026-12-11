@@ -266,8 +266,13 @@ jobs:
         include:
           - arch: arm64
             runner: ubuntu-24.04-arm
+            bin_dir: target/release
           - arch: amd64
             runner: ubuntu-24.04
+            bin_dir: target/release
+          - arch: armhf
+            runner: ubuntu-24.04
+            bin_dir: target/armv7-unknown-linux-gnueabihf/release
     runs-on: ${{ matrix.runner }}
     env:
       DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
@@ -278,10 +283,14 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Assert the native architecture
+        # The armhf package is cross-built on an x86_64 runner, so it has no
+        # native architecture to assert.
+        if: matrix.arch != 'armhf'
         run: |
           set -euo pipefail
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
       - name: Build the package in the pinned image
+        if: matrix.arch != 'armhf'
         env:
           BUILD_IMAGE_UBUNTU: ${{ vars.BUILD_IMAGE_UBUNTU }}
           CARGO_DEB_VERSION: ${{ vars.CARGO_DEB_VERSION }}
@@ -300,20 +309,49 @@ jobs:
               cargo build --release --locked
               cargo deb --no-build -p sagemcom-cli --deb-version "$DEB_VERSION"
             '
+      - name: Cross-build the armhf package in the pinned image
+        # No hosted runner is armhf, so the armhf package is cross-compiled on
+        # an x86_64 runner. The build stays in the pinned image so the binary
+        # keeps the glibc 2.35 floor.
+        if: matrix.arch == 'armhf'
+        env:
+          BUILD_IMAGE_UBUNTU: ${{ vars.BUILD_IMAGE_UBUNTU }}
+          CARGO_DEB_VERSION: ${{ vars.CARGO_DEB_VERSION }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/w" -w /w -e CARGO_DEB_VERSION \
+            -e DEB_VERSION="$DEB_VERSION" \
+            "$BUILD_IMAGE_UBUNTU" \
+            bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential curl ca-certificates pkg-config gcc-arm-linux-gnueabihf
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              . "$HOME/.cargo/env"
+              rustup target add armv7-unknown-linux-gnueabihf
+              cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
+              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+              cargo build --release --locked \
+                --target armv7-unknown-linux-gnueabihf -p sagemcom-cli -p sagemcom-daemon
+              cargo deb --no-build --target armv7-unknown-linux-gnueabihf \
+                -p sagemcom-cli --deb-version "$DEB_VERSION"
+            '
       - name: Name the package
         # cargo-deb writes a Debian revision suffix; the release name is the
-        # package version alone, so copy it to the contract name.
+        # package version alone, so copy it to the contract name. A cross build
+        # writes under the target triple, so search the whole target tree.
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          built="$(find target/debian -maxdepth 1 -name "sagemcom_*_${ARCH}.deb" -print -quit)"
+          built="$(find target -maxdepth 3 -name "sagemcom_*_${ARCH}.deb" -print -quit)"
           test -n "$built"
           cp "$built" "sagemcom_${DEB_VERSION}_${ARCH}.deb"
       - name: Assert the glibc floor
         run: |
           set -euo pipefail
-          for binary in target/release/sagemcom target/release/sagemcom-daemon; do
+          bin="${{ matrix.bin_dir }}"
+          for binary in "$bin/sagemcom" "$bin/sagemcom-daemon"; do
             max="$(readelf --version-info "$binary" \
               | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -1)"
             test "$(printf '%s\n2.35\n' "$max" | sort -V | tail -1)" = "2.35"
@@ -347,6 +385,10 @@ jobs:
     name: Integrity
     needs: [prepare, build-macos, build-linux]
     runs-on: ubuntu-24.04
+    # The cask update pushes a branch and opens a pull request.
+    permissions:
+      contents: write
+      pull-requests: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DEB_VERSION: ${{ needs.prepare.outputs.deb_version }}
@@ -366,7 +408,54 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum "sagemcom-${VERSION}.pkg" "sagemcom-${VERSION}.dmg" \
-            "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" > SHA256SUMS
+            "sagemcom_${DEB_VERSION}_arm64.deb" "sagemcom_${DEB_VERSION}_amd64.deb" \
+            "sagemcom_${DEB_VERSION}_armhf.deb" > SHA256SUMS
+      - name: Update the Homebrew cask
+        # Only a tag publishes a release. A rehearsal dispatch must not open a
+        # cask pull request. The step fails the release when the pkg exists but
+        # the cask cannot be rewritten.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -n "$VERSION"
+          pkg="dist/sagemcom-${VERSION}.pkg"
+          if [ ! -f "$pkg" ]; then
+            echo "no $pkg; skipping the cask update" >&2
+            exit 0
+          fi
+
+          cask="Casks/sagemcom.rb"
+          test -f "$cask"
+          sha="$(awk -v name="sagemcom-${VERSION}.pkg" \
+            '$2 == name { print $1 }' dist/SHA256SUMS)"
+          test -n "$sha"
+
+          sed -i -E "s/^  version \".*\"$/  version \"${VERSION}\"/" "$cask"
+          sed -i -E "s/^  sha256 .*$/  sha256 \"${sha}\"/" "$cask"
+          grep -Fx "  version \"${VERSION}\"" "$cask"
+          grep -Fx "  sha256 \"${sha}\"" "$cask"
+          if git diff --quiet -- "$cask"; then
+            echo "the cask already records ${VERSION}"
+            exit 0
+          fi
+
+          branch="chore/cask-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add "$cask"
+          git commit -m "chore(release): update the Homebrew cask to ${VERSION}"
+          git push --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/${branch}"
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create --base main --head "$branch" \
+              --title "chore(release): update the Homebrew cask to ${VERSION}" \
+              --body "Updates the Homebrew cask to ${VERSION} after the release."
+          fi
       - name: Install minisign
         run: |
           sudo apt-get update
@@ -517,9 +606,13 @@ jobs:
 
           HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon install
           for key in Label ProgramArguments RunAtLoad KeepAlive Umask \
-            StandardOutPath StandardErrorPath; do
+            StandardErrorPath; do
             grep -q "<key>$key</key>" "$plist"
           done
+          if grep -q '<key>StandardOutPath</key>' "$plist"; then
+            echo 'the plist must not set StandardOutPath' >&2
+            exit 1
+          fi
           grep -q '<integer>63</integer>' "$plist"
           if grep -q 'SAGEMCOM_PASSWORD' "$plist"; then
             echo 'the plist contains a password' >&2
@@ -667,10 +760,14 @@ jobs:
           mkdir -p draft
           gh release download "$TAG" --dir draft --clobber \
             --pattern SHA256SUMS --pattern SHA256SUMS.minisig \
-            --pattern "sagemcom_${DEB_VERSION}_amd64.deb"
+            --pattern "sagemcom_${DEB_VERSION}_amd64.deb" \
+            --pattern "sagemcom_${DEB_VERSION}_arm64.deb" \
+            --pattern "sagemcom_${DEB_VERSION}_armhf.deb"
           minisign -Vm draft/SHA256SUMS -P "$(tail -n1 packaging/minisign.pub)"
-          grep -F " sagemcom_${DEB_VERSION}_amd64.deb" draft/SHA256SUMS \
-            > "$RUNNER_TEMP/draft.sha256"
+          for arch in amd64 arm64 armhf; do
+            grep -F " sagemcom_${DEB_VERSION}_${arch}.deb" draft/SHA256SUMS
+          done > "$RUNNER_TEMP/draft.sha256"
+          test "$(wc -l < "$RUNNER_TEMP/draft.sha256")" = "3"
           (cd draft && sha256sum -c "$RUNNER_TEMP/draft.sha256")
       - name: Publish the draft release
         run: |
@@ -699,8 +796,12 @@ jobs:
           }
           fetch SHA256SUMS
           fetch SHA256SUMS.minisig
-          artifact="sagemcom_${DEB_VERSION}_amd64.deb"
-          fetch "$artifact"
+          for arch in amd64 arm64 armhf; do
+            fetch "sagemcom_${DEB_VERSION}_${arch}.deb"
+          done
           minisign -Vm SHA256SUMS -P "$(tail -n1 "$GITHUB_WORKSPACE/packaging/minisign.pub")"
-          grep -F " $artifact" SHA256SUMS > one.sha256
+          for arch in amd64 arm64 armhf; do
+            grep -F " sagemcom_${DEB_VERSION}_${arch}.deb" SHA256SUMS
+          done > one.sha256
+          test "$(wc -l < one.sha256)" = "3"
           sha256sum -c one.sha256

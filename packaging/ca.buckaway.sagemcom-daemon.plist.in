@@ -17,8 +17,6 @@
     <key>Umask</key>
     <!-- 0o077 -->
     <integer>63</integer>
-    <key>StandardOutPath</key>
-    <string>{{STDOUT_LOG}}</string>
     <key>StandardErrorPath</key>
     <string>{{STDERR_LOG}}</string>
 </dict>

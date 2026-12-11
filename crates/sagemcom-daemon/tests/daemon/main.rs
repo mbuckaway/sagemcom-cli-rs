@@ -199,7 +199,7 @@ fn config(failure_threshold: i64, cooldown_secs: i64, max_reboots: i64) -> Daemo
     config.daemon.interval_secs = 1;
     config.daemon.failure_threshold = failure_threshold;
     config.daemon.reboot_cooldown_secs = cooldown_secs;
-    config.daemon.max_reboots_per_day = max_reboots;
+    config.daemon.max_reboots_per_run = max_reboots;
     "modem.invalid".clone_into(&mut config.modem.host);
     config
 }

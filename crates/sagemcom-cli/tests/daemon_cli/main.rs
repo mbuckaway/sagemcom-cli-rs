@@ -583,7 +583,7 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
-    let body = r#"{"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_day":5,"interface":"wan0"},"probes":{"sites":["https://example.com"]},"modem":{"host":"192.168.1.1","user":"admin","port":80,"password":"supersecret"},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"}}"#;
+    let body = r#"{"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_run":5,"interface":"wan0"},"probes":{"sites":["https://example.com"]},"modem":{"host":"192.168.1.1","user":"admin","port":80,"password":"supersecret"},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"}}"#;
     let state = serve_recording(&socket, 200, body)?;
     let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
@@ -605,7 +605,7 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
                 "probe_timeout_secs": 5,
                 "failure_threshold": 3,
                 "reboot_cooldown_secs": 600,
-                "max_reboots_per_day": 5,
+                "max_reboots_per_run": 5,
                 "interface": "wan0"
             },
             "probes": {"sites": ["https://example.com"]},

@@ -55,6 +55,12 @@ installed service).
 
 `concurrency: release-<ref_name>` with `cancel-in-progress: false`; a second run for one tag queues.
 
+Two follow-on paths are outside `release.yml`:
+
+- `publish` bumps `Casks/sagemcom.rb` on a tag and opens the `chore/cask-<version>` PR (§9).
+- Publishing the release fires `.github/workflows/apt-repo.yml`, which rebuilds the Pages archive
+  (§10). A prerelease tag or a dispatch does not trigger it.
+
 ## 2. The artifact set
 
 | Artifact | Name |
@@ -63,6 +69,7 @@ installed service).
 | macOS disk image | `sagemcom-<version>.dmg` |
 | Debian arm64 | `sagemcom_<deb-version>_arm64.deb` |
 | Debian amd64 | `sagemcom_<deb-version>_amd64.deb` |
+| Debian armhf | `sagemcom_<deb-version>_armhf.deb` (cross-compiled) |
 | Checksums | `SHA256SUMS` |
 | Checksum signature | `SHA256SUMS.minisig` |
 
@@ -100,6 +107,7 @@ version and the file name alike) and `prerelease`, so no later job parses the ta
 | `APPLE_SIGNING_CERTIFICATES_PASSWORD` | the `.p12` export password |
 | `APPSTORE_API_PRIVATE_KEY` | the App Store Connect `AuthKey_<id>.p8` contents |
 | `MINISIGN_SECRET_KEY` | the minisign secret key file contents |
+| `APT_SIGNING_KEY` | the apt-repo GPG private key (ASCII-armored or binary); `apt-repo.yml` imports it, signs `InRelease`, and exports the public keyring |
 
 Set the secrets; no command prints a value.
 
@@ -217,11 +225,12 @@ gh run view <run-id> --log-failed
 | `prepare` | tag/version/ancestry/gate/acceptance/pins all hold |
 | `build-macos` | arm64 runner; both identities imported; binaries built and signed; pkg built, signed, notarized, stapled, verified; dmg built, signed, notarized, stapled |
 | `build-linux` (×2) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
-| `integrity` | `SHA256SUMS` covers the four installable artifacts (pkg, dmg, arm64 deb, amd64 deb); the signature verifies |
-| `publish` | draft created; every asset uploaded; no asset overwritten |
+| `integrity` | `SHA256SUMS` covers the five installable artifacts (pkg, dmg, arm64/amd64/armhf debs); the signature verifies |
+| `publish` | draft created; every asset uploaded; no asset overwritten; the cask PR opened on a tag |
 | `roundtrip-macos` | public download; signature and digest verified; `spctl` accepts the dmg; pkg installed; versions match; daemon service rendered and removed |
-| `roundtrip-deb` (×2) | downloaded; signature and digest verified; installed; versions match; unit rendered and removed; purged |
-| `promote` | draft published; public URLs re-fetched and re-verified |
+| `roundtrip-deb` (×2) | downloaded; signature and digest verified; installed; versions match; unit rendered and removed; purged (no armhf leg) |
+| `promote` | draft published; public URLs and all three debs re-fetched and re-verified; `apt-repo.yml` starts |
+| `apt-repo` | Pages archive rebuilt for `stable`; all three indices list exactly their package; `InRelease` verifies |
 
 ## 8. Verify the published release
 
@@ -231,7 +240,22 @@ gh release view "v${V}" --json tagName,isDraft,isPrerelease,assets \
   | jq -r '.tagName, .isDraft, .isPrerelease, (.assets[].name)'
 ```
 
-The six assets must be the pkg, the dmg, the two debs, `SHA256SUMS` and `SHA256SUMS.minisig`.
+The seven assets must be the pkg, the dmg, the three debs (arm64, amd64, armhf), `SHA256SUMS` and
+`SHA256SUMS.minisig`. Also confirm the cask PR and the apt repository:
+
+```sh
+V=0.1.0
+gh pr list --search "chore/cask-${V}" --state all
+curl -fsSL "https://mbuckaway.github.io/sagemcom-cli-rs/dists/stable/InRelease" | head -5
+curl -fsSL "https://mbuckaway.github.io/sagemcom-cli-rs/sagemcom-archive-keyring.gpg" \
+  -o /tmp/sagemcom-keyring.gpg
+curl -fsSL "https://mbuckaway.github.io/sagemcom-cli-rs/dists/stable/InRelease" \
+  -o /tmp/InRelease
+gpg --no-default-keyring --keyring /tmp/sagemcom-keyring.gpg --verify /tmp/InRelease
+```
+
+If `InRelease` is missing, the release was a prerelease or `apt-repo.yml` is red; do not hand-publish
+the archive.
 
 Verify as a consumer over the public URLs:
 
@@ -255,7 +279,88 @@ check the versions, and confirm `dpkg -L sagemcom` lists both binaries and the t
 
 The release notes carry `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`; the tag is the release title.
 
-## 9. Rollback
+## 9. Publish the Homebrew cask
+
+The cask lives at `Casks/sagemcom.rb` in this repository, not in a separate `homebrew-` tap. Because
+the repository lacks the `homebrew-` prefix, the tap takes two arguments:
+
+```sh
+brew tap mbuckaway/sagemcom-cli-rs https://github.com/mbuckaway/sagemcom-cli-rs
+brew install --cask sagemcom
+```
+
+The auto-tapping form is equivalent: `brew install --cask mbuckaway/sagemcom-cli-rs/sagemcom`.
+Homebrew 7 refuses a third-party cask from an untrusted tap, so the consumer runs once:
+
+```sh
+brew trust mbuckaway/sagemcom-cli-rs
+```
+
+`publish` in `release.yml` does the version bump on a tag: it reads the pkg digest from `SHA256SUMS`,
+rewrites `version` and `sha256` in `Casks/sagemcom.rb`, pushes `chore/cask-<version>`, and opens a PR.
+An unchanged cask is a no-op; a pkg with no rewritable cask fails the job, so a release cannot publish
+without a matching cask.
+
+To do it by hand (repairing a missed bump), edit the two lines and open a PR:
+
+```sh
+V=0.1.0
+sha=$(awk -v name="sagemcom-${V}.pkg" '$2 == name { print $1 }' dist/SHA256SUMS)
+# set: version "<V>" and sha256 "<sha>"
+brew style Casks/sagemcom.rb
+```
+
+`brew style` and `brew audit` are the gate (`gate.yml` job `cask`, `CI-AND-RELEASE.md` §4.10). The
+audit runs offline from a temporary trusted tap because the release asset does not exist before the
+tag. Users update with `brew upgrade --cask sagemcom` (`docs/runbooks/updating.md`).
+
+The full cask procedure, including the Homebrew 7 trust behaviour, is in the agents repo:
+`${HOME}/.agents/runbooks/brew-cask-apt-repo.md`.
+
+## 10. Publish the Linux apt repo
+
+A **published, non-prerelease** `v*` release triggers `.github/workflows/apt-repo.yml`, which rebuilds
+the apt archive on GitHub Pages (`https://mbuckaway.github.io/sagemcom-cli-rs/`). A prerelease tag
+(a `-` in the version) or a dispatch rehearsal does not move `stable`.
+
+The job downloads `sagemcom_<deb_version>_{amd64,arm64,armhf}.deb` from the release and builds a flat
+archive:
+
+```sh
+mkdir -p pages/pool/main
+cp sagemcom_<ver>_{amd64,arm64,armhf}.deb pages/pool/main/
+cd pages
+for arch in amd64 arm64 armhf; do
+  mkdir -p "dists/stable/main/binary-$arch"
+  apt-ftparchive --arch "$arch" packages pool/main \
+    > "dists/stable/main/binary-$arch/Packages"
+  gzip -9 -kf "dists/stable/main/binary-$arch/Packages"
+done
+apt-ftparchive \
+  -o APT::FTPArchive::Release::Suite=stable \
+  -o APT::FTPArchive::Release::Codename=stable \
+  -o 'APT::FTPArchive::Release::Architectures=amd64 arm64 armhf' \
+  -o APT::FTPArchive::Release::Components=main \
+  release dists/stable > dists/stable/Release
+gpg --batch --yes --local-user "$KEY_ID" \
+  --clearsign -o dists/stable/InRelease dists/stable/Release
+gpg --batch --export "$KEY_ID" > sagemcom-archive-keyring.gpg
+```
+
+The private key is `APT_SIGNING_KEY`, imported into a temporary `GNUPGHOME` and removed in an
+`if: always()` step. The public keyring is exported into the Pages root, never committed. The archive
+is deployed with `actions/deploy-pages@v4`; the `github-pages` environment and Pages must be enabled.
+
+Consumers run `curl -fsSL https://mbuckaway.github.io/sagemcom-cli-rs/install.sh | bash`, which adds
+the keyring and the deb822 source, then installs. After that, updates are plain apt:
+`sudo apt update && sudo apt upgrade sagemcom` (`docs/runbooks/updating.md`).
+
+**Key rotation.** Replace `APT_SIGNING_KEY` with the new private key, then tell every installed client
+to re-fetch the keyring: each client's `Signed-By` pins the installed file, so a new signature with an
+old keyring is refused. The rotation procedure and the archive layout are in
+`docs/runbooks/apt-repo.md` and `${HOME}/.agents/runbooks/brew-cask-apt-repo.md`.
+
+## 11. Rollback
 
 A rollback is forward-only.
 
@@ -268,14 +373,14 @@ A rollback is forward-only.
    Linux: `sudo apt-mark hold sagemcom`, install the previous deb with `--allow-downgrades`, then
    `sudo apt-mark unhold sagemcom`.
 
-## 10. Report
+## 12. Report
 
 Record the tag, commit and `LIVE_ACCEPTANCE_SHA`; the run id and every job status; the asset list
-with sizes and the `SHA256SUMS` digest; the public re-verification result; and the operator install
-results per platform. If a required job was skipped or the acceptance was not recorded, say so
-plainly.
+with sizes and the `SHA256SUMS` digest; the public re-verification result; the cask PR number; the
+`apt-repo` run and the `InRelease` verification; and the operator install results per platform. If a
+required job was skipped or the acceptance was not recorded, say so plainly.
 
-## 11. Gotchas
+## 13. Gotchas
 
 | Symptom | Cause | Action |
 |---|---|---|
@@ -292,11 +397,18 @@ plainly.
 | `publish` refuses to overwrite | the asset exists with different bytes | The version is immutable; bump it |
 | a round-trip job is red | install, signature or digest problem | Do not promote; fix and re-run, or cut a new version |
 | the macOS runner is x86 | wrong label | The `uname -m` assert fails; fix the label |
+| `brew audit` cannot find the cask | a cask path was passed directly | Copy the cask into a temporary tap and `brew trust` it (`CI-AND-RELEASE.md` §4.10) |
+| cask PR missing after a release | the pkg was absent, or the cask was already current | Check the `publish` log; bump or repair `Casks/sagemcom.rb` by hand and open the PR |
+| `apt-repo` red on `gpg --clearsign` | `APT_SIGNING_KEY` missing, wrong, or passphrase-protected | Store the private key and use a passphrase-less key |
+| `apt-get update` on a client says `NO_PUBKEY` | the client has the old keyring after a rotation | Re-run `install.sh`, or re-fetch `sagemcom-archive-keyring.gpg` |
+| `armhf` build fails at link | the cross linker or target was not installed | Keep `gcc-arm-linux-gnueabihf` and `rustup target add armv7-unknown-linux-gnueabihf` in the pinned image |
 
-## 12. Checklist
+## 14. Checklist
 
-- [ ] `release.yml` is on `main`, and `packaging/minisign.pub` is committed.
-- [ ] All variables and secrets are set.
+- [ ] `release.yml` and `apt-repo.yml` are on `main`, and `packaging/minisign.pub` is committed.
+- [ ] All variables and secrets are set, including `APT_SIGNING_KEY`; Pages and the `github-pages`
+      environment exist.
+- [ ] The `cask` gate is green when `Casks/` changed (`brew style` + `brew audit`).
 - [ ] The signing jobs are protected: a GitHub environment with required reviewers, or dispatch
   restricted to named people.
 - [ ] The rehearsal dispatch is green (`prepare`, both builds, `integrity`).
@@ -307,9 +419,13 @@ plainly.
 - [ ] `prepare`, both builds, `integrity` and `publish` are green.
 - [ ] Both round-trips are green, including the daemon negative case.
 - [ ] `promote` is green and the public signature and digest re-verified.
-- [ ] The operator install smoke passed on macOS and each owned Linux architecture.
+- [ ] The cask PR (`chore/cask-<version>`) is open or merged and records the published pkg digest.
+- [ ] `apt-repo.yml` is green; `dists/stable/InRelease` verifies and lists `amd64 arm64 armhf`.
+- [ ] The operator install smoke passed on macOS and Linux arm64/amd64; armhf is digest-verified but
+      not installed by CI.
 
-## 13. Keeping this file true
+## 15. Keeping this file true
 
-This runbook changes in the same PR as `release.yml`, the variable/secret set, the artifact names,
-or `docs/CI-AND-RELEASE.md` §6. The live-acceptance step never moves into CI.
+This runbook changes in the same PR as `release.yml`, `apt-repo.yml`, `Casks/sagemcom.rb`, the
+variable/secret set, the artifact names, or `docs/CI-AND-RELEASE.md` §6. The live-acceptance step
+never moves into CI.

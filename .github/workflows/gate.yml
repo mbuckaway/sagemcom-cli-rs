@@ -169,18 +169,62 @@ jobs:
             fi
           fi
 
+  cask:
+    # The cask is Ruby, so the check needs Homebrew and a macOS runner. The
+    # steps run only when Casks/ changes. `brew style` is the hard gate.
+    # `brew audit` runs offline from a temporary tap: Homebrew 7 refuses a cask
+    # path and loads a third-party cask only from a trusted tap. The audit stays
+    # offline because Homebrew 7 has no `--no-signing` or `--github` flag and the
+    # release asset does not exist yet.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether the cask changed
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA:-}" ] \
+            || ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BASE_SHA" HEAD -- Casks; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the cask style
+        if: steps.changed.outputs.changed == 'true'
+        run: brew style Casks/sagemcom.rb
+      - name: Audit the cask
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          tap="mbuckaway/sagemcom-cli-rs"
+          brew tap-new --no-git "$tap"
+          tapdir="$(brew --repository "$tap")"
+          mkdir -p "$tapdir/Casks"
+          cp Casks/sagemcom.rb "$tapdir/Casks/"
+          # Homebrew 7 loads a third-party cask only from a trusted tap.
+          if brew help trust >/dev/null 2>&1; then
+            brew trust "$tap"
+          fi
+          brew audit --cask "$tap/sagemcom"
+
   gate-success:
     name: Gate success
     if: always()
-    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift]
+    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask]
     runs-on: ubuntu-24.04
     env:
       NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Assert every gate job succeeded
         run: |
-          if echo "$NEEDS" | jq -e 'length == 8 and all(.[]; .result == "success")'; then
-            echo 'all 8 gate jobs succeeded'
+          if echo "$NEEDS" | jq -e 'length == 9 and all(.[]; .result == "success")'; then
+            echo 'all 9 gate jobs succeeded'
           else
             echo 'a gate job did not succeed; refusing to report green' >&2
             printf '%s\n' "$NEEDS" >&2

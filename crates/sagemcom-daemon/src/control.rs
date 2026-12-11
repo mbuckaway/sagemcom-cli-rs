@@ -560,18 +560,21 @@ async fn put_config(
     let _guard = shared.config_lock().lock().await;
     let current = shared.config();
     let config_path = shared.config_path().to_path_buf();
-    let update = tokio::task::spawn_blocking(move || {
+    let (update, changed) = tokio::task::spawn_blocking(move || {
         let update = config::update_from_patch(&current, &patch).map_err(ApiFailure::from)?;
         if config_path.as_os_str().is_empty() {
             return Err(ApiFailure::internal("the daemon has no configuration path"));
         }
         config::persist(&config_path, &update.config)
             .map_err(|error| ApiFailure::internal(error.to_string()))?;
-        Ok(update)
+        let changed = config::changed_fields(&current, &update.config);
+        Ok((update, changed))
     })
     .await
     .map_err(|error| ApiFailure::internal(format!("the config update task failed: {error}")))??;
     shared.replace_config(update.config.clone());
+    let fields = changed.join(",");
+    tracing::info!(fields = %fields, "the configuration was updated");
     let rendered = serde_json::to_value(&update.config).map_err(|error| {
         ApiFailure::internal(format!("cannot render the effective config: {error}"))
     })?;
@@ -587,12 +590,24 @@ async fn put_config(
 /// re-login, or that a modem or WAN transport failure stopped, is a 502. A
 /// completed cycle returns 200 even when its report says the check failed.
 async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
-    let guard = shared
-        .cycle_lock()
-        .try_lock()
-        .map_err(|_| ApiFailure::Busy)?;
+    tracing::info!("a manual check was requested");
+    let Ok(guard) = shared.cycle_lock().try_lock() else {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"busy",
+            "the manual check was refused"
+        );
+        return Err(ApiFailure::Busy);
+    };
     let run = shared.run_cycle(CycleOrigin::Manual).await;
     drop(guard);
+    let ok = run.report.as_ref().is_some_and(|report| report.ok);
+    tracing::info!(
+        ok = ok,
+        relogin = run.relogin,
+        aborted = run.aborted,
+        "the manual check finished"
+    );
     if run.relogin || run.aborted {
         return Err(ApiFailure::modem(
             "the check stopped on a modem or WAN failure",
@@ -616,21 +631,43 @@ async fn post_reboot(
 ) -> Result<(StatusCode, Json<Value>), ApiFailure> {
     let Json(request) = body.map_err(|rejection| rejection_failure(&rejection))?;
     if !request.confirm {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"validation",
+            "the manual reboot was refused"
+        );
         return Err(ApiFailure::validation(
             "confirm must be true",
             Some("confirm"),
         ));
     }
-    let _guard = shared
-        .cycle_lock()
-        .try_lock()
-        .map_err(|_| ApiFailure::Busy)?;
+    let Ok(_guard) = shared.cycle_lock().try_lock() else {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"busy",
+            "the manual reboot was refused"
+        );
+        return Err(ApiFailure::Busy);
+    };
     let values = policy_config(&shared.config());
     let now = Instant::now();
     let allowed = shared.policy().request_manual(now, &values);
     if !allowed {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"cap",
+            "the manual reboot was refused"
+        );
         return Err(ApiFailure::Cap);
     }
+    run_manual_reboot(&shared, now).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true}))))
+}
+
+/// Run one accepted manual reboot and log both ends of it.
+async fn run_manual_reboot(shared: &Shared, now: Instant) -> Result<(), ApiFailure> {
+    let reboots = shared.policy().reboot_count(now);
+    tracing::info!(reason = %"manual", reboots = reboots, "rebooting the modem");
     let at = SystemTime::now();
     let result = {
         let mut client = shared.client().lock().await;
@@ -640,10 +677,20 @@ async fn post_reboot(
     match result {
         Ok(()) => {
             shared.defer_scheduled_reboot(now);
-            Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true}))))
+            tracing::info!(
+                reason = %"manual",
+                outcome = %"accepted",
+                "the manual reboot was accepted"
+            );
+            Ok(())
         }
         Err(error) => {
             tracing::error!(%error, "a manual reboot request failed; it is not retried");
+            tracing::info!(
+                reason = %"manual",
+                outcome = %"failed",
+                "the manual reboot request failed"
+            );
             Err(ApiFailure::modem(format!(
                 "the modem did not accept the reboot: {error}"
             )))
@@ -656,6 +703,7 @@ async fn post_reboot(
 /// Axum's graceful shutdown finishes the in-flight response before it drains,
 /// so the caller reads `{"stopping":true}` and the socket is unlinked after.
 async fn post_stop(State(shared): State<Arc<Shared>>) -> Json<Value> {
+    tracing::info!("a stop was requested");
     shared.request_shutdown();
     Json(json!({"stopping": true}))
 }

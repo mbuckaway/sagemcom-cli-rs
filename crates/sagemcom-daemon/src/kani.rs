@@ -38,7 +38,7 @@ fn base_config() -> DaemonConfig {
             probe_timeout_secs: 5,
             failure_threshold: 5,
             reboot_cooldown_secs: 1800,
-            max_reboots_per_day: 12,
+            max_reboots_per_run: 12,
             scheduled_reboot_secs: 0,
             interface: AUTO_INTERFACE.to_owned(),
         },
@@ -66,7 +66,7 @@ fn config_validate_never_panics() {
     config.daemon.probe_timeout_secs = kani::any();
     config.daemon.failure_threshold = kani::any();
     config.daemon.reboot_cooldown_secs = kani::any();
-    config.daemon.max_reboots_per_day = kani::any();
+    config.daemon.max_reboots_per_run = kani::any();
     config.daemon.scheduled_reboot_secs = kani::any();
     config.modem.host = host;
     config.modem.port = kani::any();

@@ -20,6 +20,7 @@ use crate::client::ModemClient;
 use crate::config::DaemonConfig;
 use crate::ladder::WanOutcome;
 use crate::probes::{LinkStatus, ProbeError, Probes};
+use crate::test_util::capture_logs;
 
 /// Select the WAN result that one fake client reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1000,5 +1001,205 @@ async fn test_shared_cycle_link_down_still_fires_the_scheduled_timer() {
             .last_reboot
             .map(|record| record.reason),
         Some(RebootReason::Scheduled)
+    );
+}
+
+#[tokio::test]
+async fn test_shared_cycle_scheduled_success_logs_one_summary() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up(), config());
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — exactly one summary line, with the success outcome and origin.
+    assert!(run.report.is_some_and(|report| report.ok));
+    let text = capture.text();
+    assert_eq!(
+        text.matches("the cycle finished").count(),
+        1,
+        "one cycle must log one summary: {text}"
+    );
+    assert!(text.contains("outcome=success"), "success outcome: {text}");
+    assert!(
+        text.contains("origin=scheduled"),
+        "scheduled origin: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_cycle_scheduled_failure_logs_one_summary() {
+    // Arrange — every step runs, but the site step fails.
+    let (capture, _guard) = capture_logs();
+    let probes = FakeProbes {
+        sites: Ok(false),
+        ..FakeProbes::up()
+    };
+    let shared = shared(FakeClient::default(), probes, config());
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — one summary line names the failure and the counted failure.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    let text = capture.text();
+    assert_eq!(
+        text.matches("the cycle finished").count(),
+        1,
+        "one cycle must log one summary: {text}"
+    );
+    assert!(text.contains("outcome=failure"), "failure outcome: {text}");
+    assert!(
+        text.contains("failures=1"),
+        "the failure is counted: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_cycle_manual_logs_summary() {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let shared = shared(FakeClient::default(), FakeProbes::up(), config());
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Manual).await;
+
+    // Assert — the manual cycle logs the same single summary with its origin.
+    assert!(run.report.is_some_and(|report| report.ok));
+    let text = capture.text();
+    assert_eq!(
+        text.matches("the cycle finished").count(),
+        1,
+        "one cycle must log one summary: {text}"
+    );
+    assert!(text.contains("outcome=success"), "success outcome: {text}");
+    assert!(text.contains("origin=manual"), "manual origin: {text}");
+}
+
+#[tokio::test]
+async fn test_shared_cycle_link_down_logs_skip_outcome() {
+    // Arrange — a down link stops the cycle before any probe counts.
+    let (capture, _guard) = capture_logs();
+    let probes = FakeProbes {
+        link: Ok(LinkStatus::Down),
+        ..FakeProbes::up()
+    };
+    let shared = shared(FakeClient::default(), probes, config());
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — a skipped cycle is not a counted failure.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    let text = capture.text();
+    assert!(text.contains("outcome=skip"), "skip outcome: {text}");
+    assert!(text.contains("failures=0"), "no failure is counted: {text}");
+}
+
+#[tokio::test]
+async fn test_shared_cycle_relogin_logs_request() {
+    // Arrange — an expired session on the WAN call.
+    let (capture, _guard) = capture_logs();
+    let (client, _reboots, _wan) = relogin_client();
+    let shared = shared(client, FakeProbes::up(), config());
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the summary names the skip and a re-login request is logged.
+    assert!(run.relogin);
+    let text = capture.text();
+    assert!(
+        text.contains("a re-login was requested"),
+        "the re-login must be logged: {text}"
+    );
+    assert!(text.contains("outcome=skip"), "skip outcome: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_scheduled_reboot_logs_before_and_after() {
+    // Arrange — a timer that fires on the second scheduled poll.
+    let (capture, _guard) = capture_logs();
+    let (client, _reboots) = client();
+    let shared = shared(client, FakeProbes::up(), scheduled_config(10));
+    let policy = policy_config(&shared.config());
+    let start = Instant::now();
+    shared.maybe_scheduled_reboot(start, &policy).await;
+
+    // Act
+    shared
+        .maybe_scheduled_reboot(start + Duration::from_secs(10), &policy)
+        .await;
+
+    // Assert — one line before the call names the reason and count, one after
+    // names the outcome.
+    let text = capture.text();
+    assert!(
+        text.contains("reason=scheduled"),
+        "the scheduled reason is logged: {text}"
+    );
+    assert!(text.contains("reboots=1"), "the reboot count: {text}");
+    assert!(
+        text.contains("the reboot request finished"),
+        "the end of the reboot is logged: {text}"
+    );
+    assert!(text.contains("outcome=ok"), "the outcome is logged: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_threshold_reboot_logs_before_and_after() {
+    // Arrange — a dead modem and a threshold of one.
+    let (capture, _guard) = capture_logs();
+    let (client, _reboots) = client();
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the threshold reboot logs its reason and its ok outcome.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    let text = capture.text();
+    assert!(
+        text.contains("reason=threshold"),
+        "the threshold reason is logged: {text}"
+    );
+    assert!(text.contains("outcome=ok"), "the outcome is logged: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_threshold_reboot_failure_logs_failed_outcome() {
+    // Arrange — a dead modem with a reboot call that fails.
+    let (capture, _guard) = capture_logs();
+    let (client, _reboots) = failing_client();
+    let probes = FakeProbes {
+        modem: false,
+        ..FakeProbes::up()
+    };
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+
+    // Act
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — a failed reboot call is logged with the failed outcome.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    let text = capture.text();
+    assert!(
+        text.contains("reason=threshold"),
+        "the threshold reason is logged: {text}"
+    );
+    assert!(
+        text.contains("outcome=failed"),
+        "the failed outcome is logged: {text}"
     );
 }

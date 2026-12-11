@@ -1,6 +1,11 @@
 # sagemcom-daemon configuration example.
 # Copy this file to ~/.config/sagemcom/daemon.toml, or run
 # `sagemcom-daemon init` to write the same template.
+# Install and start the user service with `sagemcom-daemon install` and
+# `sagemcom-daemon start`.
+# The log is size-based and rotating: macOS writes
+# ~/Library/Logs/sagemcom-daemon.log (+ .1-.4, 10 MiB each), Linux uses
+# journald. Override with `--log-file PATH` or SAGEMCOM_LOG_FILE.
 # The password is not a key. Set SAGEMCOM_PASSWORD or SAGEMCOM_PW, or add
 # it to ~/.config/sagemcom/.env with mode 0600.
 # The parser rejects an unknown key, so a typo fails at startup.
@@ -14,8 +19,9 @@ probe_timeout_secs = 5
 failure_threshold = 5
 # Wait this many seconds after a reboot. Zero disables the cooldown.
 reboot_cooldown_secs = 1800
-# Refuse more than this many reboots in one daemon lifetime. Must be > 0.
-max_reboots_per_day = 12
+# Refuse more than this many reboots in one daemon run; the rolling 24 h
+# window resets on restart. Must be > 0.
+max_reboots_per_run = 12
 # Reboot the modem every N seconds; the timer is checked once per cycle,
 # so the effective cadence is max(interval_secs, N). Range 0..=2592000; 0 disables it.
 scheduled_reboot_secs = 0

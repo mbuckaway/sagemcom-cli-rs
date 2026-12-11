@@ -65,7 +65,7 @@ by the agent, no 24/7 claim.
 
 - **Build:** Golden-test both rendered templates with substituted paths. Assert the full
   `CI-AND-RELEASE.md` §7.2/§7.3 key set: plist `Label`, `ProgramArguments`, `RunAtLoad`,
-  `KeepAlive`, `Umask 077`, `StandardOutPath`, `StandardErrorPath`; unit `Description`, `After=`/
+  `KeepAlive`, `Umask 077`, `StandardErrorPath` (and no `StandardOutPath`); unit `Description`, `After=`/
   `Wants=network-online.target`, `Type=simple`, `ExecStart=<binary> --config %h/…`, `Restart=on-failure`,
   `RestartSec=10`, `TimeoutStopSec=10`, `UMask=0077`, `WantedBy=default.target`; neither file
   contains a password.

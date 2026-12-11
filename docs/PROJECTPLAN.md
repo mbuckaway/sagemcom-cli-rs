@@ -181,9 +181,20 @@ item 9).
 **Status (2026-12-11):** `daemon.scheduled_reboot_secs` (periodic reboot) was added after RE15 as an
 out-of-plan change: the key defaults to `0` (disabled) with range `0..=2592000`, and a non-zero value
 reboots the modem on its own timer, independent of the ladder, bypassing `reboot_cooldown_secs` but
-consuming the same `max_reboots_per_day` per-lifetime cap. It is traced by the widened RFR-66
+consuming the same `max_reboots_per_run` per-run cap. It is traced by the widened RFR-66
 (config) and RFR-68 (policy) entries and promoted in `PARITY.md` §6.1/§6.3. No live reboot was
 issued; the tests use the recording fake and a paused clock.
+
+**Status (2026-12-11):** the post-RE15 observability and delivery change landed. The daemon now writes
+a size-based rotating log (`sagemcom-daemon.log` plus `.1`–`.4`, 10 MiB each; macOS
+`~/Library/Logs/sagemcom-daemon.log`, Linux journald) selectable with `--log-file`/`SAGEMCOM_LOG_FILE`,
+and logs one summary per cycle plus reboot lifecycle, control actions, startup and shutdown
+(`DESIGN.md` §10.9). The reboot-cap key is a hard rename to `max_reboots_per_run` (the window was
+always in-memory and per run), with the migration note in
+`docs/runbooks/daemon-install.md`. `sagemcom-daemon start` was added and promoted in `PARITY.md` §6.6.
+Distribution moved to a Homebrew cask on macOS and a signed apt repository on GitHub Pages for Linux,
+with `arm64`/`amd64` plus a cross-compiled `armhf`; there is no CLI updater (`CI-AND-RELEASE.md` §6,
+`docs/runbooks/updating.md`, `docs/runbooks/apt-repo.md`). No live reboot was issued.
 
 The kickoff register's `E0`–`E15` are `RE0`–`RE15` here; the `RE`/`RT`/`RFR` prefixes are the frozen
 port namespace (`docs/00-README.md` §ID namespace) and the source's own `E`/`T`/`FR` ids are never

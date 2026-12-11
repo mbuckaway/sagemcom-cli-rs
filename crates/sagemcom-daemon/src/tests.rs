@@ -56,7 +56,7 @@ const CONFIG_ROWS: [ParityRow; 14] = [
         tests: &["test_config_cooldown_nonnegative_rejects_negative"],
     },
     ParityRow {
-        area: "daemon.max_reboots_per_day",
+        area: "daemon.max_reboots_per_run",
         tests: &["test_config_cap_positive_rejects_zero"],
     },
     ParityRow {

@@ -35,8 +35,8 @@ pub const DEFAULT_PROBE_TIMEOUT_SECS: i64 = 5;
 pub const DEFAULT_FAILURE_THRESHOLD: i64 = 5;
 /// Set the default reboot cooldown in seconds (`DESIGN.md` §10.1).
 pub const DEFAULT_REBOOT_COOLDOWN_SECS: i64 = 1800;
-/// Set the default reboot cap for one daemon lifetime (`DESIGN.md` §10.1).
-pub const DEFAULT_MAX_REBOOTS_PER_DAY: i64 = 12;
+/// Set the default reboot cap for one daemon run (`DESIGN.md` §10.1).
+pub const DEFAULT_MAX_REBOOTS_PER_RUN: i64 = 12;
 /// Set the default periodic-reboot interval; `0` disables it (`DESIGN.md` §10.1).
 pub const DEFAULT_SCHEDULED_REBOOT_SECS: i64 = 0;
 /// Select the first usable interface (`DESIGN.md` §10.4).
@@ -80,7 +80,7 @@ const FIELD_INTERVAL: &str = "daemon.interval_secs";
 const FIELD_PROBE_TIMEOUT: &str = "daemon.probe_timeout_secs";
 const FIELD_THRESHOLD: &str = "daemon.failure_threshold";
 const FIELD_COOLDOWN: &str = "daemon.reboot_cooldown_secs";
-const FIELD_CAP: &str = "daemon.max_reboots_per_day";
+const FIELD_CAP: &str = "daemon.max_reboots_per_run";
 const FIELD_SCHEDULED: &str = "daemon.scheduled_reboot_secs";
 const FIELD_INTERFACE: &str = "daemon.interface";
 const FIELD_HOST: &str = "modem.host";
@@ -124,8 +124,8 @@ pub struct DaemonSection {
     pub failure_threshold: i64,
     /// Set the seconds after a reboot that suppress another one.
     pub reboot_cooldown_secs: i64,
-    /// Set the reboot cap for one daemon lifetime.
-    pub max_reboots_per_day: i64,
+    /// Set the reboot cap for one daemon run.
+    pub max_reboots_per_run: i64,
     /// Set the seconds between periodic reboots; `0` disables them.
     pub scheduled_reboot_secs: i64,
     /// Set `"auto"` or one interface name.
@@ -186,7 +186,7 @@ struct DaemonPatch {
     probe_timeout_secs: Option<i64>,
     failure_threshold: Option<i64>,
     reboot_cooldown_secs: Option<i64>,
-    max_reboots_per_day: Option<i64>,
+    max_reboots_per_run: Option<i64>,
     scheduled_reboot_secs: Option<i64>,
     interface: Option<String>,
 }
@@ -368,7 +368,7 @@ impl Default for DaemonSection {
             probe_timeout_secs: DEFAULT_PROBE_TIMEOUT_SECS,
             failure_threshold: DEFAULT_FAILURE_THRESHOLD,
             reboot_cooldown_secs: DEFAULT_REBOOT_COOLDOWN_SECS,
-            max_reboots_per_day: DEFAULT_MAX_REBOOTS_PER_DAY,
+            max_reboots_per_run: DEFAULT_MAX_REBOOTS_PER_RUN,
             scheduled_reboot_secs: DEFAULT_SCHEDULED_REBOOT_SECS,
             interface: AUTO_INTERFACE.to_owned(),
         }
@@ -509,7 +509,7 @@ impl DaemonSection {
         require_positive(FIELD_PROBE_TIMEOUT, self.probe_timeout_secs)?;
         require_positive(FIELD_THRESHOLD, self.failure_threshold)?;
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
-        require_positive(FIELD_CAP, self.max_reboots_per_day)?;
+        require_positive(FIELD_CAP, self.max_reboots_per_run)?;
         require_scheduled(FIELD_SCHEDULED, self.scheduled_reboot_secs)?;
         self.validate_interface()
     }
@@ -842,7 +842,7 @@ const DAEMON_FIELDS: [&str; 7] = [
     "probe_timeout_secs",
     "failure_threshold",
     "reboot_cooldown_secs",
-    "max_reboots_per_day",
+    "max_reboots_per_run",
     "scheduled_reboot_secs",
     "interface",
 ];
@@ -900,6 +900,56 @@ pub(crate) fn update_from_patch(
     })
 }
 
+/// Return the dotted names of the fields that one update changed.
+///
+/// The names only, never a value: `PUT /v1/config` logs them so an operator can
+/// see what moved without any value reaching the log.
+#[must_use]
+pub(crate) fn changed_fields(current: &DaemonConfig, updated: &DaemonConfig) -> Vec<&'static str> {
+    let changes = [
+        (
+            FIELD_INTERVAL,
+            current.daemon.interval_secs != updated.daemon.interval_secs,
+        ),
+        (
+            FIELD_PROBE_TIMEOUT,
+            current.daemon.probe_timeout_secs != updated.daemon.probe_timeout_secs,
+        ),
+        (
+            FIELD_THRESHOLD,
+            current.daemon.failure_threshold != updated.daemon.failure_threshold,
+        ),
+        (
+            FIELD_COOLDOWN,
+            current.daemon.reboot_cooldown_secs != updated.daemon.reboot_cooldown_secs,
+        ),
+        (
+            FIELD_CAP,
+            current.daemon.max_reboots_per_run != updated.daemon.max_reboots_per_run,
+        ),
+        (
+            FIELD_SCHEDULED,
+            current.daemon.scheduled_reboot_secs != updated.daemon.scheduled_reboot_secs,
+        ),
+        (
+            FIELD_INTERFACE,
+            current.daemon.interface != updated.daemon.interface,
+        ),
+        (FIELD_HOST, current.modem.host != updated.modem.host),
+        (FIELD_PORT, current.modem.port != updated.modem.port),
+        (FIELD_USER, current.modem.user != updated.modem.user),
+        (FIELD_SITES, current.probes.sites != updated.probes.sites),
+        (
+            FIELD_SOCKET,
+            current.control.socket_path != updated.control.socket_path,
+        ),
+    ];
+    changes
+        .iter()
+        .filter_map(|&(field, changed)| changed.then_some(field))
+        .collect()
+}
+
 /// Apply the `Some` fields of one `[daemon]` patch.
 fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     if let Some(value) = patch.interval_secs {
@@ -914,8 +964,8 @@ fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     if let Some(value) = patch.reboot_cooldown_secs {
         target.reboot_cooldown_secs = value;
     }
-    if let Some(value) = patch.max_reboots_per_day {
-        target.max_reboots_per_day = value;
+    if let Some(value) = patch.max_reboots_per_run {
+        target.max_reboots_per_run = value;
     }
     if let Some(value) = patch.scheduled_reboot_secs {
         target.scheduled_reboot_secs = value;
@@ -1198,8 +1248,8 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
          failure_threshold = {threshold}\n\
          # Wait this many seconds after a reboot. Zero disables the cooldown.\n\
          reboot_cooldown_secs = {cooldown}\n\
-         # Refuse more than this many reboots in one daemon lifetime.\n\
-         max_reboots_per_day = {cap}\n\
+         # Refuse more than this many reboots in one daemon run; the rolling 24 h window resets on restart.\n\
+         max_reboots_per_run = {cap}\n\
          # Reboot the modem every N seconds; the timer is checked once per cycle,\n\
          # so the effective cadence is max(interval_secs, N). 0 disables it.\n\
          scheduled_reboot_secs = {scheduled}\n\
@@ -1222,7 +1272,7 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
         timeout = daemon.probe_timeout_secs,
         threshold = daemon.failure_threshold,
         cooldown = daemon.reboot_cooldown_secs,
-        cap = daemon.max_reboots_per_day,
+        cap = daemon.max_reboots_per_run,
         scheduled = daemon.scheduled_reboot_secs,
         interface = toml_string(&daemon.interface),
         host = toml_string(&modem.host),

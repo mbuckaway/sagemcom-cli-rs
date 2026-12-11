@@ -22,6 +22,7 @@ Available now:
   tag-triggered release pipeline, daemon packaging, and the operator-only live reboot release gate.
 - [`runbooks/`](runbooks/) — operator procedures, indexed in
   [`runbooks/README.md`](runbooks/README.md): [`release.md`](runbooks/release.md),
+  [`updating.md`](runbooks/updating.md), [`apt-repo.md`](runbooks/apt-repo.md),
   [`daemon-install.md`](runbooks/daemon-install.md),
   [`live-acceptance.md`](runbooks/live-acceptance.md).
 - [`spikes/`](spikes/) — Phase-0 de-risk record + [`00-index.md`](spikes/00-index.md).

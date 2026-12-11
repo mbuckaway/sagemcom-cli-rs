@@ -100,7 +100,7 @@ fn assert_keys(body: &str, home: &Path) {
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
     assert!(body.contains("<integer>63</integer>"));
-    assert!(body.contains("<key>StandardOutPath</key>"));
+    assert!(!body.contains("<key>StandardOutPath</key>"));
     assert!(body.contains("<key>StandardErrorPath</key>"));
 }
 
@@ -225,5 +225,85 @@ fn daemon_install_missing_template_exits_two() -> Result<(), Box<dyn Error>> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("cannot find the service template"));
     assert!(stderr.contains(template_name()));
+    Ok(())
+}
+
+/// Return the success line that `start` prints on this platform.
+#[cfg(target_os = "macos")]
+fn started_message() -> &'static str {
+    "started ca.buckaway.sagemcom-daemon"
+}
+
+/// Return the success line that `start` prints on this platform.
+#[cfg(not(target_os = "macos"))]
+fn started_message() -> &'static str {
+    "started sagemcom-daemon"
+}
+
+/// Return the exact calls that `start` records on this platform.
+#[cfg(target_os = "macos")]
+fn expected_start_calls(home: &Path, bin: &Path) -> Result<String, Box<dyn Error>> {
+    let uid = std::os::unix::fs::MetadataExt::uid(&fs::metadata(home)?);
+    let launchctl = bin.join("launchctl");
+    Ok(format!(
+        "{0} print gui/{uid}/ca.buckaway.sagemcom-daemon\n\
+         {0} kickstart -k gui/{uid}/ca.buckaway.sagemcom-daemon\n",
+        launchctl.display()
+    ))
+}
+
+/// Return the exact calls that `start` records on this platform.
+#[cfg(not(target_os = "macos"))]
+fn expected_start_calls(_home: &Path, bin: &Path) -> Result<String, Box<dyn Error>> {
+    let systemctl = bin.join("systemctl");
+    Ok(format!(
+        "{0} --user daemon-reload\n{0} --user start sagemcom-daemon\n",
+        systemctl.display()
+    ))
+}
+
+#[test]
+fn test_daemon_start_after_install_runs_the_manager() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let mut install = command(&home, &data_dir(), &bin)?;
+    let installed = install.arg("install").output()?;
+    assert_eq!(installed.status.code(), Some(0));
+    assert!(!calls(&bin).exists());
+
+    // Act
+    let mut start = command(&home, &data_dir(), &bin)?;
+    let output = start.arg("start").output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(started_message()), "stdout: {stdout}");
+    assert_eq!(
+        fs::read_to_string(calls(&bin))?,
+        expected_start_calls(&home, &bin)?
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_start_missing_service_file_exits_two() -> Result<(), Box<dyn Error>> {
+    // Arrange — no install, so the platform service file is absent.
+    let dir = TempDir::new()?;
+    let (home, bin) = setup(&dir)?;
+    let mut command = command(&home, &data_dir(), &bin)?;
+
+    // Act
+    let output = command.arg("start").output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("run `sagemcom-daemon install` first"),
+        "stderr: {stderr}"
+    );
+    assert!(!calls(&bin).exists(), "a missing file runs no manager");
     Ok(())
 }

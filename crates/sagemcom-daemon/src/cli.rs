@@ -2,9 +2,9 @@
 
 //! Parse the daemon command line and run the sync commands.
 //!
-//! The module keeps the operator `init`, `install` and `uninstall` commands.
-//! The monitor loop runs from [`crate::daemon::run`] on the multi-thread
-//! runtime that `main` builds.
+//! The module keeps the operator `init`, `install`, `start` and `uninstall`
+//! commands. The monitor loop runs from [`crate::daemon::run`] on the
+//! multi-thread runtime that `main` builds.
 
 use std::fmt;
 use std::io;
@@ -78,6 +78,9 @@ pub struct Cli {
     /// Read the password from this env file instead of the default.
     #[arg(long, global = true, value_name = "PATH")]
     pub env_file: Option<PathBuf>,
+    /// Append the process log to this file instead of the platform default.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
     /// Run one operator command instead of the startup check.
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -94,6 +97,8 @@ pub enum Command {
     },
     /// Render the platform service file and print the enable command.
     Install,
+    /// Start the installed platform service.
+    Start,
     /// Stop the service and remove its service file.
     Uninstall,
 }
@@ -110,6 +115,7 @@ pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     match &cli.command {
         Some(Command::Init { force }) => run_init(cli, *force, context),
         Some(Command::Install) => run_install(cli, context),
+        Some(Command::Start) => run_start(context),
         Some(Command::Uninstall) => run_uninstall(context),
         None => {
             writeln!(
@@ -175,6 +181,21 @@ fn run_uninstall(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
     match service::uninstall(config::current_platform(), context.env, run) {
         Ok(_) => Ok(ExitStatus::Success),
+        Err(error) => {
+            writeln!(context.stderr, "error: {error}")?;
+            Ok(error.status())
+        }
+    }
+}
+
+/// Start the installed platform service.
+fn run_start(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
+    let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
+    match service::start(config::current_platform(), context.env, run) {
+        Ok(report) => {
+            writeln!(context.stdout, "started {}", report.service)?;
+            Ok(ExitStatus::Success)
+        }
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
             Ok(error.status())

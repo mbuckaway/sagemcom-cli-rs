@@ -36,6 +36,15 @@ Gatekeeper accepts the package.
 Install
 -------
 
+The supported install and update path is the Homebrew cask, which runs this
+package:
+
+  brew tap mbuckaway/sagemcom-cli-rs https://github.com/mbuckaway/sagemcom-cli-rs
+  brew trust mbuckaway/sagemcom-cli-rs
+  brew install --cask sagemcom
+
+This README ships inside the pkg; a direct install is equivalent:
+
   sudo installer -pkg sagemcom-<version>.pkg -target /
   sagemcom --version
   sagemcom-daemon --version
@@ -71,24 +80,36 @@ Install the user service
 ------------------------
 
   sagemcom-daemon install
+  sagemcom-daemon start
 
-The command writes ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist.
-It prints the launchctl bootstrap line but does not run the line:
+install writes ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist and
+prints the launchctl bootstrap line; it does not run the line. start runs
+launchctl bootstrap (or kickstart -k when the label is already loaded). The
+manual equivalent is:
 
   launchctl bootstrap "gui/$(id -u)" \
     "$HOME/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
 
+The daemon writes its own rotating log:
+
+  ~/Library/Logs/sagemcom-daemon.log       current file, mode 0600
+  ~/Library/Logs/sagemcom-daemon.log.1-4   four rotations, 10 MiB each
+
+launchd stderr still lands in ~/Library/Logs/sagemcom-daemon.err.log. Use
+--log-file PATH or SAGEMCOM_LOG_FILE to choose another path.
+
 Check the service:
 
   sagemcom daemon status
+  tail -n 50 ~/Library/Logs/sagemcom-daemon.log
   tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log
 
 WARNING: with the default config the daemon reboots the modem after 5
 consecutive failed checks. It reboots at most once per 30 minutes and at
-most 12 times per daemon lifetime. Check that modem.host in
-~/.config/sagemcom/daemon.toml is correct before you start the service. A
-wrong host looks like a dead modem, and the daemon will reboot a healthy
-one.
+most 12 times per daemon run (the in-memory window resets on restart).
+Check that modem.host in ~/.config/sagemcom/daemon.toml is correct before
+you start the service. A wrong host looks like a dead modem, and the daemon
+will reboot a healthy one.
 
 Remove the service and the package
 ----------------------------------
