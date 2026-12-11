@@ -349,3 +349,28 @@ Defects found and fixed:
 
 Scope: this acceptance arms `LIVE_ACCEPTANCE_SHA` for `01cf9e1` (the rc1 candidate). A final `0.9.0`
 tag on a different commit needs its own run on that exact commit.
+
+### Live reboot acceptance (2026-12-11, `v1.0.0`)
+
+Candidate: `391317c` (`v1.0.0`), operator onsite. Ran
+`scripts/operator/reboot-acceptance.sh --i-am-the-operator` with the local 1.0.0 release build
+(`SAGEMCOM_HOST=192.168.2.1`, `SAGEMCOM_USER=admin`, password from the env).
+
+Result: **PASS**. One reboot request (`system reboot --yes` returned `XMO_RESET_ERR`; the link drops
+by design and is never retried). Pre-state `RebootCount=7`, `UpTime=12726 s`; the modem dropped 25 s
+after the request, answered HTTP again 120 s in, WAN reported `UP` 9 s after that, and the post-state
+was `RebootCount=8`, `UpTime=112 s`, `wan=UP`, probe `204`.
+
+Scope: this arms `LIVE_ACCEPTANCE_SHA` for `391317c`, the v1.0.0 tag commit.
+
+### Delivery verification (2026-12-11, `v1.0.0`)
+
+- GitHub release `v1.0.0` (final) published `sagemcom-1.0.0.pkg`/`.dmg` and
+  `sagemcom_1.0.0_{amd64,arm64,armhf}.deb` with `SHA256SUMS`/`SHA256SUMS.minisig`; all release jobs
+  green, including the armhf cross-build (`libc6-dev-armhf-cross` added in #47) and both round-trips.
+- The apt repository on GitHub Pages published the `stable` suite for all three arches
+  (`apt-repo.yml`, dispatched for `v1.0.0`), and `curl -fsSL …/install.sh | bash` installed
+  `sagemcom 1.0.0` + `sagemcom-daemon 1.0.0` on the arm64 VM, then `apt-get purge` removed both.
+- The armhf deb installed and ran (`sagemcom 1.0.0`-line build for rc2; `0.9.0-rc.2` shown) on
+  `mark@octopi.local` (Armbian jammy, armv7l, glibc 2.35) and purged cleanly.
+- The Homebrew cask on `main` records `1.0.0` with the release pkg's real `sha256`.
