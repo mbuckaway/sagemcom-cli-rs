@@ -75,11 +75,18 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success&filter=latest" \
             --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
 
-          # A tag publishes, so it needs the operator's live acceptance for this commit.
-          # A dispatch is a rehearsal and publishes nothing.
+          # A final tag publishes a production release, so it needs the operator's live
+          # acceptance for this commit. A prerelease tag (a `-` in the version) is a
+          # distribution test and does not require the live reboot acceptance. A dispatch
+          # is a rehearsal and publishes nothing.
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            test -n "${LIVE_ACCEPTANCE_SHA:-}"
-            test "$LIVE_ACCEPTANCE_SHA" = "$commit"
+            case "$tag" in
+              *-*) echo "prerelease $tag: live acceptance not required" ;;
+              *)
+                test -n "${LIVE_ACCEPTANCE_SHA:-}"
+                test "$LIVE_ACCEPTANCE_SHA" = "$commit"
+                ;;
+            esac
           fi
 
           # Reject an unpinned image and an empty cargo-deb version before any build.

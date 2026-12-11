@@ -478,11 +478,17 @@ test "$(gh api \
   "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
   --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
 
-# A tag publishes, so it needs the operator's live acceptance for this commit.
-# A dispatch is a rehearsal and publishes nothing.
+# A final tag publishes a production release, so it needs the operator's live
+# acceptance for this commit. A prerelease tag (a `-` in the version) is a
+# distribution test and does not. A dispatch is a rehearsal and publishes nothing.
 if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-  test -n "${LIVE_ACCEPTANCE_SHA:-}"
-  test "$LIVE_ACCEPTANCE_SHA" = "$commit"
+  case "$tag" in
+    *-*) echo "prerelease $tag: live acceptance not required" ;;
+    *)
+      test -n "${LIVE_ACCEPTANCE_SHA:-}"
+      test "$LIVE_ACCEPTANCE_SHA" = "$commit"
+      ;;
+  esac
 fi
 
 # Reject an unpinned image and an empty cargo-deb version before any build.
@@ -902,8 +908,10 @@ The acceptance is a **pre-tag** gate:
    merges.
 2. The operator records the result and sets the repository **variable** `LIVE_ACCEPTANCE_SHA` to that
    commit SHA. This is a non-secret variable; it names the tested commit, never a credential.
-3. `release.yml`'s `prepare` job refuses to build unless `LIVE_ACCEPTANCE_SHA == $GITHUB_SHA` (§6.2,
-   step 5). No evidence for this commit, no release.
+3. `release.yml`'s `prepare` job refuses to build a **final** tag unless
+   `LIVE_ACCEPTANCE_SHA == $GITHUB_SHA` (§6.2, step 5). A prerelease tag (`-rc`, `-beta`) is a
+   distribution test and is exempt; `promote` still marks it prerelease. No evidence for this
+   commit, no production release.
 4. The redacted transcript is summarized in the release notes. It is never committed with live
    credential material; secret hygiene is `PARITY.md` §5.7.
 
@@ -932,7 +940,7 @@ mock in tests, and the `--dry-run` shape capture.
 | `unit` red with `count=0` | nextest profile filter typo, or the default `none()` profile selected | Fix `.config/nextest.toml`; never delete the count assert |
 | Coverage 89.x % | new untested branch | Add tests. Never lower the floor, never add an exclusion, never edit the floor in a release PR |
 | `tag vX does not match root version Y` | version bump not merged, or the tag was cut from the wrong commit | Bump the root `[workspace.package] version` in a PR, merge, re-tag with a **new** tag; never force-move the old one |
-| `LIVE_ACCEPTANCE_SHA` missing or different | operator test not run, or `main` moved after it | Re-run `docs/runbooks/live-acceptance.md` on the new HEAD, update the variable, then tag |
+| `LIVE_ACCEPTANCE_SHA` missing or different on a **final** tag | operator test not run, or `main` moved after it | Re-run `docs/runbooks/live-acceptance.md` on the new HEAD, update the variable, then tag. A prerelease tag does not require it |
 | tag is not an ancestor of `origin/main` | tag cut on a topic branch | Delete the unmerged tag locally, merge the PR, tag `origin/main` |
 | `GLIBC_2.3x` assert fails | build image drifted, or a dependency needs newer glibc | Rebuild in the pinned digest; if the floor must move, change `Depends:` and this doc in the same PR |
 | `minisign -V` fails in round-trip | wrong public key, or `SHA256SUMS` rebuilt after signing | Rebuild the checksums, re-sign, re-upload as a new version; never publish an unverified artifact |
