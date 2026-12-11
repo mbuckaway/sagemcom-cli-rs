@@ -6165,7 +6165,7 @@ fn client_forget_session_clears_a_restored_session() {
     let state = client.session_state();
     assert_eq!(state.session_id, 0);
     assert_eq!(state.request_id, -1);
-    assert!(state.nonce.is_empty());
+    assert_eq!(state.nonce, "");
 }
 
 #[tokio::test]
