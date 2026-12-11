@@ -38,7 +38,6 @@ workspace = true
 
 [package.metadata.deb]
 name = "sagemcom"
-description = "Native CLI and connectivity monitor for Sagemcom F@st modems"
 extended-description = "A Rust replacement for python-sagemcom-api and saltrouter-cli: an async API library, a full command-line client, and a connectivity daemon with a local control plane."
 maintainer = "Mark Buckaway <mbuckaway@users.noreply.github.com>"
 copyright = "2026, Mark Buckaway"
