@@ -296,7 +296,7 @@ jobs:
               . "$HOME/.cargo/env"
               cargo install --locked --version "$CARGO_DEB_VERSION" cargo-deb
               cargo build --release --locked
-              cargo deb --no-build -p sagemcom-cli --target-dir target --deb-version "$DEB_VERSION"
+              cargo deb --no-build -p sagemcom-cli --deb-version "$DEB_VERSION"
             '
       - name: Name the package
         # cargo-deb writes a Debian revision suffix; the release name is the
