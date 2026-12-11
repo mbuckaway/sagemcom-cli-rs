@@ -22,7 +22,7 @@ clap = { workspace = true }
 dotenvy = { workspace = true }
 if-addrs = "=0.16.0"
 reqwest = { workspace = true }
-sagemcom-api = { path = "../sagemcom-api", version = "=0.9.0-rc.2" }
+sagemcom-api = { path = "../sagemcom-api", version = "=1.0.0" }
 secrecy = "=0.10.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
