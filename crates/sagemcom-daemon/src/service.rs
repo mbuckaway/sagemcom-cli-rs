@@ -23,11 +23,11 @@ use crate::cli::ExitStatus;
 use crate::config::{self, Platform};
 
 /// Set the `LaunchAgent` label and the systemd instance name.
-const LABEL: &str = "com.mbuckaway.sagemcom-daemon";
+const LABEL: &str = "ca.buckaway.sagemcom-daemon";
 /// Set the `LaunchAgent` template file name.
-const PLIST_TEMPLATE: &str = "com.mbuckaway.sagemcom-daemon.plist.in";
+const PLIST_TEMPLATE: &str = "ca.buckaway.sagemcom-daemon.plist.in";
 /// Set the installed `LaunchAgent` file name.
-const PLIST_FILE: &str = "com.mbuckaway.sagemcom-daemon.plist";
+const PLIST_FILE: &str = "ca.buckaway.sagemcom-daemon.plist";
 /// Set the systemd template file name.
 const UNIT_TEMPLATE: &str = "sagemcom-daemon.service.in";
 /// Set the installed systemd unit file name.

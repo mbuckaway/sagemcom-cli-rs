@@ -72,11 +72,11 @@ Install the user service
 
   sagemcom-daemon install
 
-The command writes ~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist.
+The command writes ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist.
 It prints the launchctl bootstrap line but does not run the line:
 
   launchctl bootstrap "gui/$(id -u)" \
-    "$HOME/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
+    "$HOME/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
 
 Check the service:
 

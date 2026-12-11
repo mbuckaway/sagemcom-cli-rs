@@ -542,7 +542,7 @@ Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
    **each binary before packaging**.
 4. Stage `dist/pkgroot`:
    - `usr/local/bin/{sagemcom,sagemcom-daemon}` (0755)
-   - `usr/local/share/sagemcom/packaging/{com.mbuckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
+   - `usr/local/share/sagemcom/packaging/{ca.buckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
    - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
 5. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
    --install-location / dist/sagemcom-component.pkg`, then `productsign --sign
@@ -612,7 +612,7 @@ declares.
 6. `lintian --fail-on warning` on the `.deb`; a policy tag is fixed or given a `lintian-overrides`
    entry **with a reason**, never a blanket silence.
 7. Assert the package contents: `dpkg-deb -c` shows `/usr/bin/sagemcom`,
-   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in`
+   `/usr/bin/sagemcom-daemon`, `/usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in`
    and `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in`.
 
 `[package.metadata.deb]` lives in `crates/sagemcom-cli/Cargo.toml` (the package that produces the
@@ -688,7 +688,7 @@ Then, in a temporary `HOME`:
 - `sagemcom-daemon init` writes `~/.config/sagemcom/daemon.toml`, mode 0644, with no password key.
 - `sagemcom-daemon init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
-- `sagemcom-daemon install` renders `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`
+- `sagemcom-daemon install` renders `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`
   with the resolved binary and `--config` paths; assert the full §7.2 key set — `Label`,
   `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask` decimal `63` (= `077`), `StandardOutPath`,
   `StandardErrorPath` — and that the plist contains no `SAGEMCOM_PASSWORD`.
@@ -720,7 +720,7 @@ sudo apt-get install -y "./dist/sagemcom_${DEB_VERSION}_${ARCH}.deb"
 /usr/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
 dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom
 dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom-daemon
-dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in
+dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in
 dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
 ```
 
@@ -769,7 +769,7 @@ template, writes it into the invoking user's home, and prints the enable command
 |---|---|---|---|---|
 | `sagemcom` (CLI) | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
 | `sagemcom-daemon` | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
-| LaunchAgent template `com.mbuckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
+| LaunchAgent template `ca.buckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | `LICENSE`, `README.txt`, `daemon.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
 
@@ -784,11 +784,11 @@ The 24/7 root service is a documented opt-in (`ARCHITECTURE.md` §8.4), not the 
 ### 7.2 LaunchAgent (macOS)
 
 Installed by `sagemcom-daemon install` to
-`~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`, mode 0644, with these keys:
+`~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`, mode 0644, with these keys:
 
 | Key | Value |
 |---|---|
-| `Label` | `com.mbuckaway.sagemcom-daemon` |
+| `Label` | `ca.buckaway.sagemcom-daemon` |
 | `ProgramArguments` | `<abs path to sagemcom-daemon>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
 | `RunAtLoad` | `true` |
 | `KeepAlive` | `true` |
@@ -807,9 +807,9 @@ The plist carries **no** `EnvironmentVariables` block and no password: the daemo
 Commands:
 
 ```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
-launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"
-launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
+launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
+launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
 ```
 
 `sagemcom-daemon install` prints the `bootstrap` line; it never runs it. `uninstall` runs `bootout`

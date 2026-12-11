@@ -47,12 +47,12 @@ the modem.
 |---|---|---|
 | CLI binary | `/usr/local/bin/sagemcom` | `/usr/bin/sagemcom` |
 | Daemon binary | `/usr/local/bin/sagemcom-daemon` | `/usr/bin/sagemcom-daemon` |
-| LaunchAgent template | `/usr/local/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in` | — |
+| LaunchAgent template | `/usr/local/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in` | — |
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
 | Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
 | Secret | `~/.config/sagemcom/.env` (0600) | `~/.config/sagemcom/.env` (0600) |
 | Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600), else `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
-| Service file | `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
+| Service file | `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
 | Logs | `~/Library/Logs/sagemcom-daemon.log` / `.err.log` (0600) | journald (`journalctl --user -u sagemcom-daemon`) |
 
 Config is 0644 (it holds no secret). `.env` is 0600. The socket is 0600 and is same-user only; there
@@ -151,9 +151,9 @@ and (after the threshold) reboot.
 ```sh
 sagemcom-daemon install
 # prints, but does not run:
-#   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
-launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon" | head -30
+#   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
+launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon" | head -30
 ```
 
 The plist sets `RunAtLoad`, `KeepAlive`, `Umask 077` (stored as the decimal integer `63`), and
@@ -242,9 +242,9 @@ journalctl --user -u sagemcom-daemon -f
 | Task | macOS | Linux |
 |---|---|---|
 | Start | `launchctl bootstrap "gui/$(id -u)" <plist>` | `systemctl --user start sagemcom-daemon` |
-| Stop | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` | `systemctl --user stop sagemcom-daemon` |
+| Stop | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` | `systemctl --user stop sagemcom-daemon` |
 | Restart after a binary upgrade | `sagemcom-daemon uninstall && sagemcom-daemon install` then bootstrap | `systemctl --user daemon-reload && systemctl --user restart sagemcom-daemon` |
-| Status (service) | `launchctl print "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` | `systemctl --user status sagemcom-daemon` |
+| Status (service) | `launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` | `systemctl --user status sagemcom-daemon` |
 | Status (product) | `sagemcom daemon status` | `sagemcom daemon status` |
 | Logs | `tail -f ~/Library/Logs/sagemcom-daemon.err.log` | `journalctl --user -u sagemcom-daemon -f` |
 | Run one check now | `sagemcom daemon check-now` | `sagemcom daemon check-now` |
@@ -319,7 +319,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `daemon.toml` or `--socket` |
 | `status=203/EXEC` after an upgrade | unit points at a removed binary | `sagemcom-daemon uninstall` then `install`, or `systemctl --user daemon-reload` |
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
-| `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/com.mbuckaway.sagemcom-daemon"` then bootstrap again |
+| `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
 | Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero | Set `daemon.scheduled_reboot_secs = 0` (the off switch); `sagemcom daemon config show` confirms it |
 | Daemon never reboots a dead modem | link gate is down (no non-link-local address) | The skip is correct; fix the local link. Check `daemon status` for the last step result |

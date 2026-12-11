@@ -175,7 +175,7 @@ jobs:
           install -m 755 target/release/sagemcom "$root/usr/local/bin/sagemcom"
           install -m 755 target/release/sagemcom-daemon "$root/usr/local/bin/sagemcom-daemon"
           install -d -m 755 "$root/usr/local/share/sagemcom/packaging"
-          install -m 644 packaging/com.mbuckaway.sagemcom-daemon.plist.in \
+          install -m 644 packaging/ca.buckaway.sagemcom-daemon.plist.in \
             "$root/usr/local/share/sagemcom/packaging/"
           install -m 644 packaging/sagemcom-daemon.service.in \
             "$root/usr/local/share/sagemcom/packaging/"
@@ -333,7 +333,7 @@ jobs:
           printf '%s\n' "$listing" | grep -E '/usr/bin/sagemcom$'
           printf '%s\n' "$listing" | grep -E '/usr/bin/sagemcom-daemon$'
           printf '%s\n' "$listing" \
-            | grep -E '/usr/share/sagemcom/packaging/com\.mbuckaway\.sagemcom-daemon\.plist\.in$'
+            | grep -E '/usr/share/sagemcom/packaging/ca\.buckaway\.sagemcom-daemon\.plist\.in$'
           printf '%s\n' "$listing" \
             | grep -E '/usr/share/sagemcom/packaging/sagemcom-daemon\.service\.in$'
       - name: Upload the package
@@ -502,7 +502,7 @@ jobs:
           rm -rf "$home"
           mkdir -p "$home"
           config="$home/.config/sagemcom/daemon.toml"
-          plist="$home/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist"
+          plist="$home/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
 
           HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon init
           test "$(stat -f '%Lp' "$config")" = "644"
@@ -594,7 +594,7 @@ jobs:
           dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom
           dpkg -L sagemcom | grep -Fx /usr/bin/sagemcom-daemon
           dpkg -L sagemcom \
-            | grep -Fx /usr/share/sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in
+            | grep -Fx /usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in
           dpkg -L sagemcom \
             | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
       - name: Prove the daemon unit round-trip

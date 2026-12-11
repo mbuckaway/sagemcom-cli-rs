@@ -32,7 +32,7 @@ const GOLDEN_BINARY: &str = "/opt/sagemcom/bin/sagemcom-daemon";
 const GOLDEN_HOME: &str = "/Users/operator";
 /// Hold the `LaunchAgent` plist that the renderer must reproduce.
 const PLIST_GOLDEN: &str =
-    include_str!("../../tests/service/golden/com.mbuckaway.sagemcom-daemon.plist");
+    include_str!("../../tests/service/golden/ca.buckaway.sagemcom-daemon.plist");
 /// Hold the systemd unit that the renderer must reproduce.
 const UNIT_GOLDEN: &str = include_str!("../../tests/service/golden/sagemcom-daemon.service");
 
@@ -75,7 +75,7 @@ fn empty_placeholders() -> Placeholders {
     Placeholders {
         binary: String::new(),
         config: String::new(),
-        label: "com.mbuckaway.sagemcom-daemon",
+        label: "ca.buckaway.sagemcom-daemon",
         stdout_log: String::new(),
         stderr_log: String::new(),
     }
@@ -112,7 +112,7 @@ fn service_template_dir_exe_relative() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(&packaging)?;
     fs::write(bin.join("sagemcom-daemon"), "")?;
-    fs::write(packaging.join("com.mbuckaway.sagemcom-daemon.plist.in"), "")?;
+    fs::write(packaging.join("ca.buckaway.sagemcom-daemon.plist.in"), "")?;
     let env = env(vec![]);
 
     // Act
@@ -132,7 +132,7 @@ fn service_template_dir_xdg_fallbacks() -> Result<(), Box<dyn Error>> {
     let packaging = second.join("sagemcom/packaging");
     fs::create_dir_all(&first)?;
     fs::create_dir_all(&packaging)?;
-    fs::write(packaging.join("com.mbuckaway.sagemcom-daemon.plist.in"), "")?;
+    fs::write(packaging.join("ca.buckaway.sagemcom-daemon.plist.in"), "")?;
     let list = format!("{}:{}", first.display(), second.display());
     let env = env(vec![("XDG_DATA_DIRS", list)]);
 
@@ -170,7 +170,7 @@ fn service_template_missing_is_usage() -> Result<(), Box<dyn Error>> {
     assert!(
         error
             .to_string()
-            .contains("cannot find the service template com.mbuckaway.sagemcom-daemon.plist.in")
+            .contains("cannot find the service template ca.buckaway.sagemcom-daemon.plist.in")
     );
     Ok(())
 }
@@ -182,7 +182,7 @@ fn service_template_unreadable_is_usage() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     let data = dir.path().join("data");
     fs::create_dir_all(&home)?;
-    fs::create_dir_all(data.join("com.mbuckaway.sagemcom-daemon.plist.in"))?;
+    fs::create_dir_all(data.join("ca.buckaway.sagemcom-daemon.plist.in"))?;
     let env = env(vec![
         ("HOME", path_string(&home)),
         ("SAGEMCOM_DATA_DIR", path_string(&data)),
@@ -234,7 +234,7 @@ fn service_other_platform_template_is_usage() -> Result<(), Box<dyn Error>> {
     assert!(
         error
             .to_string()
-            .contains("com.mbuckaway.sagemcom-daemon.plist.in")
+            .contains("ca.buckaway.sagemcom-daemon.plist.in")
     );
     Ok(())
 }
@@ -253,7 +253,7 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert!(body.contains("<key>Label</key>"));
-    assert!(body.contains("<string>com.mbuckaway.sagemcom-daemon</string>"));
+    assert!(body.contains("<string>ca.buckaway.sagemcom-daemon</string>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains("<string>/opt/sagemcom/bin/sagemcom-daemon</string>"));
     assert!(body.contains("<string>--config</string>"));
@@ -450,7 +450,7 @@ fn service_unit_escapes_a_percent_in_a_custom_config() -> Result<(), Box<dyn Err
 /// Assert the `LaunchAgent` keys that `CI-AND-RELEASE.md` §7.2 requires.
 fn assert_plist_keys(body: &str) {
     assert!(body.contains("<key>Label</key>"));
-    assert!(body.contains("<string>com.mbuckaway.sagemcom-daemon</string>"));
+    assert!(body.contains("<string>ca.buckaway.sagemcom-daemon</string>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains("<string>--config</string>"));
     assert!(body.contains("<key>RunAtLoad</key>"));
@@ -584,7 +584,7 @@ fn service_install_prints_the_enable_command_on_macos() -> Result<(), Box<dyn Er
 
     // Assert
     let uid = fs::metadata(&home)?.uid();
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     assert_eq!(report.target, target);
     assert_eq!(
         report.enable,
@@ -638,7 +638,7 @@ fn service_install_replaces_a_planted_symlink() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     fs::create_dir_all(&home)?;
     let env = home_env(&home);
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     fs::create_dir_all(target.parent().expect("the target has a parent"))?;
     let victim = dir.path().join("victim");
     fs::write(&victim, "victim\n")?;
@@ -666,7 +666,7 @@ fn service_install_failure_keeps_the_old_file() -> Result<(), Box<dyn Error>> {
     let home = dir.path().join("home");
     let parent = home.join("Library/LaunchAgents");
     fs::create_dir_all(&parent)?;
-    let target = parent.join("com.mbuckaway.sagemcom-daemon.plist");
+    let target = parent.join("ca.buckaway.sagemcom-daemon.plist");
     fs::write(&target, "old\n")?;
     let env = home_env(&home);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o500))?;
@@ -766,7 +766,7 @@ fn service_uninstall_runs_stop_and_removes_the_file() -> Result<(), Box<dyn Erro
         vec![vec![
             "launchctl".to_owned(),
             "bootout".to_owned(),
-            format!("gui/{uid}/com.mbuckaway.sagemcom-daemon"),
+            format!("gui/{uid}/ca.buckaway.sagemcom-daemon"),
         ]]
     );
     Ok(())
@@ -800,7 +800,7 @@ fn service_uninstall_is_idempotent() -> Result<(), Box<dyn Error>> {
         vec![vec![
             "launchctl".to_owned(),
             "bootout".to_owned(),
-            format!("gui/{uid}/com.mbuckaway.sagemcom-daemon"),
+            format!("gui/{uid}/ca.buckaway.sagemcom-daemon"),
         ]]
     );
     Ok(())
@@ -943,7 +943,7 @@ fn service_install_write_failure_is_usage() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let home = dir.path().join("home");
-    let target = home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist");
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
     fs::create_dir_all(&target)?;
     let env = home_env(&home);
 
@@ -975,7 +975,7 @@ fn service_template_dir_permission_error_is_read_template() -> Result<(), Box<dy
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700))?;
 
     // Assert — a permission error is not "missing".
-    let expected = blocked.join("sagemcom/packaging/com.mbuckaway.sagemcom-daemon.plist.in");
+    let expected = blocked.join("sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in");
     assert!(matches!(
         result,
         Err(ServiceError::ReadTemplate { ref path, .. }) if *path == expected

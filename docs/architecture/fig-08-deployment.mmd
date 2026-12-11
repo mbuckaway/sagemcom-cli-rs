@@ -3,7 +3,7 @@ title: "Figure 8 - Deployment topology"
 ---
 flowchart TB
     subgraph MAC["macOS ARM"]
-        LA["launchd LaunchAgent<br/>com.mbuckaway.sagemcom-daemon.plist<br/>RunAtLoad, KeepAlive"]
+        LA["launchd LaunchAgent<br/>ca.buckaway.sagemcom-daemon.plist<br/>RunAtLoad, KeepAlive"]
         DM["sagemcom-daemon process<br/>user session"]
         MS["~/Library/Application Support/sagemcom/daemon.sock<br/>mode 0600"]
         ML["log file, mode 0600"]

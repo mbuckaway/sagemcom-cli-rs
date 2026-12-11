@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.mbuckaway.sagemcom-daemon</string>
+    <string>ca.buckaway.sagemcom-daemon</string>
     <key>ProgramArguments</key>
     <array>
         <string>/opt/sagemcom/bin/sagemcom-daemon</string>

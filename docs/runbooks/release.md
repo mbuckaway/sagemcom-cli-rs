@@ -70,7 +70,7 @@ The `.pkg` is Developer ID-signed with `productsign`, notarized and stapled. It 
 
 - `/usr/local/bin/sagemcom` and `/usr/local/bin/sagemcom-daemon`, each signed with
   `codesign --force --options runtime --timestamp` before the package is built;
-- `/usr/local/share/sagemcom/packaging/` with `com.mbuckaway.sagemcom-daemon.plist.in` and
+- `/usr/local/share/sagemcom/packaging/` with `ca.buckaway.sagemcom-daemon.plist.in` and
   `sagemcom-daemon.service.in`;
 - `/usr/local/share/doc/sagemcom/` with `LICENSE`, `README.txt` and `daemon.toml.example`.
 

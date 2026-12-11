@@ -289,7 +289,7 @@ The endpoint table is in `DESIGN.md` §11.
 ### 8.1 macOS ARM
 
 - Binary: `sagemcom-daemon`, installed by the operator (Homebrew or `cargo install --path`).
-- LaunchAgent: `~/Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist`.
+- LaunchAgent: `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`.
 - Keys: `RunAtLoad = true`, `KeepAlive = true`, `Umask = 077`, `ProgramArguments` = binary +
   `--config` path. The plist stores the umask as the decimal integer `63` (`0o077`); launchd reads
   an integer as decimal.
@@ -297,7 +297,7 @@ The endpoint table is in `DESIGN.md` §11.
 - Socket: `~/Library/Application Support/sagemcom/daemon.sock`, mode 0600.
 - Config: `~/.config/sagemcom/daemon.toml`.
 - Install: `launchctl bootstrap gui/$UID <plist>`. Uninstall:
-  `launchctl bootout gui/$UID/com.mbuckaway.sagemcom-daemon`.
+  `launchctl bootout gui/$UID/ca.buckaway.sagemcom-daemon`.
 - No `plist` crate, no `sd-notify`: the plist is a static template with substituted paths.
 
 ### 8.2 Linux ARM and x86

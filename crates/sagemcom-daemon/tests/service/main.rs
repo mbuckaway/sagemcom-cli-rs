@@ -56,7 +56,7 @@ fn calls(bin: &Path) -> PathBuf {
 /// Return the service file that `install` writes on this platform.
 #[cfg(target_os = "macos")]
 fn target(home: &Path) -> PathBuf {
-    home.join("Library/LaunchAgents/com.mbuckaway.sagemcom-daemon.plist")
+    home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist")
 }
 
 /// Return the service file that `install` writes on this platform.
@@ -80,7 +80,7 @@ fn enable_fragment() -> &'static str {
 /// Return the template name that this platform expects.
 #[cfg(target_os = "macos")]
 fn template_name() -> &'static str {
-    "com.mbuckaway.sagemcom-daemon.plist.in"
+    "ca.buckaway.sagemcom-daemon.plist.in"
 }
 
 /// Return the template name that this platform expects.
