@@ -644,6 +644,7 @@ fn test_config_doctor_good_config_exits_zero() -> Result<(), Box<dyn std::error:
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
         .args(["--config", &path.to_string_lossy(), "config", "doctor"]);
 
@@ -681,6 +682,7 @@ fn test_config_doctor_loose_mode_exits_eight() -> Result<(), Box<dyn std::error:
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
         .args(["--config", &path.to_string_lossy(), "config", "doctor"]);
 
