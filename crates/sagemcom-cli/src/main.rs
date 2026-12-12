@@ -133,7 +133,7 @@ fn error_extras(error: &CliError) -> Map<String, Value> {
 /// Build the envelope extras for one daemon error.
 ///
 /// A response that names an offending field keeps it, so a validation error
-/// says which `daemon.toml` key it rejected.
+/// says which `config.toml` key it rejected.
 fn daemon_extras(error: &DaemonError) -> Map<String, Value> {
     let mut extras = Map::new();
     if let DaemonError::Response {

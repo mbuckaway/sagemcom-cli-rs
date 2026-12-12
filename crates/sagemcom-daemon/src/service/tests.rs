@@ -379,7 +379,7 @@ fn service_plist_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains("<string>/opt/sagemcom/bin/sagemcom-daemon</string>"));
     assert!(body.contains("<string>--config</string>"));
-    assert!(body.contains(&path_string(&home.join(".config/sagemcom/daemon.toml"))));
+    assert!(body.contains(&path_string(&home.join(".config/sagemcom/config.toml"))));
     assert!(body.contains("<key>RunAtLoad</key>"));
     assert!(body.contains("<key>KeepAlive</key>"));
     assert!(body.contains("<key>Umask</key>"));
@@ -450,7 +450,7 @@ fn service_unit_renders_every_key() -> Result<(), Box<dyn Error>> {
     assert!(body.contains("Wants=network-online.target"));
     assert!(body.contains("Type=simple"));
     assert!(body.contains(
-        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/config.toml\""
     ));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("RestartSec=10"));
@@ -478,7 +478,7 @@ fn service_unit_uses_percent_h_for_the_default_config() -> Result<(), Box<dyn Er
 
     // Assert
     assert!(body.contains(
-        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/config.toml\""
     ));
     Ok(())
 }
@@ -595,7 +595,7 @@ fn assert_unit_keys(body: &str) {
     assert!(body.contains("Wants=network-online.target"));
     assert!(body.contains("Type=simple"));
     assert!(body.contains(
-        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
+        "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/config.toml\""
     ));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("RestartSec=10"));
@@ -608,7 +608,7 @@ fn assert_unit_keys(body: &str) {
 fn daemon_templates_match_the_goldens() -> Result<(), Box<dyn Error>> {
     // The goldens render fixed inputs: the binary
     // `/opt/sagemcom/bin/sagemcom-daemon`, the home `/Users/operator`, the
-    // config `/Users/operator/.config/sagemcom/daemon.toml`, and the standard
+    // config `/Users/operator/.config/sagemcom/config.toml`, and the standard
     // error log `/Users/operator/Library/Logs/sagemcom-daemon.err.log`.
     // Arrange
     let env = golden_env();
@@ -642,7 +642,7 @@ fn daemon_template_changed_path_fails() -> Result<(), Box<dyn Error>> {
     // Assert
     assert_ne!(unit, UNIT_GOLDEN);
     assert!(unit.contains(
-        "ExecStart=\"/usr/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/daemon.toml\""
+        "ExecStart=\"/usr/bin/sagemcom-daemon\" --config \"%h/.config/sagemcom/config.toml\""
     ));
     Ok(())
 }
@@ -747,7 +747,7 @@ fn service_install_prints_the_enable_command_on_linux() -> Result<(), Box<dyn Er
         "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon"
     );
     let body = fs::read_to_string(&report.target)?;
-    let config = xdg.join("sagemcom/daemon.toml");
+    let config = xdg.join("sagemcom/config.toml");
     let exec = format!(
         "ExecStart=\"/opt/sagemcom/bin/sagemcom-daemon\" --config \"{}\"",
         config.display()
@@ -943,7 +943,7 @@ fn service_uninstall_leaves_config_and_logs() -> Result<(), Box<dyn Error>> {
         default_paths(Path::new("/bin/sagemcom-daemon")),
         &env,
     )?;
-    let config = home.join(".config/sagemcom/daemon.toml");
+    let config = home.join(".config/sagemcom/config.toml");
     let log = home.join("Library/Logs/sagemcom-daemon.log");
     fs::create_dir_all(config.parent().expect("the config path has a parent"))?;
     fs::create_dir_all(log.parent().expect("the log path has a parent"))?;

@@ -31,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
+use sagemcom_config::Config;
 use sagemcom_config::paths::MAX_SOCKET_PATH;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -523,7 +524,8 @@ pub async fn serve(
 fn router(owner: u32, shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/v1/status", get(get_status))
-        .route("/v1/config", get(get_config).put(put_config))
+        .route("/v1/config", get(get_config))
+        .route("/v1/reload", post(post_reload))
         .route("/v1/check", post(post_check))
         .route("/v1/reboot", post(post_reboot))
         .route("/v1/stop", post(post_stop))
@@ -536,52 +538,91 @@ async fn get_status(State(shared): State<Arc<Shared>>) -> Json<Value> {
     Json(status_body(&shared.status_snapshot()))
 }
 
-/// Answer `GET /v1/config` with the effective configuration.
-async fn get_config(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
-    let config = shared.config();
-    serde_json::to_value(&config).map(Json).map_err(|error| {
-        ApiFailure::internal(format!("cannot render the effective config: {error}"))
+/// Answer `GET /v1/config` with the redacted effective configuration.
+async fn get_config(State(shared): State<Arc<Shared>>) -> Json<Value> {
+    Json(config_view(&shared.config()))
+}
+
+/// Build the redacted `GET /v1/config` view of one configuration.
+///
+/// The password is replaced by `***`. The view is built field by field, so no
+/// code path can serialize [`Config`] and leak the secret.
+pub(crate) fn config_view(config: &Config) -> Value {
+    json!({
+        "schema_version": config.schema_version,
+        "modem": {
+            "host": config.modem.host,
+            "port": config.modem.port,
+            "user": config.modem.user,
+            "password": "***",
+            "protocol": config.modem.protocol,
+        },
+        "connection": {
+            "timeout_secs": config.connection.timeout_secs,
+            "min_request_interval_ms": config.connection.min_request_interval_ms,
+            "ca_cert": config.connection.ca_cert,
+            "verify_tls": config.connection.verify_tls,
+            "saltrouter_compat": config.connection.saltrouter_compat,
+        },
+        "output": {
+            "format": config.output.format,
+        },
+        "daemon": {
+            "interval_secs": config.daemon.interval_secs,
+            "probe_timeout_secs": config.daemon.probe_timeout_secs,
+            "failure_threshold": config.daemon.failure_threshold,
+            "reboot_cooldown_secs": config.daemon.reboot_cooldown_secs,
+            "max_reboots_per_run": config.daemon.max_reboots_per_run,
+            "stuck_modem_cooldown_secs": config.daemon.stuck_modem_cooldown_secs,
+            "scheduled_reboot_secs": config.daemon.scheduled_reboot_secs,
+            "scheduled_reboot_weekday": config.daemon.scheduled_reboot_weekday,
+            "scheduled_reboot_time": config.daemon.scheduled_reboot_time,
+            "schedule_timezone": config.daemon.schedule_timezone,
+            "interface": config.daemon.interface,
+            "require_local_network_grant": config.daemon.require_local_network_grant,
+        },
+        "probes": {
+            "sites": config.probes.sites,
+        },
+        "control": {
+            "socket_path": config.control.socket_path,
+        },
+        "logging": {
+            "file": config.logging.file,
+            "filter": config.logging.filter,
+            "max_bytes": config.logging.max_bytes,
+            "max_files": config.logging.max_files,
+        },
     })
 }
 
-/// Apply one partial configuration patch, then persist and swap it in.
+/// Re-read the configuration file and swap the live configuration in.
 ///
-/// The merge and the whole-configuration validation happen before the write,
-/// and the live configuration changes only after the write succeeds, so a
-/// rejected patch leaves both the file and the running daemon untouched. One
-/// `config_lock` serialises concurrent PUTs, so the second update merges onto
-/// the first one's result instead of overwriting it. The blocking merge,
-/// validation and persist run on the blocking pool.
-async fn put_config(
-    State(shared): State<Arc<Shared>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiFailure> {
-    let Json(value) = body.map_err(|rejection| rejection_failure(&rejection))?;
-    let patch = config::parse_patch(&value)?;
+/// The body is ignored: the file is the only writer path. The read, parse and
+/// validation run on the blocking pool, and the live configuration changes only
+/// after the new file loads, so a rejected reload leaves the running daemon
+/// untouched. The response names the fields that need a restart; every other
+/// change applies live because the loop re-reads the configuration.
+async fn post_reload(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
     let _guard = shared.config_lock().lock().await;
-    let current = shared.config();
-    let config_path = shared.config_path().to_path_buf();
-    let (update, changed) = tokio::task::spawn_blocking(move || {
-        let update = config::update_from_patch(&current, &patch).map_err(ApiFailure::from)?;
-        if config_path.as_os_str().is_empty() {
-            return Err(ApiFailure::internal("the daemon has no configuration path"));
-        }
-        config::persist(&config_path, &update.config)
-            .map_err(|error| ApiFailure::internal(error.to_string()))?;
-        let changed = config::changed_fields(&current, &update.config);
-        Ok((update, changed))
-    })
-    .await
-    .map_err(|error| ApiFailure::internal(format!("the config update task failed: {error}")))??;
-    shared.replace_config(update.config.clone());
-    let fields = changed.join(",");
-    tracing::info!(fields = %fields, "the configuration was updated");
-    let rendered = serde_json::to_value(&update.config).map_err(|error| {
-        ApiFailure::internal(format!("cannot render the effective config: {error}"))
-    })?;
+    let path = shared.config_path().to_path_buf();
+    if path.as_os_str().is_empty() {
+        return Err(ApiFailure::internal("the daemon has no configuration path"));
+    }
+    let previous = shared.config();
+    let updated =
+        tokio::task::spawn_blocking(move || config::reload_config(&path, &config::process_env))
+            .await
+            .map_err(|error| {
+                ApiFailure::internal(format!("the config reload task failed: {error}"))
+            })??;
+    let restart = config::restart_required(&previous, &updated);
+    shared.replace_config(updated.clone());
+    let fields = restart.join(",");
+    tracing::info!(fields = %fields, "the configuration was reloaded");
     Ok(Json(json!({
-        "config": rendered,
-        "restart_required": update.restart_required,
+        "config": config_view(&updated),
+        "restart_required": restart,
     })))
 }
 
@@ -900,12 +941,9 @@ impl ApiFailure {
     }
 }
 
-impl From<config::PatchError> for ApiFailure {
-    fn from(error: config::PatchError) -> Self {
-        Self::Validation {
-            message: error.message,
-            field: error.field,
-        }
+impl From<config::ConfigError> for ApiFailure {
+    fn from(error: config::ConfigError) -> Self {
+        Self::validation(error.to_string(), None)
     }
 }
 

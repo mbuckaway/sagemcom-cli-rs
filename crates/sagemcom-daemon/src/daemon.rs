@@ -2,9 +2,10 @@
 
 //! Run the daemon startup and the monitor loop.
 //!
-//! [`run`] loads the strict configuration, loads the password, builds the API
-//! client, binds the control socket, starts the control server and runs one
-//! cycle per interval through the shared runtime in [`crate::state`]. The loop
+//! [`run`] loads the one `config.toml`, takes its password, installs the log
+//! subscriber, builds the API client, binds the control socket, starts the
+//! control server and runs one cycle per interval through the shared runtime in
+//! [`crate::state`]. The loop
 //! re-logs in after an auth or session error and logs out inside the shutdown
 //! deadline (`DESIGN.md` §10.6-§10.7). A bind failure exits 2 before the loop
 //! starts.
@@ -15,17 +16,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sagemcom_api::{
-    ApiError, ApiMode, Client, ClientConfig, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod,
-    RandNonceSource, ReqwestTransport,
+    ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
 };
 use sagemcom_config::paths::Platform;
-use secrecy::{ExposeSecret, SecretString};
+use sagemcom_config::{Config, Protocol};
+use secrecy::ExposeSecret;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::{LoginFailure, ModemClient, classify_login_error};
-use crate::config::{self, DaemonConfig};
+use crate::config::{self, Prepared};
 use crate::control;
 use crate::logging;
 use crate::probes::{Probes, RealProbes};
@@ -45,16 +46,6 @@ const MIN_INTERVAL_SECS: u64 = 1;
 const MAX_INTERVAL_SECS: u64 = 86_400;
 /// Hold the clamped fallback interval of [`next_deadline`].
 const MAX_INTERVAL: Duration = Duration::from_secs(MAX_INTERVAL_SECS);
-
-/// Hold the loaded startup inputs.
-struct Prepared {
-    /// Hold the validated configuration.
-    config: DaemonConfig,
-    /// Hold the password until the client settings copy it.
-    password: SecretString,
-    /// Hold the resolved configuration path that the control plane persists.
-    path: PathBuf,
-}
 
 /// Report whether startup may continue or must stop.
 enum PreparedOutcome {
@@ -90,7 +81,7 @@ impl Daemon {
     pub fn new<C: ModemClient + 'static, P: Probes + Sync + 'static>(
         client: C,
         probes: P,
-        config: DaemonConfig,
+        config: Config,
         shutdown: watch::Sender<bool>,
     ) -> Self {
         Self::with_config_path(client, probes, config, PathBuf::new(), shutdown)
@@ -105,7 +96,7 @@ impl Daemon {
     pub fn with_config_path<C: ModemClient + 'static, P: Probes + Sync + 'static>(
         client: C,
         probes: P,
-        config: DaemonConfig,
+        config: Config,
         config_path: PathBuf,
         shutdown: watch::Sender<bool>,
     ) -> Self {
@@ -171,67 +162,45 @@ impl Daemon {
     }
 }
 
-/// Load and validate the configuration, then load the password.
+/// Load and validate the one configuration file, then take its password.
 fn prepare(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<PreparedOutcome> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-    };
-    let loaded = match config::load_config(&path) {
-        Ok(loaded) => loaded,
+    match config::prepare(cli.config.as_deref(), context.env) {
+        Ok(prepared) => Ok(PreparedOutcome::Ready(Box::new(prepared))),
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
-            return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-        }
-    };
-    if loaded.used_defaults {
-        writeln!(
-            context.stderr,
-            "warning: {} not found; using the built-in defaults",
-            path.display()
-        )?;
-    }
-    if let Err(error) = loaded.config.validate() {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-    }
-    match config::load_secret(context.env, cli.env_file.as_deref()) {
-        Ok(password) => Ok(PreparedOutcome::Ready(Box::new(Prepared {
-            config: loaded.config,
-            password,
-            path,
-        }))),
-        Err(error) => {
-            writeln!(context.stderr, "error: {error}")?;
-            Ok(PreparedOutcome::Exit(ExitStatus::Authentication))
+            Ok(PreparedOutcome::Exit(ExitStatus::Config))
         }
     }
 }
 
 /// Build the API client settings from the daemon configuration and password.
-fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
+fn client_config(config: &Config, password: &str) -> ClientConfig {
     ClientConfig {
         host: format!("{}:{}", config.modem.host, config.modem.port),
         user: config.modem.user.clone(),
         password: password.to_owned(),
-        saltrouter_compat: false,
+        saltrouter_compat: config.connection.saltrouter_compat,
         authentication_method: EncryptionMethod::Sha512,
-        api_mode: ApiMode::Auto,
-        min_request_interval: u64::try_from(config.daemon.api_min_interval_ms)
-            .map_or(DEFAULT_MIN_REQUEST_INTERVAL, Duration::from_millis),
+        api_mode: api_mode(config.modem.protocol),
+        min_request_interval: Duration::from_millis(config.connection.min_request_interval_ms),
+    }
+}
+
+/// Map one configured protocol to the API client mode.
+fn api_mode(protocol: Protocol) -> ApiMode {
+    match protocol {
+        Protocol::Legacy => ApiMode::Legacy,
+        Protocol::Rest => ApiMode::Rest,
+        Protocol::Auto => ApiMode::Auto,
     }
 }
 
 /// Return the log path that startup reports.
 ///
-/// The process sink resolves the same path from the flag, the environment and
-/// the platform default, so the startup summary names the file that is really
-/// written, not only an explicit `--log-file`.
-fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    logging::resolve_log_path(cli.log_file.as_deref(), env, Platform::current())
+/// The sink resolves the same path from the configuration and the platform
+/// default, so the startup summary names the file that is really written.
+fn resolve_log_file(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    logging::resolve_log_path(&config.logging, env, Platform::current())
 }
 
 /// Log the startup fields that are safe to share.
@@ -241,12 +210,12 @@ fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<P
 )]
 fn log_startup(
     settings: &ClientConfig,
-    config: &DaemonConfig,
+    config: &Config,
     interval: Duration,
     log_file: Option<&Path>,
 ) {
     let log_file = log_file.map_or_else(|| "none".to_owned(), |path| path.display().to_string());
-    let socket_path = config.control.socket_path.display().to_string();
+    let socket_path = config.control.socket_path.clone();
     tracing::info!(
         host = %settings.host,
         user = %settings.user,
@@ -271,6 +240,7 @@ const fn shutdown_reason(status: ExitStatus) -> &'static str {
         ExitStatus::Usage => "usage",
         ExitStatus::Authentication => "relogin_limit",
         ExitStatus::Network => "network",
+        ExitStatus::Config => "config",
     }
 }
 
@@ -284,7 +254,7 @@ fn log_shutdown(shared: &Shared, reason: &str) {
 }
 
 /// Return the cycle interval, kept positive for a directly built daemon.
-fn interval_from(config: &DaemonConfig) -> Duration {
+fn interval_from(config: &Config) -> Duration {
     let secs = u64::try_from(config.daemon.interval_secs).unwrap_or(MIN_INTERVAL_SECS);
     Duration::from_secs(secs.max(MIN_INTERVAL_SECS))
 }
@@ -641,6 +611,9 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         PreparedOutcome::Ready(prepared) => *prepared,
         PreparedOutcome::Exit(status) => return Ok(status),
     };
+    // Install the subscriber only after the configuration loads, so a config
+    // error goes to stderr where launchd and systemd capture it.
+    logging::install(&prepared.config, context.env);
     let transport = match ReqwestTransport::new() {
         Ok(transport) => transport,
         Err(error) => {
@@ -656,9 +629,9 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         &settings,
         &prepared.config,
         interval_from(&prepared.config),
-        resolve_log_file(cli, context.env).as_deref(),
+        resolve_log_file(&prepared.config, context.env).as_deref(),
     );
-    let socket_path = prepared.config.control.socket_path.clone();
+    let socket_path = PathBuf::from(&prepared.config.control.socket_path);
     let client = Client::new(transport, settings, RandNonceSource);
     let (shutdown, _receiver) = watch::channel(false);
     // Hold one receiver from the first moment, so a signal that arrives before

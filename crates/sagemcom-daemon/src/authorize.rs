@@ -69,9 +69,6 @@ pub(crate) enum AuthorizeOutcome {
 /// Report a failed authorization setup.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AuthorizeError {
-    /// Report that no configuration path can be resolved.
-    #[error("cannot resolve the config path: set --config or HOME")]
-    ConfigPath,
     /// Report a configuration that cannot be loaded or validated.
     #[error("cannot load the configuration: {message}")]
     Config {
@@ -115,7 +112,8 @@ impl AuthorizeError {
     #[must_use]
     pub(crate) fn status(&self) -> ExitStatus {
         match self {
-            Self::ConfigPath | Self::Config { .. } | Self::Path { .. } => ExitStatus::Usage,
+            Self::Config { .. } => ExitStatus::Config,
+            Self::Path { .. } => ExitStatus::Usage,
             Self::CreateDir { .. } | Self::Write { .. } | Self::Remove { .. } => {
                 ExitStatus::Failure
             }
@@ -214,33 +212,22 @@ pub fn run(
 
 /// Run the hidden mode with an injected probe and clock.
 fn run_with(cli: &Cli, context: &mut RunContext<'_>, grant: &Grant<'_>) -> io::Result<ExitStatus> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(ExitStatus::Usage);
-    };
-    let loaded = match config::load_config(&path) {
-        Ok(loaded) => loaded,
+    let prepared = match config::prepare(cli.config.as_deref(), context.env) {
+        Ok(prepared) => prepared,
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
-            return Ok(ExitStatus::Usage);
+            return Ok(ExitStatus::Config);
         }
     };
-    if let Err(error) = loaded.config.validate() {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(ExitStatus::Usage);
-    }
-    let data_dir = data_directory(&loaded.config.control.socket_path);
+    let data_dir = data_directory(Path::new(&prepared.config.control.socket_path));
     if let Err(error) = ensure_data_dir(&data_dir) {
         writeln!(context.stderr, "error: {error}")?;
         return Ok(error.status());
     }
     let target = ProbeTarget {
-        host: &loaded.config.modem.host,
-        port: modem_port(loaded.config.modem.port),
-        timeout: probe_timeout(loaded.config.daemon.probe_timeout_secs),
+        host: &prepared.config.modem.host,
+        port: prepared.config.modem.port,
+        timeout: probe_timeout(prepared.config.daemon.probe_timeout_secs),
     };
     match await_grant(&target, grant) {
         GrantOutcome::Granted => write_granted(&data_dir, context, grant),
@@ -308,15 +295,10 @@ fn subcommand_with(
     let Some(bundle) = crate::service::resolve_bundle(inputs.exe, inputs.env) else {
         return Ok(AuthorizeOutcome::NoBundle);
     };
-    let Some(config_path) = config::resolve_config_path(inputs.config, inputs.env) else {
-        return Err(AuthorizeError::ConfigPath);
-    };
-    let loaded = config::load_config(&config_path).map_err(|error| config_error(&error))?;
-    loaded
-        .config
-        .validate()
-        .map_err(|error| config_error(&error))?;
-    let data_dir = data_directory(&loaded.config.control.socket_path);
+    let prepared =
+        config::prepare(inputs.config, inputs.env).map_err(|error| config_error(&error))?;
+    let config_path = prepared.path;
+    let data_dir = data_directory(Path::new(&prepared.config.control.socket_path));
     // Drop a stale marker so only the app that this command launches can grant.
     remove_marker(&data_dir)?;
     let config_path =
@@ -438,15 +420,9 @@ fn unix_now() -> i64 {
         })
 }
 
-/// Return the configured modem port.
-fn modem_port(port: i64) -> u16 {
-    // `DaemonConfig::validate` bounds the port to 1..=65535.
-    u16::try_from(port).unwrap_or_default()
-}
-
 /// Return the configured probe timeout.
 fn probe_timeout(secs: i64) -> Duration {
-    // `DaemonConfig::validate` requires a positive value.
+    // The configuration validation requires a positive value.
     Duration::from_secs(u64::try_from(secs).unwrap_or(1))
 }
 

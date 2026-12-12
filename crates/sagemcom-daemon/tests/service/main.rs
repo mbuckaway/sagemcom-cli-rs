@@ -105,7 +105,7 @@ fn template_name() -> &'static str {
 /// Assert the rendered plist keys from `CI-AND-RELEASE.md` §7.2.
 #[cfg(target_os = "macos")]
 fn assert_keys(body: &str, home: &Path) {
-    let config = home.join("xdg/sagemcom/daemon.toml");
+    let config = home.join("xdg/sagemcom/config.toml");
     assert!(body.contains("<key>Label</key>"));
     assert!(body.contains("<key>ProgramArguments</key>"));
     assert!(body.contains(config.to_string_lossy().as_ref()));
@@ -120,7 +120,7 @@ fn assert_keys(body: &str, home: &Path) {
 /// Assert the rendered unit keys from `CI-AND-RELEASE.md` §7.3.
 #[cfg(not(target_os = "macos"))]
 fn assert_keys(body: &str, home: &Path) {
-    let config = home.join("xdg/sagemcom/daemon.toml");
+    let config = home.join("xdg/sagemcom/config.toml");
     assert!(body.contains("Description=sagemcom modem connectivity monitor"));
     assert!(body.contains("After=network-online.target"));
     assert!(body.contains("Wants=network-online.target"));
@@ -176,7 +176,7 @@ fn daemon_install_render() -> Result<(), Box<dyn Error>> {
     assert!(stdout.contains(enable_fragment()));
     let body = fs::read_to_string(target(&home))?;
     let binary = fs::canonicalize(env!("CARGO_BIN_EXE_sagemcom-daemon"))?;
-    let config = home.join("xdg/sagemcom/daemon.toml");
+    let config = home.join("xdg/sagemcom/config.toml");
     assert_keys(&body, &home);
     assert_exec(&body, &binary, &config);
     assert!(!body.contains("SAGEMCOM_PASSWORD"));
@@ -192,7 +192,7 @@ fn daemon_uninstall() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let (home, bin) = setup(&dir)?;
-    let config = home.join("xdg/sagemcom/daemon.toml");
+    let config = home.join("xdg/sagemcom/config.toml");
     let log = home.join("sagemcom-daemon.log");
     fs::create_dir_all(config.parent().expect("the config path has a parent"))?;
     fs::write(&config, "[modem]\nhost = \"192.168.1.1\"\n")?;

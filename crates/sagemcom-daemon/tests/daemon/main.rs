@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use sagemcom_config::Config;
 use sagemcom_daemon::cli::ExitStatus;
 use sagemcom_daemon::client::ModemClient;
-use sagemcom_daemon::config::DaemonConfig;
 use sagemcom_daemon::daemon::Daemon;
 use sagemcom_daemon::probes::{LinkStatus, ProbeError, Probes};
 use sagemcom_daemon::state::RebootReason;
@@ -194,8 +194,8 @@ fn probes(plan: ProbePlan) -> (FakeProbes, Arc<Mutex<ProbeCounts>>) {
 }
 
 /// Build a valid configuration with a one-second interval.
-fn config(failure_threshold: i64, cooldown_secs: i64, max_reboots: i64) -> DaemonConfig {
-    let mut config = DaemonConfig::default();
+fn config(failure_threshold: i64, cooldown_secs: i64, max_reboots: i64) -> Config {
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     config.daemon.failure_threshold = failure_threshold;
     config.daemon.reboot_cooldown_secs = cooldown_secs;
@@ -205,7 +205,7 @@ fn config(failure_threshold: i64, cooldown_secs: i64, max_reboots: i64) -> Daemo
 }
 
 /// Build a configuration whose periodic timer is armed.
-fn scheduled_config(scheduled_reboot_secs: i64, max_reboots: i64) -> DaemonConfig {
+fn scheduled_config(scheduled_reboot_secs: i64, max_reboots: i64) -> Config {
     let mut config = config(5, 1_800, max_reboots);
     config.daemon.scheduled_reboot_secs = scheduled_reboot_secs;
     config

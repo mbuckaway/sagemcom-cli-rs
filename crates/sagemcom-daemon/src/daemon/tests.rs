@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
-use sagemcom_api::{ApiError, BoxFuture, DEFAULT_MIN_REQUEST_INTERVAL, WanStats, WanStatus};
+use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use sagemcom_config::{Config, HiddenString, template};
 use secrecy::ExposeSecret;
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -24,7 +25,6 @@ use super::{
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
-use crate::config::DaemonConfig;
 use crate::policy::{Decision, decide};
 use crate::probes::{LinkStatus, ProbeError, Probes};
 use crate::state::{CycleOrigin, Shared, StepState, policy_config};
@@ -239,8 +239,8 @@ fn probe_counts(record: &Mutex<ProbeRecord>) -> (u32, u32, u32) {
 }
 
 /// Build a valid configuration with a one-second interval.
-fn config() -> DaemonConfig {
-    let mut config = DaemonConfig::default();
+fn config() -> Config {
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
     config
@@ -1073,10 +1073,10 @@ fn test_daemon_tick_interval_negative_uses_one_second() {
 }
 
 #[test]
-fn test_daemon_client_config_maps_api_min_interval() {
+fn test_daemon_client_config_maps_min_request_interval() {
     // Arrange
     let mut config = config();
-    config.daemon.api_min_interval_ms = 750;
+    config.connection.min_request_interval_ms = 750;
 
     // Act
     let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
@@ -1086,10 +1086,10 @@ fn test_daemon_client_config_maps_api_min_interval() {
 }
 
 #[test]
-fn test_daemon_client_config_maps_zero_api_min_interval() {
+fn test_daemon_client_config_maps_zero_min_request_interval() {
     // Arrange
     let mut config = config();
-    config.daemon.api_min_interval_ms = 0;
+    config.connection.min_request_interval_ms = 0;
 
     // Act
     let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
@@ -1099,16 +1099,16 @@ fn test_daemon_client_config_maps_zero_api_min_interval() {
 }
 
 #[test]
-fn test_daemon_client_config_negative_api_min_interval_uses_the_api_default() {
-    // Arrange — an unvalidated configuration holds a negative millisecond value.
+fn test_daemon_client_config_maps_the_protocol() {
+    // Arrange
     let mut config = config();
-    config.daemon.api_min_interval_ms = -1;
+    config.modem.protocol = sagemcom_config::Protocol::Rest;
 
     // Act
     let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
 
-    // Assert — the conversion falls back to the API default.
-    assert_eq!(settings.min_request_interval, DEFAULT_MIN_REQUEST_INTERVAL);
+    // Assert
+    assert_eq!(settings.api_mode, sagemcom_api::ApiMode::Rest);
 }
 
 #[test]
@@ -1182,18 +1182,17 @@ fn test_daemon_startup_logs_operational_fields() {
 
 #[test]
 fn test_daemon_startup_logs_the_resolved_log_file() {
-    // Arrange — the log file comes from the environment, not the flag.
+    // Arrange — the log file comes from `[logging] file`.
     let (capture, _guard) = capture_logs();
-    let settings = client_config(&config(), "unused"); // gitleaks:allow - test-only fake credential
-    let env =
-        |key: &str| (key == crate::logging::LOG_FILE_ENV).then(|| "/tmp/from-env.log".to_owned());
-    let cli = Cli::try_parse_from(["sagemcom-daemon"]).expect("the default arguments parse");
+    let mut config = config();
+    config.logging.file = "/tmp/from-config.log".to_owned();
+    let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
 
     // Act
-    let log_file = resolve_log_file(&cli, &env);
+    let log_file = resolve_log_file(&config, &no_env);
     log_startup(
         &settings,
-        &config(),
+        &config,
         Duration::from_secs(60),
         log_file.as_deref(),
     );
@@ -1201,7 +1200,7 @@ fn test_daemon_startup_logs_the_resolved_log_file() {
     // Assert — the summary names the resolved file, not `none`.
     let text = capture.text();
     assert!(
-        text.contains("log_file=/tmp/from-env.log"),
+        text.contains("log_file=/tmp/from-config.log"),
         "the startup log must name the resolved log file: {text}"
     );
 }
@@ -1248,12 +1247,20 @@ fn test_daemon_shutdown_reason_maps_each_status() {
         shutdown_reason(ExitStatus::Usage),
         shutdown_reason(ExitStatus::Authentication),
         shutdown_reason(ExitStatus::Network),
+        shutdown_reason(ExitStatus::Config),
     );
 
     // Assert — each status maps to its documented reason.
     assert_eq!(
         reasons,
-        ("shutdown", "failure", "usage", "relogin_limit", "network")
+        (
+            "shutdown",
+            "failure",
+            "usage",
+            "relogin_limit",
+            "network",
+            "config"
+        )
     );
 }
 
@@ -1330,21 +1337,24 @@ fn startup_cli(config: &Path) -> Cli {
     .expect("the startup arguments parse")
 }
 
-/// Write one `daemon.toml` and return its path.
-fn write_config(dir: &Path, body: &str) -> Result<PathBuf, io::Error> {
-    let path = dir.join("daemon.toml");
-    fs::write(&path, body)?;
-    Ok(path)
-}
-
-/// Build a configuration body that passes validation for one private dir.
-fn valid_body(dir: &Path) -> String {
+/// Build a valid configuration that names a socket in the temporary directory.
+fn valid_config(dir: &Path) -> Config {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
         .expect("make the temporary directory private");
-    format!(
-        "[modem]\nhost = \"192.168.1.1\"\n[control]\nsocket_path = \"{}\"\n",
-        dir.join("daemon.sock").display()
-    )
+    let mut config = Config::default();
+    config.modem.host = "192.168.1.1".to_owned();
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("hunter2");
+    config.control.socket_path = dir.join("daemon.sock").to_string_lossy().into_owned();
+    config
+}
+
+/// Write one configuration with mode 0600 and return its path.
+fn write_config(dir: &Path, config: &Config) -> Result<PathBuf, io::Error> {
+    let path = dir.join("config.toml");
+    fs::write(&path, template::render(config))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
 }
 
 /// Run the startup prelude and capture the standard error text.
@@ -1366,7 +1376,7 @@ fn prepare_with(
 }
 
 #[test]
-fn test_daemon_startup_unresolvable_config_path_exits_two() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_unresolvable_config_path_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let cli = Cli::try_parse_from(["sagemcom-daemon"])?;
 
@@ -1377,16 +1387,18 @@ fn test_daemon_startup_unresolvable_config_path_exits_two() -> Result<(), Box<dy
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert!(stderr.contains("--config"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_daemon_startup_invalid_port_exits_two() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_invalid_port_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
-    let path = write_config(dir.path(), "[modem]\nhost = \"192.168.1.1\"\nport = 0\n")?;
+    let mut config = valid_config(dir.path());
+    config.modem.port = 0;
+    let path = write_config(dir.path(), &config)?;
 
     // Act
     let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
@@ -1395,13 +1407,13 @@ fn test_daemon_startup_invalid_port_exits_two() -> Result<(), Box<dyn Error>> {
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert!(stderr.contains("modem.port"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_daemon_startup_missing_config_file_warns_and_exits_two() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_missing_config_file_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join("absent.toml");
@@ -1413,14 +1425,17 @@ fn test_daemon_startup_missing_config_file_warns_and_exits_two() -> Result<(), B
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Usage);
-    assert!(stderr.contains("not found"), "stderr: {stderr}");
-    assert!(stderr.contains("sagemcom-daemon init"), "stderr: {stderr}");
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("does not exist"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("sagemcom config set modem.host"),
+        "stderr: {stderr}"
+    );
     Ok(())
 }
 
 #[test]
-fn test_daemon_startup_unreadable_config_exits_two() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_unreadable_config_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
 
@@ -1431,16 +1446,19 @@ fn test_daemon_startup_unreadable_config_exits_two() -> Result<(), Box<dyn Error
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Usage);
-    assert!(stderr.contains("cannot read"), "stderr: {stderr}");
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("is not a regular file"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_daemon_startup_unknown_key_exits_two() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_unknown_key_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
-    let path = write_config(dir.path(), "[daemon]\nbogus = 1\n")?;
+    let body = format!("{}bogus = 1\n", template::render(&valid_config(dir.path())));
+    let path = dir.path().join("config.toml");
+    fs::write(&path, body)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
     // Act
     let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
@@ -1449,16 +1467,17 @@ fn test_daemon_startup_unknown_key_exits_two() -> Result<(), Box<dyn Error>> {
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Usage);
-    assert!(stderr.contains("cannot parse"), "stderr: {stderr}");
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("logging.bogus"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_daemon_startup_missing_secret_exits_three() -> Result<(), Box<dyn Error>> {
+fn test_daemon_startup_loose_config_exits_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
-    let path = write_config(dir.path(), &valid_body(dir.path()))?;
+    let path = write_config(dir.path(), &valid_config(dir.path()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
 
     // Act
     let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
@@ -1467,8 +1486,8 @@ fn test_daemon_startup_missing_secret_exits_three() -> Result<(), Box<dyn Error>
     let PreparedOutcome::Exit(status) = outcome else {
         panic!("the prelude must stop");
     };
-    assert_eq!(status, ExitStatus::Authentication);
-    assert!(stderr.contains("no password"), "stderr: {stderr}");
+    assert_eq!(status, ExitStatus::Config, "stderr: {stderr}");
+    assert!(stderr.contains("chmod 600"), "stderr: {stderr}");
     Ok(())
 }
 
@@ -1476,14 +1495,10 @@ fn test_daemon_startup_missing_secret_exits_three() -> Result<(), Box<dyn Error>
 fn test_daemon_startup_valid_inputs_prepare_ready() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
-    let path = write_config(dir.path(), &valid_body(dir.path()))?;
-    let env = |name: &str| match name {
-        "SAGEMCOM_PASSWORD" => Some("hunter2".to_owned()),
-        _ => None,
-    };
+    let path = write_config(dir.path(), &valid_config(dir.path()))?;
 
     // Act
-    let (outcome, stderr) = prepare_with(&startup_cli(&path), &env)?;
+    let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
 
     // Assert
     let PreparedOutcome::Ready(prepared) = outcome else {
@@ -1492,90 +1507,6 @@ fn test_daemon_startup_valid_inputs_prepare_ready() -> Result<(), Box<dyn Error>
     assert_eq!(prepared.config.modem.host, "192.168.1.1");
     assert_eq!(prepared.password.expose_secret(), "hunter2");
     assert_eq!(stderr, "");
-    Ok(())
-}
-
-#[test]
-fn test_daemon_startup_reads_env_file() -> Result<(), Box<dyn Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let path = write_config(dir.path(), &valid_body(dir.path()))?;
-    let env_file = dir.path().join(".env");
-    fs::write(&env_file, "SAGEMCOM_PASSWORD=from-file\n")?;
-    fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600))?;
-    let cli = Cli::try_parse_from([
-        "sagemcom-daemon",
-        "--config",
-        path.to_str().expect("the temporary path is UTF-8"),
-        "--env-file",
-        env_file.to_str().expect("the temporary path is UTF-8"),
-    ])?;
-
-    // Act
-    let (outcome, _) = prepare_with(&cli, &no_env)?;
-
-    // Assert
-    let PreparedOutcome::Ready(prepared) = outcome else {
-        panic!("the prelude must be ready");
-    };
-    assert_eq!(prepared.password.expose_secret(), "from-file");
-    Ok(())
-}
-
-#[test]
-fn test_daemon_startup_loose_env_file_exits_three() -> Result<(), Box<dyn Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let path = write_config(dir.path(), &valid_body(dir.path()))?;
-    let env_file = dir.path().join(".env");
-    fs::write(&env_file, "SAGEMCOM_PASSWORD=from-file\n")?;
-    fs::set_permissions(&env_file, fs::Permissions::from_mode(0o644))?;
-    let cli = Cli::try_parse_from([
-        "sagemcom-daemon",
-        "--config",
-        path.to_str().expect("the temporary path is UTF-8"),
-        "--env-file",
-        env_file.to_str().expect("the temporary path is UTF-8"),
-    ])?;
-
-    // Act
-    let (outcome, stderr) = prepare_with(&cli, &no_env)?;
-
-    // Assert
-    let PreparedOutcome::Exit(status) = outcome else {
-        panic!("the prelude must stop");
-    };
-    assert_eq!(status, ExitStatus::Authentication, "stderr: {stderr}");
-    assert!(stderr.contains("chmod 600"), "stderr: {stderr}");
-    Ok(())
-}
-
-#[test]
-fn test_daemon_startup_missing_explicit_env_file_exits_three() -> Result<(), Box<dyn Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let path = write_config(dir.path(), &valid_body(dir.path()))?;
-    let env_file = dir.path().join("absent.env");
-    let cli = Cli::try_parse_from([
-        "sagemcom-daemon",
-        "--config",
-        path.to_str().expect("the temporary path is UTF-8"),
-        "--env-file",
-        env_file.to_str().expect("the temporary path is UTF-8"),
-    ])?;
-
-    // Act
-    let (outcome, stderr) = prepare_with(&cli, &no_env)?;
-
-    // Assert
-    let PreparedOutcome::Exit(status) = outcome else {
-        panic!("the prelude must stop");
-    };
-    assert_eq!(status, ExitStatus::Authentication, "stderr: {stderr}");
-    assert!(
-        stderr.contains("cannot read the env file"),
-        "stderr: {stderr}"
-    );
     Ok(())
 }
 
@@ -1629,7 +1560,7 @@ async fn test_daemon_allows_agent_with_allow_variable() -> Result<(), Box<dyn Er
     let (status, stderr) = run_with(&cli, &env).await?;
 
     // Assert — startup continues to the config path, which is unresolved.
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert!(stderr.contains("--config"), "stderr: {stderr}");
     Ok(())
 }
@@ -1645,7 +1576,7 @@ fn fake_probes() -> (FakeProbes, Arc<Mutex<ProbeRecord>>) {
 }
 
 /// Build one shared runtime from a recording client and a fake probe set.
-fn shared_with(client: RecordingClient, probes: FakeProbes, config: DaemonConfig) -> Shared {
+fn shared_with(client: RecordingClient, probes: FakeProbes, config: Config) -> Shared {
     let (shutdown, _receiver) = watch::channel(false);
     Shared::new(
         Box::new(client),

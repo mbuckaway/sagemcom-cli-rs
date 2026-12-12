@@ -20,8 +20,9 @@ use super::{
     StepError, StepState, Steps, WanState, api_unresponsive, policy_config, rfc3339,
     scheduled_deadline, status_body, wan_outcome, warn_utc_fallback,
 };
+use sagemcom_config::Config;
+
 use crate::client::ModemClient;
-use crate::config::DaemonConfig;
 use crate::ladder::WanOutcome;
 use crate::policy::PolicyConfig;
 use crate::probes::{LinkStatus, ProbeError, Probes};
@@ -161,22 +162,22 @@ fn wan_up() -> WanStatus {
 }
 
 /// Build a valid configuration with a one-second interval.
-fn config() -> DaemonConfig {
-    let mut config = DaemonConfig::default();
+fn config() -> Config {
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
     config
 }
 
 /// Build a valid configuration whose periodic timer is armed.
-fn scheduled_config(secs: i64) -> DaemonConfig {
+fn scheduled_config(secs: i64) -> Config {
     let mut config = config();
     config.daemon.scheduled_reboot_secs = secs;
     config
 }
 
 /// Build a valid configuration whose weekly timer is armed.
-fn weekly_config(weekday: &str, time: &str) -> DaemonConfig {
+fn weekly_config(weekday: &str, time: &str) -> Config {
     let mut config = config();
     config.daemon.scheduled_reboot_weekday = weekday.to_owned();
     config.daemon.scheduled_reboot_time = time.to_owned();
@@ -263,7 +264,7 @@ fn failing_wan_client() -> (FakeClient, Arc<Mutex<u32>>, Arc<Mutex<u32>>) {
 }
 
 /// Build one shared runtime from a fake client and a fake probe set.
-fn shared(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> Shared {
+fn shared(client: FakeClient, probes: FakeProbes, config: Config) -> Shared {
     let (shutdown, _receiver) = watch::channel(false);
     Shared::new(
         Box::new(client),

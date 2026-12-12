@@ -18,6 +18,7 @@ use super::{
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use sagemcom_config::paths::Platform;
+use sagemcom_config::{Config, HiddenString, template};
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {
@@ -58,27 +59,33 @@ fn authorize_cli(config: &Path) -> Cli {
     .expect("the authorize arguments parse")
 }
 
+/// Write one private configuration from a complete document.
+fn write_document(root: &Path, config: &Config) -> Result<PathBuf, Box<dyn Error>> {
+    let path = root.join("config.toml");
+    fs::write(&path, template::render(config))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 /// Write a valid configuration that points its socket at `<root>/data`.
 fn write_config(root: &Path, host: &str, timeout_secs: i64) -> Result<PathBuf, Box<dyn Error>> {
-    let path = root.join("daemon.toml");
-    let socket = root.join("data/daemon.sock");
-    let text = format!(
-        "[daemon]\nprobe_timeout_secs = {timeout_secs}\n\n[modem]\nhost = \"{host}\"\n\n[control]\nsocket_path = \"{}\"\n",
-        socket.display()
-    );
-    fs::write(&path, text)?;
-    Ok(path)
+    let mut config = Config::default();
+    host.clone_into(&mut config.modem.host);
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("hunter2");
+    config.daemon.probe_timeout_secs = timeout_secs;
+    config.control.socket_path = root.join("data/daemon.sock").to_string_lossy().into_owned();
+    write_document(root, &config)
 }
 
 /// Write a valid configuration with an explicit socket path.
 fn write_config_with_socket(root: &Path, socket: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    let path = root.join("daemon.toml");
-    let text = format!(
-        "[modem]\nhost = \"modem.invalid\"\n\n[control]\nsocket_path = \"{}\"\n",
-        socket.display()
-    );
-    fs::write(&path, text)?;
-    Ok(path)
+    let mut config = Config::default();
+    config.modem.host = "modem.invalid".to_owned();
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("hunter2");
+    config.control.socket_path = socket.to_string_lossy().into_owned();
+    write_document(root, &config)
 }
 
 /// Build a grant seam with a fixed clock and a no-op sleep.
@@ -200,7 +207,7 @@ fn test_authorize_run_with_timeout_returns_network_status() -> Result<(), Box<dy
 }
 
 #[test]
-fn test_authorize_run_without_a_config_path_returns_usage() -> Result<(), Box<dyn Error>> {
+fn test_authorize_run_without_a_config_path_returns_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let cli = Cli::try_parse_from(["sagemcom-daemon", "--authorize-local-network"])?;
     let grant = grant(RetryPolicy::default(), &|_, _, _| true, &|| 1);
@@ -209,17 +216,18 @@ fn test_authorize_run_without_a_config_path_returns_usage() -> Result<(), Box<dy
     let (status, stdout, stderr) = run_grant(&cli, &no_env, &grant)?;
 
     // Assert
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert_eq!(stdout, "");
-    assert_eq!(
-        stderr,
-        "error: cannot resolve the config path: set --config or HOME\n"
+    assert!(
+        stderr.starts_with("error: cannot resolve"),
+        "stderr: {stderr}"
     );
+    assert!(stderr.contains("--config"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_authorize_run_with_an_invalid_config_returns_usage() -> Result<(), Box<dyn Error>> {
+fn test_authorize_run_with_an_invalid_config_returns_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let config = write_config(dir.path(), "", 5)?;
@@ -230,18 +238,19 @@ fn test_authorize_run_with_an_invalid_config_returns_usage() -> Result<(), Box<d
     let (status, stdout, stderr) = run_grant(&cli, &no_env, &grant)?;
 
     // Assert
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert_eq!(stdout, "");
-    assert!(stderr.starts_with("error: modem.host "), "stderr: {stderr}");
+    assert!(stderr.contains("modem.host"), "stderr: {stderr}");
     Ok(())
 }
 
 #[test]
-fn test_authorize_run_with_an_unparseable_config_returns_usage() -> Result<(), Box<dyn Error>> {
+fn test_authorize_run_with_an_unparseable_config_returns_config() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
-    let config = dir.path().join("daemon.toml");
+    let config = dir.path().join("config.toml");
     fs::write(&config, "not = [toml")?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
     let cli = authorize_cli(&config);
     let grant = grant(RetryPolicy::default(), &|_, _, _| true, &|| 1);
 
@@ -249,12 +258,9 @@ fn test_authorize_run_with_an_unparseable_config_returns_usage() -> Result<(), B
     let (status, stdout, stderr) = run_grant(&cli, &no_env, &grant)?;
 
     // Assert
-    assert_eq!(status, ExitStatus::Usage);
+    assert_eq!(status, ExitStatus::Config);
     assert_eq!(stdout, "");
-    assert!(
-        stderr.starts_with("error: cannot parse "),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("invalid TOML"), "stderr: {stderr}");
     Ok(())
 }
 
@@ -914,7 +920,7 @@ fn test_authorize_subcommand_forwards_an_absolute_config_path() -> Result<(), Bo
 }
 
 #[test]
-fn test_authorize_subcommand_without_a_config_path_is_usage() {
+fn test_authorize_subcommand_without_a_config_path_is_a_config_error() {
     // Arrange
     let env = |key: &str| match key {
         "SAGEMCOM_DAEMON_BINARY" => Some("/opt/My.app/Contents/MacOS/sagemcom-daemon".to_owned()),
@@ -933,8 +939,8 @@ fn test_authorize_subcommand_without_a_config_path_is_usage() {
 
     // Assert
     let error = outcome.expect_err("the config path is absent");
-    assert_eq!(error.status(), ExitStatus::Usage);
-    assert!(matches!(error, AuthorizeError::ConfigPath));
+    assert_eq!(error.status(), ExitStatus::Config);
+    assert!(matches!(error, AuthorizeError::Config { .. }));
 }
 
 #[test]
@@ -958,7 +964,7 @@ fn test_authorize_subcommand_with_an_invalid_config_is_an_error() -> Result<(), 
 
     // Assert
     let error = outcome.expect_err("the config is invalid");
-    assert_eq!(error.status(), ExitStatus::Usage);
+    assert_eq!(error.status(), ExitStatus::Config);
     assert!(matches!(error, AuthorizeError::Config { .. }));
     Ok(())
 }
@@ -969,8 +975,9 @@ fn test_authorize_subcommand_with_an_unparseable_config_is_an_error() -> Result<
     // Arrange
     let dir = TempDir::new()?;
     let root = dir.path().canonicalize()?;
-    let config = root.join("daemon.toml");
+    let config = root.join("config.toml");
     fs::write(&config, "not = [toml")?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
     let bundle = root.join("My.app");
     let run = |_args: &[&str]| Ok(());
     let env = bundle_env(&bundle);
@@ -986,7 +993,7 @@ fn test_authorize_subcommand_with_an_unparseable_config_is_an_error() -> Result<
 
     // Assert
     let error = outcome.expect_err("the config is unparseable");
-    assert_eq!(error.status(), ExitStatus::Usage);
+    assert_eq!(error.status(), ExitStatus::Config);
     assert!(matches!(error, AuthorizeError::Config { .. }));
     Ok(())
 }

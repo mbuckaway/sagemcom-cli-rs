@@ -66,18 +66,6 @@ impl DaemonClient {
         self.send(self.client.get(request_url(path))).await
     }
 
-    /// Write one JSON body to one resource.
-    ///
-    /// # Errors
-    ///
-    /// Return [`DaemonError::Transport`] when the request cannot reach the
-    /// socket, [`DaemonError::Response`] for a typed daemon error, and
-    /// [`DaemonError::Malformed`] for a body that is not the documented JSON.
-    pub async fn put_json(&self, path: &str, body: &Value) -> Result<Value, DaemonError> {
-        let request = json_request(self.client.put(request_url(path)), body);
-        self.send(request).await
-    }
-
     /// Post one request without a body.
     ///
     /// # Errors

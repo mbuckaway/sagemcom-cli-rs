@@ -48,9 +48,9 @@ const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 const LINUX_ENABLE: &str =
     "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon";
 /// Set the config suffix that the home default uses.
-const HOME_CONFIG_SUFFIX: &str = ".config/sagemcom/daemon.toml";
+const HOME_CONFIG_SUFFIX: &str = ".config/sagemcom/config.toml";
 /// Set the home config form that the systemd unit uses.
-const LINUX_CONFIG_PATH: &str = "%h/.config/sagemcom/daemon.toml";
+const LINUX_CONFIG_PATH: &str = "%h/.config/sagemcom/config.toml";
 /// Set the mode of the written service file.
 const FILE_MODE: u32 = 0o644;
 

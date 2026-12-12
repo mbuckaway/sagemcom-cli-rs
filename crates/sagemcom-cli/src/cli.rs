@@ -425,21 +425,9 @@ pub enum DaemonCommand {
 /// Select one daemon configuration command.
 #[derive(Debug, Subcommand)]
 pub enum DaemonConfigCommand {
-    /// Return the effective daemon configuration.
-    #[command(about = "Return the effective daemon configuration.")]
+    /// Return the redacted effective daemon configuration.
+    #[command(about = "Return the redacted effective daemon configuration.")]
     Show,
-    /// Change one or more daemon configuration values in one request.
-    #[command(about = "Change one or more daemon configuration values in one request.")]
-    Set {
-        /// Set one or more `KEY VALUE` pairs.
-        #[arg(
-            required = true,
-            num_args = 2..,
-            value_name = "KEY VALUE",
-            help = "Set one or more KEY VALUE pairs, so a pair that validates together is sent in one request."
-        )]
-        pairs: Vec<String>,
-    },
 }
 
 /// Select one host command.
@@ -1410,10 +1398,6 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
             DaemonCommand::Status => crate::commands::run_daemon_status(context).await,
             DaemonCommand::Config { command } => match command {
                 DaemonConfigCommand::Show => crate::commands::run_daemon_config_show(context).await,
-                DaemonConfigCommand::Set { pairs } => {
-                    let set = crate::commands::DaemonSetArgs { pairs: &pairs };
-                    crate::commands::run_daemon_config_set(context, set).await
-                }
             },
             DaemonCommand::CheckNow => crate::commands::run_daemon_check_now(context).await,
             DaemonCommand::Reboot => crate::commands::run_daemon_reboot(context).await,

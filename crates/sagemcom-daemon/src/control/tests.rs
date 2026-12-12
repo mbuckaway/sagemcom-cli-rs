@@ -9,7 +9,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -23,11 +23,12 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{
-    ApiFailure, ControlError, ErrorType, RebootRequest, bind_with_home, error_body, get_status,
-    peer_allowed, post_check, post_reboot, post_stop, put_config, take_cycle_lock,
+    ApiFailure, ControlError, ErrorType, RebootRequest, bind_with_home, error_body, get_config,
+    get_status, peer_allowed, post_check, post_reboot, post_reload, post_stop, take_cycle_lock,
 };
+use sagemcom_config::{Config, HiddenString, template};
+
 use crate::client::ModemClient;
-use crate::config::DaemonConfig;
 use crate::probes::{LinkStatus, ProbeError, Probes};
 use crate::state::{CycleOrigin, RebootReason, Shared, check_body, policy_config};
 use crate::test_util::capture_logs;
@@ -140,15 +141,32 @@ fn wan_up() -> WanStatus {
 }
 
 /// Build a validated configuration with a one-second interval.
-fn config() -> DaemonConfig {
-    let mut config = DaemonConfig::default();
+fn config() -> Config {
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
     config
 }
 
+/// Build a complete valid configuration with a socket in `dir`.
+fn reloadable_config(dir: &Path) -> Config {
+    let mut config = config();
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("hunter2");
+    config.control.socket_path = dir.join("control.sock").to_string_lossy().into_owned();
+    config
+}
+
+/// Write one configuration with mode 0600 and return its path.
+fn write_config(dir: &Path, config: &Config) -> Result<PathBuf, std::io::Error> {
+    let path = dir.join("config.toml");
+    fs::write(&path, template::render(config))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 /// Build a validated configuration whose weekly timer is armed.
-fn weekly_config() -> DaemonConfig {
+fn weekly_config() -> Config {
     let mut config = config();
     config.daemon.scheduled_reboot_weekday = "wed".to_owned();
     config.daemon.scheduled_reboot_time = "08:00".to_owned();
@@ -161,7 +179,7 @@ fn shared(client: FakeClient, probes: FakeProbes) -> Arc<Shared> {
 }
 
 /// Build one shared runtime with an explicit configuration.
-fn shared_with(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> Arc<Shared> {
+fn shared_with(client: FakeClient, probes: FakeProbes, config: Config) -> Arc<Shared> {
     shared_with_path(client, probes, config, PathBuf::new())
 }
 
@@ -173,7 +191,7 @@ fn shared_with(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> 
 fn shared_with_path(
     client: FakeClient,
     probes: FakeProbes,
-    config: DaemonConfig,
+    config: Config,
     path: PathBuf,
 ) -> Arc<Shared> {
     let (shutdown, _receiver) = watch::channel(false);
@@ -904,17 +922,14 @@ fn test_api_failure_internal_is_500() {
 }
 
 #[tokio::test]
-async fn test_put_config_without_a_path_is_500() {
+async fn test_reload_without_a_path_is_500() {
     // Arrange — a runtime built without a configuration path.
     let shared = shared(FakeClient::default(), FakeProbes::up());
 
     // Act
-    let failure = put_config(
-        State(shared),
-        Ok(Json(json!({"daemon": {"interval_secs": 30}}))),
-    )
-    .await
-    .expect_err("an empty config path is an internal failure");
+    let failure = post_reload(State(shared))
+        .await
+        .expect_err("an empty config path is an internal failure");
 
     // Assert — the documented internal envelope, not a validation error.
     assert_eq!(failure.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -924,6 +939,112 @@ async fn test_put_config_without_a_path_is_500() {
         "message: {}",
         failure.message()
     );
+}
+
+#[tokio::test]
+async fn control_config_get_redacts_the_password() {
+    // Arrange
+    let mut config = config();
+    config.modem.password = HiddenString::from("supersecret");
+    let shared = shared_with(FakeClient::default(), FakeProbes::up(), config);
+
+    // Act
+    let Json(body) = get_config(State(shared)).await;
+
+    // Assert
+    assert_eq!(body["modem"]["password"], Value::from("***"));
+    assert_eq!(body["modem"]["host"], Value::from("192.168.1.1"));
+    assert!(
+        !body.to_string().contains("supersecret"),
+        "the view must not leak the password: {body}"
+    );
+}
+
+#[tokio::test]
+async fn test_reload_applies_a_daemon_change_live() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the file and the live configuration start equal.
+    let dir = private_dir();
+    let mut config = reloadable_config(dir.path());
+    let config_path = write_config(dir.path(), &config)?;
+    let shared = shared_with_path(
+        FakeClient::default(),
+        FakeProbes::up(),
+        config.clone(),
+        config_path.clone(),
+    );
+    config.daemon.interval_secs = 30;
+    write_config(dir.path(), &config)?;
+
+    // Act
+    let Json(body) = post_reload(State(Arc::clone(&shared)))
+        .await
+        .expect("a valid file reloads");
+
+    // Assert
+    assert_eq!(shared.config().daemon.interval_secs, 30);
+    assert_eq!(body["restart_required"], json!([]));
+    assert_eq!(body["config"]["daemon"]["interval_secs"], Value::from(30));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_reload_reports_restart_required_for_a_modem_change()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a valid file with a different modem host and user.
+    let dir = private_dir();
+    let config = reloadable_config(dir.path());
+    let config_path = write_config(dir.path(), &config)?;
+    let shared = shared_with_path(
+        FakeClient::default(),
+        FakeProbes::up(),
+        config.clone(),
+        config_path,
+    );
+    let mut updated = config;
+    updated.modem.host = "192.168.1.2".to_owned();
+    updated.modem.user = "operator-secret".to_owned();
+    write_config(dir.path(), &updated)?;
+
+    // Act
+    let Json(body) = post_reload(State(Arc::clone(&shared)))
+        .await
+        .expect("a valid file reloads");
+
+    // Assert
+    assert_eq!(
+        body["restart_required"],
+        json!(["modem.host", "modem.user"])
+    );
+    assert_eq!(shared.config().modem.host, "192.168.1.2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_reload_invalid_file_keeps_the_running_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the file becomes invalid after the daemon loaded it.
+    let dir = private_dir();
+    let config = reloadable_config(dir.path());
+    let config_path = write_config(dir.path(), &config)?;
+    let shared = shared_with_path(
+        FakeClient::default(),
+        FakeProbes::up(),
+        config.clone(),
+        config_path.clone(),
+    );
+    fs::write(&config_path, "not = [toml")?;
+    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
+
+    // Act
+    let failure = post_reload(State(Arc::clone(&shared)))
+        .await
+        .expect_err("an invalid file is refused");
+
+    // Assert — a 400, and the running configuration is unchanged.
+    assert_eq!(failure.status(), StatusCode::BAD_REQUEST);
+    assert!(failure.message().contains("invalid TOML"));
+    assert_eq!(shared.config(), config);
+    Ok(())
 }
 
 #[tokio::test]
@@ -1023,22 +1144,26 @@ async fn control_stop_logs_requested() {
 }
 
 #[tokio::test]
-async fn test_put_config_logs_changed_field_names_not_values() {
+async fn test_reload_logs_field_names_not_values() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange — a private socket parent and a writable configuration path.
     let (capture, _guard) = capture_logs();
     let dir = private_dir();
-    let mut config = config();
-    config.control.socket_path = dir.path().join("control.sock");
-    let config_path = dir.path().join("daemon.toml");
-    let shared = shared_with_path(FakeClient::default(), FakeProbes::up(), config, config_path);
+    let config = reloadable_config(dir.path());
+    let config_path = write_config(dir.path(), &config)?;
+    let shared = shared_with_path(
+        FakeClient::default(),
+        FakeProbes::up(),
+        config.clone(),
+        config_path,
+    );
+    let mut updated = config;
+    updated.modem.user = "operator-secret".to_owned();
+    write_config(dir.path(), &updated)?;
 
     // Act
-    let Json(_body) = put_config(
-        State(shared),
-        Ok(Json(json!({"modem": {"user": "operator-secret"}}))),
-    )
-    .await
-    .expect("the patch is valid and persists");
+    let Json(_body) = post_reload(State(shared))
+        .await
+        .expect("the file is valid and reloads");
 
     // Assert — the field name is logged, and no value reaches the log.
     let text = capture.text();
@@ -1050,4 +1175,5 @@ async fn test_put_config_logs_changed_field_names_not_values() {
         !text.contains("operator-secret"),
         "the changed value must not be logged: {text}"
     );
+    Ok(())
 }

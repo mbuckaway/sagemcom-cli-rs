@@ -2,7 +2,7 @@
 
 //! Parse the daemon command line and run the sync commands.
 //!
-//! The module keeps the operator `init`, `install`, `start`, `uninstall` and
+//! The module keeps the operator `install`, `start`, `uninstall` and
 //! `authorize` commands. The monitor loop runs from [`crate::daemon::run`] on
 //! the multi-thread runtime that `main` builds. The hidden
 //! `--authorize-local-network` flag is an internal mode, and `main` honors it
@@ -17,7 +17,6 @@ use clap::{Parser, Subcommand};
 use sagemcom_config::paths::Platform;
 
 use crate::authorize::{self, AuthorizeOutcome};
-use crate::config;
 use crate::service;
 
 /// Report the exit status of one daemon command.
@@ -33,14 +32,16 @@ pub enum ExitStatus {
     Authentication,
     /// Report a modem that the daemon cannot reach.
     Network,
+    /// Report a configuration that cannot be loaded.
+    Config,
 }
 
 impl ExitStatus {
     /// Return the process exit code.
     ///
     /// The codes follow `DESIGN.md` §10.6: 2 for invalid input, 3 for a
-    /// missing or rejected credential, 5 for an unreachable modem, and 0 for
-    /// success.
+    /// missing or rejected credential, 5 for an unreachable modem, 8 for a
+    /// configuration that cannot be loaded, and 0 for success.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -49,6 +50,7 @@ impl ExitStatus {
             Self::Usage => 2,
             Self::Authentication => 3,
             Self::Network => 5,
+            Self::Config => 8,
         }
     }
 }
@@ -80,12 +82,6 @@ pub struct Cli {
     /// Read this configuration file instead of the platform default.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Read the password from this env file instead of the default.
-    #[arg(long, global = true, value_name = "PATH")]
-    pub env_file: Option<PathBuf>,
-    /// Append the process log to this file instead of the platform default.
-    #[arg(long, global = true, value_name = "PATH")]
-    pub log_file: Option<PathBuf>,
     /// Grant Local Network access for the macOS app bundle, then exit.
     ///
     /// This internal flag applies only when no subcommand is present.
@@ -99,12 +95,6 @@ pub struct Cli {
 /// Select one operator command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Write a commented `daemon.toml` template.
-    Init {
-        /// Overwrite an existing configuration file.
-        #[arg(long)]
-        force: bool,
-    },
     /// Render the platform service file and print the enable command.
     Install,
     /// Start the installed platform service.
@@ -125,7 +115,6 @@ pub enum Command {
 /// Return the error of a write to stdout or stderr.
 pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     match &cli.command {
-        Some(Command::Init { force }) => run_init(cli, *force, context),
         Some(Command::Install) => run_install(cli, context),
         Some(Command::Start) => run_start(context),
         Some(Command::Uninstall) => run_uninstall(context),
@@ -135,27 +124,6 @@ pub fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
                 context.stderr,
                 "error: the monitor loop runs through the async daemon entry"
             )?;
-            Ok(ExitStatus::Failure)
-        }
-    }
-}
-
-/// Write the template and report whether it landed.
-fn run_init(cli: &Cli, force: bool, context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(ExitStatus::Usage);
-    };
-    match config::init_config(&path, force) {
-        Ok(()) => {
-            writeln!(context.stdout, "wrote {}", path.display())?;
-            Ok(ExitStatus::Success)
-        }
-        Err(error) => {
-            writeln!(context.stderr, "error: {error}")?;
             Ok(ExitStatus::Failure)
         }
     }
@@ -341,7 +309,6 @@ fn process_command(args: &[&str]) -> io::Result<()> {
     };
     let mut command = std::process::Command::new(program);
     command.args(rest);
-    remove_password_env(&mut command);
     let status = if is_state_probe(program, rest) {
         command.stdout(Stdio::null()).stderr(Stdio::piped());
         command.output()?.status
@@ -354,16 +321,6 @@ fn process_command(args: &[&str]) -> io::Result<()> {
     Err(io::Error::other(format!(
         "{program} exited with status {status}"
     )))
-}
-
-/// Keep the password out of the service manager child process.
-///
-/// The stop command needs no credential, and the child must not inherit one
-/// from the daemon's environment.
-fn remove_password_env(command: &mut std::process::Command) {
-    command
-        .env_remove(config::PASSWORD_ENV)
-        .env_remove(config::PASSWORD_ENV_FALLBACK);
 }
 
 #[cfg(test)]

@@ -4582,44 +4582,6 @@ const STOP_SOCKET_WARNING: &str =
 const REBOOT_CONFIRMATION_MESSAGE: &str =
     "daemon reboot is destructive; re-run with --yes (or --dry-run to preview)";
 
-/// Select how one `daemon.toml` value coerces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DaemonValueKind {
-    /// Parse an integer.
-    Integer,
-    /// Keep the text verbatim.
-    Text,
-    /// Split a comma-separated list.
-    List,
-}
-
-/// Map each writable `daemon.toml` key to its section, field and value kind.
-///
-/// The daemon owns the schema and validates the values. This table covers the
-/// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
-const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 16] = [
-    ("daemon", "interval_secs", DaemonValueKind::Integer),
-    ("daemon", "api_min_interval_ms", DaemonValueKind::Integer),
-    ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
-    ("daemon", "failure_threshold", DaemonValueKind::Integer),
-    ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
-    (
-        "daemon",
-        "stuck_modem_cooldown_secs",
-        DaemonValueKind::Integer,
-    ),
-    ("daemon", "max_reboots_per_run", DaemonValueKind::Integer),
-    ("daemon", "scheduled_reboot_secs", DaemonValueKind::Integer),
-    ("daemon", "scheduled_reboot_weekday", DaemonValueKind::Text),
-    ("daemon", "scheduled_reboot_time", DaemonValueKind::Text),
-    ("daemon", "interface", DaemonValueKind::Text),
-    ("probes", "sites", DaemonValueKind::List),
-    ("modem", "host", DaemonValueKind::Text),
-    ("modem", "user", DaemonValueKind::Text),
-    ("modem", "port", DaemonValueKind::Integer),
-    ("control", "socket_path", DaemonValueKind::Text),
-];
-
 /// Run `daemon status`.
 ///
 /// # Errors
@@ -4642,35 +4604,6 @@ pub(crate) async fn run_daemon_config_show(
     let client = daemon_client(context)?;
     let value = client.get(DAEMON_CONFIG_PATH).await?;
     render_daemon_object(value, context)
-}
-
-/// Hold the `daemon config set` positional `KEY VALUE` pairs.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DaemonSetArgs<'a> {
-    /// Set the alternating keys and values.
-    pub(crate) pairs: &'a [String],
-}
-
-/// Run `daemon config set`.
-///
-/// One invocation carries one or more `KEY VALUE` pairs and sends exactly one
-/// merged `PUT /v1/config`, so a pair that validates only together, such as
-/// `daemon.scheduled_reboot_weekday` with `daemon.scheduled_reboot_time`, can
-/// move in one request.
-///
-/// # Errors
-///
-/// Return [`CliError::Usage`] for an odd pair count, a key outside the schema
-/// or a value that fails its coercion, then the discovery, transport, response,
-/// malformed or pipeline error.
-pub(crate) async fn run_daemon_config_set(
-    context: &RunContext<'_>,
-    set: DaemonSetArgs<'_>,
-) -> Result<RunOutput, CliError> {
-    let patch = daemon_config_patch(set.pairs)?;
-    let client = daemon_client(context)?;
-    let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
-    render_daemon_object(response, context)
 }
 
 /// Run `daemon check-now`.
@@ -4773,75 +4706,6 @@ pub(crate) async fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
         }
         tokio::time::sleep(remaining.min(STOP_POLL_INTERVAL)).await;
     }
-}
-
-/// Build the merged `/v1/config` body from one or more `KEY VALUE` pairs.
-///
-/// The pairs are alternating keys and values. A value coerces by its key's
-/// kind, and two pairs in the same section land in one object, so the daemon
-/// sees the whole patch and validates its fields together.
-///
-/// # Errors
-///
-/// Return [`CliError::Usage`] when the pairs are empty or odd, a key is outside
-/// the `daemon.toml` schema, or a value fails the key's coercion.
-fn daemon_config_patch(pairs: &[String]) -> Result<Value, CliError> {
-    if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
-        return Err(CliError::Usage(
-            "daemon config set takes one or more KEY VALUE pairs".to_owned(),
-        ));
-    }
-    let mut patch = Map::new();
-    for [key, value] in pairs.as_chunks::<2>().0 {
-        let (section, field) = key.split_once('.').ok_or_else(|| {
-            CliError::Usage(format!("daemon config key must be section.key: {key}"))
-        })?;
-        let Some((_, _, kind)) =
-            DAEMON_CONFIG_KEYS
-                .iter()
-                .find(|(known_section, known_field, _)| {
-                    *known_section == section && *known_field == field
-                })
-        else {
-            return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
-        };
-        let coerced = daemon_config_value(key, *kind, value)?;
-        let section_value = patch
-            .entry(section.to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(fields) = section_value {
-            fields.insert(field.to_owned(), coerced);
-        }
-    }
-    Ok(Value::Object(patch))
-}
-
-/// Coerce one `daemon.toml` value by its key's kind.
-fn daemon_config_value(key: &str, kind: DaemonValueKind, value: &str) -> Result<Value, CliError> {
-    match kind {
-        DaemonValueKind::Integer => value
-            .parse::<i64>()
-            .map(Value::from)
-            .map_err(|_| CliError::Usage(format!("value for {key} must be an integer"))),
-        DaemonValueKind::Text => Ok(Value::String(value.to_owned())),
-        DaemonValueKind::List => daemon_sites_value(key, value),
-    }
-}
-
-/// Split one comma-separated site list and reject an empty entry.
-fn daemon_sites_value(key: &str, value: &str) -> Result<Value, CliError> {
-    let sites: Vec<&str> = value.split(',').collect();
-    if sites.iter().any(|site| site.is_empty()) {
-        return Err(CliError::Usage(format!(
-            "value for {key} has an empty list entry"
-        )));
-    }
-    Ok(Value::Array(
-        sites
-            .into_iter()
-            .map(|site| Value::String(site.to_owned()))
-            .collect(),
-    ))
 }
 
 /// Keep one JSON object or reject any other shape.
