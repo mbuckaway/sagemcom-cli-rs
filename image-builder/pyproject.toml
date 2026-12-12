@@ -32,6 +32,29 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["ALL"]
+ignore = [
+    # D203/D213 conflict with the D211/D212 rules that ruff keeps enabled.
+    "D203",
+    "D213",
+    # COM812/ISC001 conflict with the ruff formatter.
+    "COM812",
+    "ISC001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "D",       # test names are the specification; they are not public API
+    "S101",    # assert is the pytest assertion mechanism
+    "S106",    # credential values in tests are non-secret fixtures
+    "S108",    # explicit temporary paths are test fixtures
+    "SLF001",  # tests exercise concrete private helpers
+    "PLR2004", # expected literals keep assertions readable
+    "FBT001",  # parametrized boolean rows describe scenarios
+    "SIM117",  # nested with blocks keep each test double in scope
+    "SIM300",  # set comparisons read left to right
+    "PT012",   # context-manager bodies need more than one statement
+    "TC003",   # runtime annotation imports are harmless in tests
+]
 
 [tool.mypy]
 python_version = "3.15"
