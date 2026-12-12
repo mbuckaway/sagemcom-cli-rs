@@ -654,11 +654,15 @@ fn test_config_doctor_good_config_exits_zero() -> Result<(), Box<dyn std::error:
     assert_eq!(
         output.status.code(),
         Some(0),
-        "{}",
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout)?;
-    assert!(stdout.lines().skip(1).all(|line| line.starts_with("ok")));
+    assert!(
+        stdout.lines().skip(1).all(|line| line.starts_with("ok")),
+        "stdout: {stdout}"
+    );
     drop(listener);
     Ok(())
 }
