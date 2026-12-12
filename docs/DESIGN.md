@@ -633,9 +633,11 @@ silently ignored.
 | Section.key | Type | Default | Validation |
 |---|---|---|---|
 | `daemon.interval_secs` | int | `60` | > 0 |
+| `daemon.api_min_interval_ms` | int | `500` | 0..=86400000; `0` disables the API request pacing |
 | `daemon.probe_timeout_secs` | int | `5` | > 0 |
 | `daemon.failure_threshold` | int | `5` | > 0 |
 | `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
+| `daemon.stuck_modem_cooldown_secs` | int | `21600` | 0..=2592000 (30 days); `0` disables the stuck quarantine |
 | `daemon.max_reboots_per_run` | int | `12` | > 0 |
 | `daemon.scheduled_reboot_secs` | int | `0` | 0..=2592000 (30 days); `0` disables the timer |
 | `daemon.scheduled_reboot_weekday` | string | `""` | empty, or `mon`..`sun` or a full English weekday name (case-insensitive); set together with `daemon.scheduled_reboot_time`, and the pair requires `daemon.scheduled_reboot_secs = 0` |
@@ -647,7 +649,7 @@ silently ignored.
 | `probes.sites` | array | see below | non-empty; at most 16; each an absolute `http`/`https` URL with a host, at most 2048 characters |
 | `control.socket_path` | string | platform default (below) | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
 
-The table lists 14 keys. The two weekly keys form one pair: both empty disable the weekly timer;
+The table lists 16 keys. The two weekly keys form one pair: both empty disable the weekly timer;
 a set pair is mutually exclusive with a non-zero `daemon.scheduled_reboot_secs` (§10.3).
 
 Default sites:
@@ -710,11 +712,21 @@ Rules that must not drift:
     every site probe task dying (`ProbeError`) — is logged and counts nothing. It is neither a
     success nor a failure, so a host-side problem can never reach the reboot threshold.
 
+**Pacing** is library-wide and sits below the ladder: every modem API request — the legacy and
+REST calls, the log-download `GET`, and each retry attempt — passes through `RateLimited`, a
+transport wrapper in `sagemcom-api`. It spaces each request at least `min_request_interval` after
+the previous admission, so neither the CLI nor the daemon can bypass it.
+`ClientConfig::min_request_interval` defaults to 500 ms and `Duration::ZERO` disables the pacing.
+The daemon maps `daemon.api_min_interval_ms` to that field (§10.1); the CLI exposes the same value
+as the global `--min-request-interval-ms <N>` flag. The limit covers the ladder's WAN call and
+every reboot, re-login and log-download request alike.
+
 **As built (RE11).** Step 3 maps `WanStatus.status` with `ladder::outcome_from_status`: `trim()` and
 an ASCII-case-insensitive comparison against `"up"` and `"down"`; anything else is `Unknown`. A
 REST-only firmware answers `NotSupportedInRest`, and a firmware without the WAN path answers
-`UnknownPath`; both map to `Unknown` (rule 4), not to a transport failure. An auth or session error
-from the WAN call ends the cycle with a re-login and no count (`DESIGN.md` §10.6). The loop awaits
+`UnknownPath`; both map to `Unknown` (rule 4), not to a transport failure. A session trigger (auth,
+lockout, login timeout or an expired session) from the WAN call ends the cycle with a re-login and
+no policy count (`DESIGN.md` §10.6). The loop awaits
 each cycle inline and polls the tick only between cycles with `MissedTickBehavior::Delay`, so a
 cycle never overlaps and a missed tick is coalesced; `POST /v1/check` adds the shared lock in RE12
 (§3.4).
@@ -822,20 +834,48 @@ catches the underlying fault. Recorded as a design decision.
 1. Parse args, load config, validate, load secret.
 2. Initialise logging: `RUST_LOG` (default `info`) and the tee/rotation sink selected by
    `--log-file`/`SAGEMCOM_LOG_FILE` (§10.9).
-3. `login()` once. `Authentication` or `LoginRetry` → exit 3. Network error → exit 5.
+3. `login()` once. `Authentication` (or an already-invalid session) → exit 3. Every other
+   failure — `Network` (`Connection`, `Timeout`, `LoginTimeout`, `Tls`) or `Unreachable` (a lockout
+   (`LoginRetry`), a protocol error, an otherwise unusable modem) — leaves the daemon running
+   without a session; each cycle retries the login under the pacing rule (§10.2).
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
 
 **As built (RE11):** `init` is the only synchronous subcommand. The default command builds the
 multi-thread runtime, then runs the prelude (config, validation, secret), builds the client and
 logs in. Exit codes: 2 for an invalid configuration or unresolved path, 3 for a missing password or
-an auth failure, 5 for a network, protocol or otherwise unusable modem, 0 on a clean shutdown.
+an auth rejection, 5 only when the HTTP client cannot be built, 0 on a clean shutdown.
 
 Mid-run auth error: the client already performs its own one-shot re-login for a session trigger, so
 a trigger that surfaces to the loop means that attempt failed. The loop performs **one** `login()`
-and counts it; the client-internal attempt is invisible. Three consecutive daemon login failures
-exit 3 — a rotation cannot reboot forever. A successful re-login resets the count; a cycle that
-ends in a re-login records no failure, so the policy counter is unchanged.
+and counts it; the client-internal attempt is invisible. The daemon's own classification is
+`client.rs::classify_login_error`:
+
+- `Authentication` and `InvalidSession` are `Auth`. Three consecutive **auth** re-login failures
+  exit 3 — a rotation cannot reboot forever.
+- `Connection`, `Timeout`, `LoginTimeout` and `Tls` are `Network`: a transient failure that is
+  logged, retried on the next cycle, and counts one stuck API failure (below).
+- `LoginRetry` (a lockout) and every other failure — `Unauthorized`, a protocol error, an
+  unsupported host or REST path — are `Unreachable`: non-fatal and logged as the transient
+  re-login failure, but not counted, because the modem is answering and this is not the hung-API
+  state.
+
+A successful re-login resets the auth count and the stuck API failure counter; a cycle that ends in
+a re-login records no policy failure, so the policy counter is unchanged.
+
+**Stuck modem.** The modem is *stuck* when its TCP port still answers (the probe in step 2
+succeeds) but the API call that follows fails with a `Network` class — exactly `Connection`,
+`Timeout`, `LoginTimeout` or `Tls`. A lockout (`LoginRetry`) is not part of that set: it is
+`Unreachable`, logged, and feeds no counter, because the modem is answering. After
+`daemon.failure_threshold` consecutive such failures the daemon logs that the API is stuck and
+sends **no** reboot attempt — the reboot RPC uses the same hung endpoint — and defers both reboot
+timers. It then makes no further connection for
+`daemon.stuck_modem_cooldown_secs` (default `21600`, six hours). The modem needs a power cycle. `0`
+disables the quarantine and keeps the pre-existing failure/reboot ladder. When the cooldown
+expires the daemon moves both timers forward, logs the resumption and makes exactly one attempt; a
+failure re-quarantines the modem for another full cooldown. A manual `POST /v1/check` records the
+policy failure but counts no API failure and never quarantines. The stuck deadline lives in
+memory, so a daemon restart clears it.
 
 ### 10.7 Shutdown
 
@@ -894,13 +934,19 @@ The event list is stable enough for an operator to follow a run without debug ou
 | Event | Level | Fields |
 |---|---|---|
 | Startup | `info` | host, user, interval, failure threshold, cooldown, `max_reboots_per_run`, scheduled interval, `scheduled_reboot_weekday`/`scheduled_reboot_time`, log file, socket path |
+| Startup continues without a session | `warn` | failure class; `the daemon continues without a session; each cycle retries the login` |
 | One line per cycle | `info` | `ok`, per-step `link`/`modem`/`wan`/`sites`, outcome (`success`/`failure`/`skip`), consecutive failures, `reboots_last_24h`, cooldown, origin (`scheduled`/`manual`) |
 | Reboot, before | `info`/`warn` | reason (`threshold`/`manual`/`scheduled`/`weekly`), reboot count |
 | Reboot, after | `info` | reason and outcome (`ok`/`accepted`/`failed`) |
 | Suppressed reboot | `info`/`warn` | cooldown or cap, with the limit |
 | Control actions | `info` | check-now request/refusal/completion, changed config fields, stop request, manual reboot refusal and outcome |
 | Re-login | `info`/`warn` | request, success, failure count |
+| Re-login, transient failure | `warn` | failure class (`Network`/`Unreachable`); `the re-login failed; the daemon keeps running` |
+| Stuck declaration | `warn` | `failures`, `threshold`, `stuck_secs`, `resume_after`; `the modem API is stuck; it needs a power cycle; no connection attempt for the configured cooldown` |
+| Stuck resumption | `info` | `the stuck cooldown ended; resuming the checks` |
 | Shutdown | `info` | reason (`shutdown`/`failure`/`usage`/`relogin_limit`/`network`) and uptime |
+
+The API pacing wait is silent at `info`; it is at most a `debug`-level detail.
 
 The log never carries the password, the auth key, a cnonce, a session id, or a cookie value
 (§14). Linux operators read the same events with `journalctl --user -u sagemcom-daemon`.
@@ -935,8 +981,8 @@ The log never carries the password, the auth key, a cnonce, a session id, or a c
 | GET | `/v1/status` | — | 200 status | 500 |
 | GET | `/v1/config` | — | 200 effective config, secrets redacted | 500 |
 | PUT | `/v1/config` | partial config JSON | 200 `{"config":…,"restart_required":bool}` | 400, 500 |
-| POST | `/v1/check` | — | 200 check result (`ok` true or false) | 409 (cycle busy), 502 (modem abort), 500 |
-| POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (busy or cap), 502 |
+| POST | `/v1/check` | — | 200 check result (`ok` true or false) | 409 (cycle busy or stuck), 502 (modem abort), 500 |
+| POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (busy, stuck or cap), 502 |
 | POST | `/v1/stop` | — | 200, then exit | 500 |
 
 Every endpoint is additionally 403 when the peer uid does not match the socket owner.
@@ -947,9 +993,16 @@ Error body, matching the CLI envelope shape (`output.py:141-142`):
 {"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}
 ```
 
-The daemon's `type` vocabulary is `validation | busy | cap | modem | internal` (plus `forbidden`
-for the peer check); it is not the CLI's set, only the envelope shape is shared. Messages are
-ASCII-only: non-ASCII scalars are escaped as lowercase `\uXXXX` (surrogate pairs above the BMP).
+The daemon's `type` vocabulary is `validation | busy | cap | stuck | modem | internal` (plus
+`forbidden` for the peer check); it is not the CLI's set, only the envelope shape is shared.
+Messages are ASCII-only: non-ASCII scalars are escaped as lowercase `\uXXXX` (surrogate pairs above
+the BMP).
+
+While the modem is quarantined as stuck (§10.6), `POST /v1/check` and `POST /v1/reboot` fail with a
+409 `stuck` before any modem I/O; the message is `the modem API is stuck; power-cycle it or wait for
+the stuck cooldown`, and both log `outcome=refused reason=stuck`. `GET /v1/status`, `GET`/`PUT
+/v1/config` and `POST /v1/stop` stay available. With `daemon.stuck_modem_cooldown_secs = 0` the
+refusal never occurs.
 
 Status response:
 
@@ -1063,8 +1116,9 @@ top-level leaves (16 raw reads including `leds` on/off, `login`/`logout`, and th
 | `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
 
 Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
-`--show-secrets`, `--timeout <secs>` (default 30), `--no-cache`, `--dry-run`, `--yes/-y`,
-`--password/-p`, `--host`, `--user`, `--config`, `--env-file`, `--ca-cert <path>`, `--insecure`.
+`--show-secrets`, `--timeout <secs>` (default 30), `--min-request-interval-ms <N>` (default 500,
+`0` disables), `--no-cache`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`,
+`--config`, `--env-file`, `--ca-cert <path>`, `--insecure`.
 Flags are accepted globally and after the subcommand, matching the oracle's `output_options` on
 every command (`cli.py:59-97`). `--dry-run`/`--yes` are attached per write command in the oracle
 (`cli.py:96-101`); the target makes them root-global, a recorded superset. The guards live in
@@ -1076,7 +1130,9 @@ oracle uses to resolve its identifier, so `--dry-run` suppresses the write, not 
 pass through the output pipeline, so a secret-suffixed xpath's `parameters.value` is redacted unless
 `--show-secrets` asks for it (`RD-10`). `--timeout` is applied to every transport
 build (the library default is 15 s, the CLI default 30 s) and `--no-cache` skips the session cache.
-`--ca-cert` adds a PEM trust anchor and `--insecure` disables certificate verification; both are
+`--min-request-interval-ms` paces every modem API request through the library limiter (default
+500 ms, `0` disables; the same limiter as `daemon.api_min_interval_ms`, §10.2). `--ca-cert` adds a
+PEM trust anchor and `--insecure` disables certificate verification; both are
 target-only surface (the oracle exposes only `verify_ssl`), and neither changes oracle bytes.
 
 `sagemcom daemon …` is **new surface**, not saltrouter parity:
@@ -1147,7 +1203,8 @@ Mapping from `ApiError`:
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
 - The `sagemcom daemon` group: a 400 from the daemon is `usage` (2) with type `validation`; every
   other status (403/409/500/502) is `router` (4) with the daemon's own error type
-  (`forbidden`/`busy`/`cap`/`internal`/`modem`); an unreachable or missing socket is `network` (5).
+  (`forbidden`/`busy`/`cap`/`stuck`/`internal`/`modem`); an unreachable or missing socket is
+  `network` (5).
   An unusable `daemon.toml` (unreadable, malformed, an unknown `[control]` key, or a non-string
   `control.socket_path`) is `usage` (2) and names the file. A 409 from `check-now` is not retried.
 

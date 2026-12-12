@@ -211,6 +211,8 @@ pub enum DaemonKind {
     Cap,
     /// Report a modem or WAN transport failure during a check.
     Modem,
+    /// Report a modem API that is quarantined as stuck.
+    Stuck,
     /// Report an unexpected daemon failure.
     Internal,
     /// Report a peer that the socket owner does not accept.
@@ -226,6 +228,7 @@ impl DaemonKind {
             Self::Busy => "busy",
             Self::Cap => "cap",
             Self::Modem => "modem",
+            Self::Stuck => "stuck",
             Self::Internal => "internal",
             Self::Forbidden => "forbidden",
         }
@@ -238,6 +241,7 @@ impl DaemonKind {
             "busy" => Self::Busy,
             "cap" => Self::Cap,
             "modem" => Self::Modem,
+            "stuck" => Self::Stuck,
             "forbidden" => Self::Forbidden,
             _ => Self::Internal,
         }

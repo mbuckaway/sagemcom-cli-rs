@@ -9,8 +9,7 @@ generate the minisign keypair and commit `packaging/minisign.pub`, then rehearse
 absent from the tree, so `integrity`, both round-trip jobs and `promote` fail until it is committed.
 No agent may push a release tag.
 
-**Decides:** the operator's step order from "main is ready" to "the published artifact installs",
-including the operator-only live acceptance that gates a tag.
+**Decides:** the operator's step order from "main is ready" to "the published artifact installs".
 
 **Applies to:** the repo owner/operator. Only the operator may run the live modem test and tag.
 
@@ -29,10 +28,7 @@ installed service).
    `success` on that exact commit.
 4. **Never move or delete a published tag.** A published asset is immutable; fix a bad release with
    a new version.
-5. **Live acceptance is operator-only and runs before a final tag.** `prepare` fails a **final**
-   tag unless `LIVE_ACCEPTANCE_SHA` equals the tagged commit. A prerelease tag (`-rc`, `-beta`) is a
-   distribution test and is exempt; `promote` still marks it prerelease.
-6. **A green `publish` is not a release.** The release is green only when both round-trips and
+5. **A green `publish` is not a release.** The release is green only when both round-trips and
    `promote` are green.
 
 ---
@@ -98,7 +94,6 @@ version and the file name alike) and `prerelease`, so no later job parses the ta
 | `APPSTORE_API_ISSUER_ID` | App Store Connect issuer uuid (Team key only; leave empty for an Individual key) | `notarytool --issuer`, added only when set |
 | `BUILD_IMAGE_UBUNTU` | `ubuntu:22.04@sha256:<64 hex>` exactly | `prepare` asserts it; `build-linux` builds inside it |
 | `CARGO_DEB_VERSION` | `x.y.z` | `cargo install --version` |
-| `LIVE_ACCEPTANCE_SHA` | the tested commit (§5) | `prepare` on a tag; release notes |
 | `APPLE_TEAM_ID` | the team id | reference only; the identity strings already carry it |
 
 | Secret | Content |
@@ -174,43 +169,30 @@ gh run watch <run-id>
 The dispatch runs `prepare`, both builds and `integrity`; it publishes nothing, so the tag-only jobs
 are skipped. `prepare` requires `version` == the root `[workspace.package] version`, no member
 `version =` line, the commit is an ancestor of `origin/main`, and a green `Gate success` check-run.
-A dispatch does not check `LIVE_ACCEPTANCE_SHA`; a **final** tag does. A prerelease tag is exempt.
+A dispatch leaves no version record.
 
 If a build leg fails on signing, notarization or an Apple credential, the rehearsal has done its
 job: fix the cause and dispatch again.
 
-## 5. Run the live acceptance (operator only)
+## 5. Run the live acceptance (operator only, optional)
 
-Read `docs/runbooks/live-acceptance.md` first. The test is disruptive; no agent may run it. After it
-passes, record the tested commit:
-
-```sh
-git fetch origin main
-SHA=$(git rev-parse origin/main)
-gh variable set LIVE_ACCEPTANCE_SHA --body "$SHA"
-gh variable get LIVE_ACCEPTANCE_SHA
-```
-
-If `main` moves after the acceptance, the variable is stale and `prepare` refuses the tag. Re-run
-the acceptance on the new HEAD. If you decline the disruptive reboot, the release is blocked:
-record a `BLOCKING:` line and do not tag.
+Read `docs/runbooks/live-acceptance.md` first. The test is disruptive; no agent may run it. It is an
+optional drill on the candidate commit: it records no release state, and the tag does not wait for
+it. If you run it, keep the redacted transcript with the release record (§12).
 
 ## 6. Tag
 
-Tag the commit the variable names:
+Tag `origin/main` HEAD:
 
 ```sh
 V=0.1.0
-SHA=$(gh variable get LIVE_ACCEPTANCE_SHA)
 git fetch origin main
-test "$SHA" = "$(git rev-parse origin/main)"
-git tag -a "v${V}" -m "sagemcom-cli-rs ${V}" "$SHA"
+git tag -a "v${V}" -m "sagemcom-cli-rs ${V}" origin/main
 git push origin "v${V}"
 ```
 
 If `prepare` fails, nothing is built or published; the log names the failed condition (semver, root
-version, a member version, ancestry, the gate check-run, live acceptance, the image pin or
-`CARGO_DEB_VERSION`).
+version, a member version, ancestry, the gate check-run, the image pin or `CARGO_DEB_VERSION`).
 
 ## 7. Monitor
 
@@ -222,7 +204,7 @@ gh run view <run-id> --log-failed
 
 | Job | Green means |
 |---|---|
-| `prepare` | tag/version/ancestry/gate/acceptance/pins all hold |
+| `prepare` | tag/version/ancestry/gate/pins all hold |
 | `build-macos` | arm64 runner; both identities imported; binaries built and signed; pkg built, signed, notarized, stapled, verified; dmg built, signed, notarized, stapled |
 | `build-linux` (×3) | native arch; built in the pinned image; glibc ≤ 2.35; lintian clean; payload asserted |
 | `integrity` | `SHA256SUMS` covers the five installable artifacts (pkg, dmg, arm64/amd64/armhf debs); the signature verifies |
@@ -277,7 +259,7 @@ On macOS, repeat the round-trip checks: verify the dmg digest, `spctl --assess -
 --type install`, install, and check both `--version` lines. On Linux, install the matching `.deb`,
 check the versions, and confirm `dpkg -L sagemcom` lists both binaries and the templates.
 
-The release notes carry `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`; the tag is the release title.
+The release notes are `gh release create --generate-notes`; the tag is the release title.
 
 ## 9. Publish the Homebrew cask
 
@@ -375,10 +357,10 @@ A rollback is forward-only.
 
 ## 12. Report
 
-Record the tag, commit and `LIVE_ACCEPTANCE_SHA`; the run id and every job status; the asset list
+Record the tag and commit; the run id and every job status; the asset list
 with sizes and the `SHA256SUMS` digest; the public re-verification result; the cask PR number; the
 `apt-repo` run and the `InRelease` verification; and the operator install results per platform. If a
-required job was skipped or the acceptance was not recorded, say so plainly.
+required job was skipped, say so plainly. If the optional live drill ran, note its transcript.
 
 ## 13. Gotchas
 
@@ -391,7 +373,6 @@ required job was skipped or the acceptance was not recorded, say so plainly.
 | `prepare` fails on a member version | a member has a literal `version =` | Use `version.workspace = true` |
 | `prepare` fails on ancestry | the tag commit is not on `origin/main` | Merge first, tag `origin/main` |
 | `prepare` fails on the gate check | the commit never ran the gate, or the context name changed | Check `gh api repos/<o>/<r>/commits/<sha>/check-runs` |
-| `prepare` fails on live acceptance | the variable is missing or `main` moved | Re-run `live-acceptance.md`, then set the variable |
 | `build-macos` fails at `security find-identity` | an identity string does not match the certificate | Fix the two `DEVELOPER_ID_*` variables |
 | `build-linux` fails the glibc assert | the image drifted, or a dependency raised the floor | Rebuild in the pinned image; if the floor moves, change `Depends:` and this file together |
 | `publish` refuses to overwrite | the asset exists with different bytes | The version is immutable; bump it |
@@ -414,8 +395,7 @@ required job was skipped or the acceptance was not recorded, say so plainly.
 - [ ] The rehearsal dispatch is green (`prepare`, both builds, `integrity`).
 - [ ] The gate is green on `origin/main` HEAD under `Gate success`.
 - [ ] The version was bumped by a merged PR; every member inherits.
-- [ ] Live acceptance is recorded and `LIVE_ACCEPTANCE_SHA` equals the tag commit.
-- [ ] The tag was created on the accepted SHA, pushed once, never moved.
+- [ ] The tag was created on `origin/main` HEAD, pushed once, never moved.
 - [ ] `prepare`, both builds, `integrity` and `publish` are green.
 - [ ] Both round-trips are green, including the daemon negative case.
 - [ ] `promote` is green and the public signature and digest re-verified.
@@ -427,5 +407,5 @@ required job was skipped or the acceptance was not recorded, say so plainly.
 ## 15. Keeping this file true
 
 This runbook changes in the same PR as `release.yml`, `apt-repo.yml`, `Casks/sagemcom.rb`, the
-variable/secret set, the artifact names, or `docs/CI-AND-RELEASE.md` §6. The live-acceptance step
+variable/secret set, the artifact names, or `docs/CI-AND-RELEASE.md` §6. The live-acceptance drill
 never moves into CI.

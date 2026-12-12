@@ -135,6 +135,8 @@ async fn run_binary(modem: &FakeModem) -> Result<std::process::Output, Box<dyn s
             .args([
                 "--host",
                 url.as_str(),
+                "--min-request-interval-ms",
+                "0",
                 "--user",
                 "admin",
                 "get",

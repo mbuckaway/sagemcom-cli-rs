@@ -23,6 +23,18 @@ const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
 /// Set the fallback for a hand-built [`GlobalArgs`] with an invalid timeout.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Set the minimum request spacing that applies when the flag is absent.
+///
+/// This mirrors [`sagemcom_api::DEFAULT_MIN_REQUEST_INTERVAL`]; a unit test
+/// pins the two values together.
+const DEFAULT_MIN_REQUEST_INTERVAL_MS: u64 = 500;
+
+/// Set the longest request spacing that the flag accepts.
+///
+/// The ceiling matches the daemon schema's `daemon.api_min_interval_ms` bound,
+/// so a huge value cannot overflow the pacer's sleep.
+const MAX_MIN_REQUEST_INTERVAL_MS: u64 = 86_400_000;
+
 /// Select one output format.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1259,6 +1271,17 @@ pub struct GlobalArgs {
     )]
     pub timeout: f64,
 
+    /// Set the minimum spacing between modem API requests in milliseconds.
+    ///
+    /// The limit applies to every request, including retries. `0` disables it.
+    #[arg(
+        long,
+        value_name = "MILLISECONDS",
+        default_value_t = DEFAULT_MIN_REQUEST_INTERVAL_MS,
+        global = true
+    )]
+    pub min_request_interval_ms: u64,
+
     /// Do not reuse the cached modem session.
     #[arg(long, global = true)]
     pub no_cache: bool,
@@ -1282,6 +1305,7 @@ impl Default for GlobalArgs {
             dry_run: false,
             yes: false,
             timeout: DEFAULT_TIMEOUT_SECS,
+            min_request_interval_ms: DEFAULT_MIN_REQUEST_INTERVAL_MS,
             no_cache: false,
         }
     }
@@ -1309,6 +1333,7 @@ impl fmt::Debug for GlobalArgs {
             .field("dry_run", &self.dry_run)
             .field("yes", &self.yes)
             .field("timeout", &self.timeout)
+            .field("min_request_interval_ms", &self.min_request_interval_ms)
             .field("no_cache", &self.no_cache)
             .finish()
     }
@@ -1341,6 +1366,19 @@ impl GlobalArgs {
             Ok(duration) if !duration.is_zero() => duration,
             _ => DEFAULT_TIMEOUT,
         }
+    }
+
+    /// Return the minimum spacing between two modem API requests.
+    ///
+    /// The value clamps to [`MAX_MIN_REQUEST_INTERVAL_MS`], the same one-day
+    /// bound that the daemon schema enforces, so an enormous flag cannot
+    /// overflow the pacer's sleep.
+    #[must_use]
+    pub fn min_request_interval(&self) -> Duration {
+        Duration::from_millis(
+            self.min_request_interval_ms
+                .min(MAX_MIN_REQUEST_INTERVAL_MS),
+        )
     }
 }
 
@@ -1933,7 +1971,7 @@ fn build_client_with_cache_dir(
     )?;
     let mut client = Client::new(
         transport,
-        client_config(resolved, password),
+        client_config(resolved, password, global.min_request_interval()),
         RandNonceSource,
     );
     let (cache, warning) = if global.no_cache {
@@ -1962,7 +2000,11 @@ fn build_client_with_cache_dir(
 }
 
 /// Return the client configuration for one resolved run.
-fn client_config(resolved: &ResolvedConfig, password: &str) -> ClientConfig {
+fn client_config(
+    resolved: &ResolvedConfig,
+    password: &str,
+    min_request_interval: Duration,
+) -> ClientConfig {
     ClientConfig {
         host: resolved.config.host.clone(),
         user: resolved.config.user.clone(),
@@ -1970,6 +2012,7 @@ fn client_config(resolved: &ResolvedConfig, password: &str) -> ClientConfig {
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Legacy,
+        min_request_interval,
     }
 }
 

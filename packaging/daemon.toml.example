@@ -17,6 +17,13 @@ interval_secs = 60
 probe_timeout_secs = 5
 # Count this many failed cycles in a row before a reboot. Must be > 0.
 failure_threshold = 5
+# Space every modem API request by at least this many milliseconds.
+# Range 0..=86400000; 0 disables the limit. On by default at 500.
+api_min_interval_ms = 500
+# When the modem's API stops answering while its port still answers, stop
+# contacting it for this many seconds and log that it needs a power cycle.
+# Range 0..=2592000; 0 disables the quarantine. Default 21600 (six hours).
+stuck_modem_cooldown_secs = 21600
 # Wait this many seconds after a reboot. Zero disables the cooldown.
 reboot_cooldown_secs = 1800
 # Refuse more than this many reboots in one daemon run; the rolling 24 h

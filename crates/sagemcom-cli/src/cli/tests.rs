@@ -6,16 +6,18 @@ use std::time::Duration;
 use clap::Parser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, ValueEnum};
-use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportError};
+use sagemcom_api::{
+    ApiError, ApiMode, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod, SessionState, TransportError,
+};
 use serde_json::json;
 
 use super::{
     Cli, CliError, Command as CliCommand, DaemonCommand, DaemonConfigCommand, DdnsCommand,
     DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs, HiddenValue,
-    HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand,
-    WifiCommand, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
-    client_config, finish, flag_pair, output_options, parse_firewall_level, parse_proto,
-    resolve_config, run, save_session, split_fields,
+    HostCommand, LedsMode, MAX_MIN_REQUEST_INTERVAL_MS, NO_PASSWORD, PortfwCommand, ResolvedConfig,
+    SystemCommand, UpnpCommand, WifiCommand, build_client_with_cache_dir, build_transport,
+    clear_cache, clears_cache, client_config, finish, flag_pair, output_options,
+    parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::{Config, ConfigFlags};
@@ -1072,7 +1074,7 @@ fn test_cli_client_config_carries_host_user_and_password() {
     let resolved = resolved_config(Some("fixture-input"));
 
     // Act
-    let config = client_config(&resolved, "fixture-input");
+    let config = client_config(&resolved, "fixture-input", Duration::from_millis(750));
 
     // Assert
     assert_eq!(config.host, "flag-host");
@@ -1081,6 +1083,138 @@ fn test_cli_client_config_carries_host_user_and_password() {
     assert!(!config.saltrouter_compat);
     assert_eq!(config.authentication_method, EncryptionMethod::Sha512);
     assert_eq!(config.api_mode, ApiMode::Legacy);
+    assert_eq!(config.min_request_interval, Duration::from_millis(750));
+}
+
+#[test]
+fn test_cli_min_request_interval_defaults_to_the_api_default() {
+    // Arrange
+    let global = GlobalArgs::default();
+
+    // Act
+    let interval = global.min_request_interval();
+
+    // Assert
+    assert_eq!(interval, DEFAULT_MIN_REQUEST_INTERVAL);
+}
+
+#[test]
+fn test_cli_min_request_interval_zero_parses() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "--min-request-interval-ms",
+        "0",
+        "get",
+        "Device/X",
+    ];
+
+    // Act
+    let parsed = Cli::try_parse_from(argv)
+        .ok()
+        .map(|cli| cli.global.min_request_interval());
+
+    // Assert
+    assert_eq!(parsed, Some(Duration::ZERO));
+}
+
+#[test]
+fn test_cli_min_request_interval_zero_reaches_client_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `build_client_with_cache_dir` passes the parsed flag through
+    // `cli.global.min_request_interval()` into `client_config`.
+    let argv = [
+        "sagemcom",
+        "--min-request-interval-ms",
+        "0",
+        "get",
+        "Device/X",
+    ];
+    let cli = Cli::try_parse_from(argv)?;
+    let resolved = resolved_config(Some("fixture-input"));
+
+    // Act
+    let config = client_config(
+        &resolved,
+        "fixture-input",
+        cli.global.min_request_interval(),
+    );
+
+    // Assert — the zero flag reaches `ClientConfig` and disables the pacer.
+    assert_eq!(config.min_request_interval, Duration::ZERO);
+    Ok(())
+}
+
+#[test]
+fn test_cli_min_request_interval_custom_reaches_client_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — a value that is neither the default nor the disabled marker.
+    let argv = [
+        "sagemcom",
+        "--min-request-interval-ms",
+        "750",
+        "get",
+        "Device/X",
+    ];
+    let cli = Cli::try_parse_from(argv)?;
+    let resolved = resolved_config(Some("fixture-input"));
+
+    // Act
+    let config = client_config(
+        &resolved,
+        "fixture-input",
+        cli.global.min_request_interval(),
+    );
+
+    // Assert — the parsed milliseconds reach `ClientConfig` unchanged.
+    assert_eq!(config.min_request_interval, Duration::from_millis(750));
+    Ok(())
+}
+
+#[test]
+fn test_cli_min_request_interval_clamps_to_one_day() {
+    // Arrange — an enormous value that would overflow a pacer sleep.
+    let global = GlobalArgs {
+        min_request_interval_ms: u64::MAX,
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let interval = global.min_request_interval();
+
+    // Assert — the flag clamps to the daemon schema's one-day ceiling.
+    assert_eq!(interval, Duration::from_millis(MAX_MIN_REQUEST_INTERVAL_MS));
+}
+
+#[test]
+fn test_cli_min_request_interval_keeps_the_maximum() {
+    // Arrange — exactly the documented ceiling.
+    let global = GlobalArgs {
+        min_request_interval_ms: MAX_MIN_REQUEST_INTERVAL_MS,
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let interval = global.min_request_interval();
+
+    // Assert
+    assert_eq!(interval, Duration::from_millis(MAX_MIN_REQUEST_INTERVAL_MS));
+}
+
+#[test]
+fn test_cli_min_request_interval_help_shows_the_default() {
+    // Arrange
+    let argv = ["sagemcom", "--help"];
+
+    // Act
+    let help = Cli::try_parse_from(argv)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("--min-request-interval-ms"));
+    assert!(help.contains("[default: 500]"));
 }
 
 #[test]

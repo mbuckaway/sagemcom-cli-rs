@@ -82,24 +82,26 @@ impl<T: Transport> ModemClient for Client<T> {
     }
 }
 
-/// Classify one login error into the three startup outcomes.
+/// Classify one login error into the three daemon outcomes.
 ///
-/// A rejected credential or an expired session is [`LoginFailure::Auth`]. A
-/// connection, timeout or TLS failure is [`LoginFailure::Network`]. Every
-/// other failure, such as a protocol error, is [`LoginFailure::Unreachable`].
-/// Only [`LoginFailure::Auth`] selects exit 3; the other two select exit 5.
+/// [`ApiError::Authentication`] and [`ApiError::InvalidSession`] are
+/// [`LoginFailure::Auth`]: the modem rejected the credential or the session.
+/// [`ApiError::Connection`], [`ApiError::Timeout`], [`ApiError::LoginTimeout`]
+/// and [`ApiError::Tls`] are [`LoginFailure::Network`]: the modem could not
+/// carry the request. Every other failure, such as a lockout
+/// ([`ApiError::LoginRetry`]) or a protocol error, is
+/// [`LoginFailure::Unreachable`]; the modem answered, so only a transport class
+/// feeds the stuck counter. Only [`LoginFailure::Auth`] ends the daemon with
+/// exit 3; the daemon keeps running on the other two.
 #[must_use]
 pub fn classify_login_error(error: &ApiError) -> LoginFailure {
-    if error.is_relogin_trigger() {
-        return LoginFailure::Auth;
+    match error {
+        ApiError::Authentication(_) | ApiError::InvalidSession(_) => LoginFailure::Auth,
+        ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_) => {
+            LoginFailure::Network
+        }
+        _ => LoginFailure::Unreachable,
     }
-    if matches!(
-        error,
-        ApiError::Connection(_) | ApiError::Timeout | ApiError::Tls(_)
-    ) {
-        return LoginFailure::Network;
-    }
-    LoginFailure::Unreachable
 }
 
 #[cfg(test)]

@@ -69,6 +69,7 @@ fn config() -> ClientConfig {
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Legacy,
+        min_request_interval: Duration::ZERO,
     }
 }
 
@@ -191,6 +192,7 @@ fn non_utf8_login_reply() -> Vec<u8> {
 #[derive(Default)]
 struct RecorderState {
     requests: Vec<HttpRequest>,
+    instants: Vec<tokio::time::Instant>,
     responses: VecDeque<Result<HttpResponse, TransportError>>,
 }
 
@@ -202,6 +204,10 @@ struct Recorder {
 impl Recorder {
     fn requests(&self) -> Vec<HttpRequest> {
         self.state.lock().expect("recorder lock").requests.clone()
+    }
+
+    fn instants(&self) -> Vec<tokio::time::Instant> {
+        self.state.lock().expect("recorder lock").instants.clone()
     }
 }
 
@@ -215,6 +221,7 @@ impl RecordingTransport {
             recorder: Recorder {
                 state: Arc::new(Mutex::new(RecorderState {
                     requests: Vec::new(),
+                    instants: Vec::new(),
                     responses: responses.into(),
                 })),
             },
@@ -234,6 +241,7 @@ impl Transport for RecordingTransport {
                 .state
                 .lock()
                 .expect("recording transport lock");
+            state.instants.push(tokio::time::Instant::now());
             state.requests.push(request);
             state
                 .responses
@@ -6290,4 +6298,40 @@ fn router_error_does_not_fall_back_to_rest() {
 
     // Assert
     assert!(!fallback);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_client_paces_login_and_read() {
+    // Arrange
+    let transport = RecordingTransport::new(vec![
+        ok_response(fixture("login_success.json")),
+        ok_response(fixture("xpath_value.json")),
+    ]);
+    let recorder = transport.recorder();
+    // A non-default interval proves the pacer reads the config; 500 ms equals
+    // `DEFAULT_MIN_REQUEST_INTERVAL`, so a hard-coded default would pass too.
+    let settings = ClientConfig {
+        min_request_interval: Duration::from_millis(750),
+        ..config()
+    };
+    let mut client = Client::new(
+        transport,
+        settings,
+        SequenceNonceSource::new(vec![NONCE, NONCE]),
+    );
+
+    // Act — two different client methods send one request each.
+    client.login().await.expect("the login succeeds");
+    client
+        .get_value_by_xpath("Device/Status")
+        .await
+        .expect("the read succeeds");
+
+    // Assert
+    let instants = recorder.instants();
+    assert_eq!(instants.len(), 2);
+    let mut stamps = instants.into_iter();
+    let login = stamps.next().expect("the login request is recorded");
+    let read = stamps.next().expect("the read request is recorded");
+    assert_eq!(read - login, Duration::from_millis(750));
 }
