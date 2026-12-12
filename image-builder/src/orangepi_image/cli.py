@@ -34,6 +34,8 @@ DEFAULT_UPSTREAM_DNS = "https://dns.adguard-dns.com/dns-query,https://dns.quad9.
 DEFAULT_USER = "mark"
 DEFAULT_BOARD = "orangepizero"
 DEFAULT_HOSTNAME = "adguard"
+DEFAULT_MODEM_HOST = "192.168.2.1"
+DEFAULT_SAGEMCOM_PASSWORD = ""
 _CONFIG_KEYS = frozenset(
     {
         "ip",
@@ -61,6 +63,8 @@ _CONFIG_KEYS = frozenset(
         "verbose",
         "keep_work",
         "vm_name",
+        "modem_host",
+        "sagemcom_password",
     },
 )
 _CSV_KEYS = frozenset({"dns", "upstream_dns"})
@@ -107,6 +111,8 @@ class Settings:
     flash: str | None
     board: str
     hostname: str
+    modem_host: str
+    sagemcom_password: str
     image_url: str | None
     image: Path | None
     sagemcom_version: str | None
@@ -146,6 +152,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--flash", help="device that receives the final image")
     parser.add_argument("--board", default=DEFAULT_BOARD, help="Orange Pi board name")
     parser.add_argument("--hostname", default=DEFAULT_HOSTNAME, help="image host name")
+    parser.add_argument(
+        "--modem-host",
+        default=DEFAULT_MODEM_HOST,
+        help="sagemcom modem address",
+    )
+    parser.add_argument(
+        "--sagemcom-password",
+        default=DEFAULT_SAGEMCOM_PASSWORD,
+        help="sagemcom modem password",
+    )
     image = parser.add_mutually_exclusive_group()
     image.add_argument("--image-url", help="pinned base image URL")
     image.add_argument("--image", type=Path, help="pinned local base image")
@@ -312,6 +328,8 @@ def _injection(settings: Settings, payload: artifacts.Artifacts) -> inject.Injec
         sagemcom_deb=payload.sagemcom_deb,
         adguard_binary=payload.adguard_binary,
         upstream_dns=settings.upstream_dns,
+        modem_host=settings.modem_host,
+        sagemcom_password=settings.sagemcom_password,
     )
 
 
@@ -449,6 +467,8 @@ def _settings(namespace: argparse.Namespace, *, raw: Sequence[str]) -> Settings:
         flash=cast("str | None", namespace.flash),
         board=cast("str", namespace.board),
         hostname=cast("str", namespace.hostname),
+        modem_host=cast("str", namespace.modem_host),
+        sagemcom_password=cast("str", namespace.sagemcom_password),
         image_url=cast("str | None", namespace.image_url),
         image=cast("Path | None", namespace.image),
         sagemcom_version=cast("str | None", namespace.sagemcom_version),

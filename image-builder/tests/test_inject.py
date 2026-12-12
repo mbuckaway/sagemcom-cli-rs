@@ -22,6 +22,8 @@ def _plan(
     sagemcom: Path | None = None,
     adguard: Path | None = None,
     upstream_dns: tuple[str, ...] = ("https://dns.example/dns-query",),
+    modem_host: str = "192.168.2.1",
+    sagemcom_password: str = "",
 ) -> inject.Injection:
     """Return an injection plan for a test."""
     return inject.Injection(
@@ -41,6 +43,8 @@ def _plan(
         sagemcom_deb=sagemcom,
         adguard_binary=adguard,
         upstream_dns=upstream_dns,
+        modem_host=modem_host,
+        sagemcom_password=sagemcom_password,
     )
 
 
@@ -110,8 +114,40 @@ def test_inject_provisioning_files_have_expected_modes(tmp_path: Path) -> None:
     script = tmp_path / "root/provisioning.sh"
     assert script.stat().st_mode & 0o777 == 0o755
     assert script.read_text().startswith("#!/bin/sh\n")
-    assert (tmp_path / "etc/systemd/system/orangepi-provision.service").read_text() == (
-        inject.PROVISION_SERVICE
+    service = (tmp_path / "etc/systemd/system/orangepi-provision.service").read_text()
+    assert service == inject.PROVISION_SERVICE
+    assert "After=network-online.target armbian-resize-filesystem.service\n" in service
+    assert "RemainAfterExit=yes" not in service
+
+
+def test_inject_real_provisioning_template_renders_placeholders(tmp_path: Path) -> None:
+    """The committed provisioning script renders both of its placeholders."""
+    inject.inject(
+        tmp_path,
+        _plan(modem_host="10.1.2.3", sagemcom_password="s3cret"),
+    )
+    content = (tmp_path / "root/provisioning.sh").read_text()
+    assert 'host = "10.1.2.3"\n' in content
+    assert "SAGEMCOM_PASSWORD=s3cret\n" in content
+    assert "@@MODEM_HOST@@" not in content
+    assert "@@SAGEMCOM_PASSWORD@@" not in content
+
+
+def test_inject_custom_config_dir_renders_template(tmp_path: Path) -> None:
+    """A caller can point the provisioning template at another directory."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "provisioning.sh").write_text(
+        '#!/bin/sh\nmodem="@@MODEM_HOST@@"\npassword="@@SAGEMCOM_PASSWORD@@"\n',
+    )
+    root = tmp_path / "root"
+    inject.inject(
+        root,
+        _plan(modem_host="10.9.9.9", sagemcom_password="secret"),
+        config_dir=config_dir,
+    )
+    assert (root / "root/provisioning.sh").read_text() == (
+        '#!/bin/sh\nmodem="10.9.9.9"\npassword="secret"\n'
     )
 
 
@@ -140,66 +176,145 @@ def test_inject_missing_credentials_render_empty_values(tmp_path: Path) -> None:
     assert 'PRESET_USER_SSH_KEY=""\n' in content
 
 
-def test_inject_both_payload_files_copies_contents_and_modes(tmp_path: Path) -> None:
-    """Both payload files are copied with the expected modes."""
+EXPECTED_ADGUARD_YAML = """\
+schema_version: 35
+http:
+  address: 192.168.2.9:80
+dns:
+  bind_hosts:
+    - 192.168.2.9
+  port: 53
+  upstream_dns:
+    - https://one.example/dns-query
+    - https://two.example/dns-query
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+users: []
+"""
+
+
+def test_inject_sagemcom_and_adguard_write_expected_paths(tmp_path: Path) -> None:
+    """Both payloads are written to their final image locations."""
     deb = tmp_path / "source" / "sagemcom_1.1.0_armhf.deb"
     deb.parent.mkdir()
     deb.write_bytes(b"deb")
     binary = tmp_path / "source" / "AdGuardHome"
     binary.write_bytes(b"bin")
-    inject.inject(tmp_path / "root", _plan(sagemcom=deb, adguard=binary))
-    payload = tmp_path / "root/root/payload"
+    root = tmp_path / "root"
+    inject.inject(
+        root,
+        _plan(
+            sagemcom=deb,
+            adguard=binary,
+            upstream_dns=(
+                "https://one.example/dns-query",
+                "https://two.example/dns-query",
+            ),
+        ),
+    )
+    payload = root / "root/payload"
     assert (payload / "sagemcom_1.1.0_armhf.deb").read_bytes() == b"deb"
     assert (payload / "sagemcom_1.1.0_armhf.deb").stat().st_mode & 0o777 == 0o644
-    assert (payload / "AdGuardHome").read_bytes() == b"bin"
-    assert (payload / "AdGuardHome").stat().st_mode & 0o777 == 0o755
-    assert (tmp_path / "root/etc/adguard-upstream-dns").read_text() == (
-        "https://dns.example/dns-query\n"
+    assert not (payload / "AdGuardHome").exists()
+    adguard = root / "opt/AdGuardHome/AdGuardHome"
+    assert adguard.read_bytes() == b"bin"
+    assert adguard.stat().st_mode & 0o777 == 0o755
+    assert (root / "opt/AdGuardHome/AdGuardHome.yaml").read_text() == EXPECTED_ADGUARD_YAML
+    assert (root / "opt/AdGuardHome/AdGuardHome.yaml").stat().st_mode & 0o777 == 0o644
+    service = (root / "etc/systemd/system/AdGuardHome.service").read_text()
+    assert (root / "etc/systemd/system/AdGuardHome.service").stat().st_mode & 0o777 == 0o644
+    assert service == inject.ADGUARD_SERVICE
+    assert "Type=simple\n" in service
+    assert "WorkingDirectory=/opt/AdGuardHome\n" in service
+    assert "ExecStart=/opt/AdGuardHome/AdGuardHome -c /opt/AdGuardHome/AdGuardHome.yaml\n" in (
+        service
     )
+    assert "Restart=always\n" in service
+    assert "WantedBy=multi-user.target\n" in service
+    assert not (root / "etc/adguard-upstream-dns").exists()
 
 
-@pytest.mark.parametrize(
-    ("sagemcom", "adguard", "expected"),
-    [
-        (True, False, ["sagemcom_1.1.0_armhf.deb"]),
-        (False, True, ["AdGuardHome"]),
-    ],
-)
-def test_inject_payload_selection_copies_requested_files(
-    tmp_path: Path,
-    sagemcom: bool,
-    adguard: bool,
-    expected: list[str],
-) -> None:
-    """Only the selected payload files are copied."""
-    deb = tmp_path / "source" / "sagemcom_1.1.0_armhf.deb"
-    deb.parent.mkdir()
-    deb.write_bytes(b"deb")
-    binary = tmp_path / "source" / "AdGuardHome"
-    binary.write_bytes(b"bin")
-    plan = _plan(
-        sagemcom=deb if sagemcom else None,
-        adguard=binary if adguard else None,
-    )
-    inject.inject(tmp_path / "root", plan)
-    payload = tmp_path / "root/root/payload"
-    assert sorted(path.name for path in payload.iterdir()) == expected
-
-
-def test_inject_no_payload_creates_no_payload_directory(tmp_path: Path) -> None:
-    """Skipping both payloads creates no payload directory."""
-    inject.inject(tmp_path / "root", _plan())
-    assert not (tmp_path / "root/root/payload").exists()
-    assert not (tmp_path / "root/etc/adguard-upstream-dns").exists()
-
-
-def test_inject_adguard_without_upstream_dns_writes_no_dns_file(tmp_path: Path) -> None:
-    """AdGuard without an upstream list writes no DNS config file."""
+def test_inject_adguard_dhcp_listens_on_all_interfaces(tmp_path: Path) -> None:
+    """DHCP networking makes AdGuard listen on every interface."""
     binary = tmp_path / "source" / "AdGuardHome"
     binary.parent.mkdir()
     binary.write_bytes(b"bin")
-    inject.inject(tmp_path / "root", _plan(adguard=binary, upstream_dns=()))
-    assert not (tmp_path / "root/etc/adguard-upstream-dns").exists()
+    root = tmp_path / "root"
+    inject.inject(root, _plan(static=False, adguard=binary))
+    config = (root / "opt/AdGuardHome/AdGuardHome.yaml").read_text()
+    assert "  address: 0.0.0.0:80\n" in config
+    assert "    - 0.0.0.0\n" in config
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("192.168.2.9/24", "192.168.2.9"),
+        ("10.0.0.5", "10.0.0.5"),
+        (None, "0.0.0.0"),
+    ],
+)
+def test_adguard_host_returns_listen_address(address: str | None, expected: str) -> None:
+    """The AdGuard listen address is the host part of the static address."""
+    network = inject.NetworkConfig(address=address, gateway="192.168.2.1", dns=("1.1.1.1",))
+    assert inject._adguard_host(network) == expected
+
+
+@pytest.mark.parametrize(
+    ("urls", "expected"),
+    [
+        ((), ""),
+        (("https://one.example",), "    - https://one.example"),
+        (
+            ("https://one.example", "https://two.example"),
+            "    - https://one.example\n    - https://two.example",
+        ),
+    ],
+)
+def test_upstream_dns_block_renders_yaml_items(
+    urls: tuple[str, ...],
+    expected: str,
+) -> None:
+    """The upstream DNS list renders as YAML list items."""
+    assert inject._upstream_dns_block(urls) == expected
+
+
+def test_inject_sagemcom_only_writes_deb_payload(tmp_path: Path) -> None:
+    """A sagemcom-only image writes the deb and no AdGuard files."""
+    deb = tmp_path / "source" / "sagemcom_1.1.0_armhf.deb"
+    deb.parent.mkdir()
+    deb.write_bytes(b"deb")
+    root = tmp_path / "root"
+    inject.inject(root, _plan(sagemcom=deb))
+    assert (root / "root/payload/sagemcom_1.1.0_armhf.deb").read_bytes() == b"deb"
+    assert not (root / "opt/AdGuardHome").exists()
+
+
+def test_inject_adguard_only_writes_opt_files(tmp_path: Path) -> None:
+    """An AdGuard-only image writes the binary, config, and unit."""
+    binary = tmp_path / "source" / "AdGuardHome"
+    binary.parent.mkdir()
+    binary.write_bytes(b"bin")
+    root = tmp_path / "root"
+    inject.inject(root, _plan(adguard=binary))
+    assert (root / "opt/AdGuardHome/AdGuardHome").read_bytes() == b"bin"
+    assert (root / "opt/AdGuardHome/AdGuardHome.yaml").exists()
+    assert (root / "etc/systemd/system/AdGuardHome.service").exists()
+    assert not (root / "root/payload").exists()
+
+
+def test_inject_no_payload_creates_no_payload_directories(tmp_path: Path) -> None:
+    """Skipping both payloads creates no payload directories."""
+    root = tmp_path / "root"
+    inject.inject(root, _plan())
+    assert not (root / "root/payload").exists()
+    assert not (root / "opt/AdGuardHome").exists()
 
 
 def test_inject_dry_run_prints_writes_and_creates_nothing(

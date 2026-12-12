@@ -75,6 +75,8 @@ def test_parse_args_defaults_match_contract() -> None:
         settings.user,
         settings.board,
         settings.hostname,
+        settings.modem_host,
+        settings.sagemcom_password,
         settings.adguard_version,
         settings.upstream_dns,
         settings.output,
@@ -101,6 +103,8 @@ def test_parse_args_defaults_match_contract() -> None:
         "mark",
         "orangepizero",
         "adguard",
+        "192.168.2.1",
+        "",
         "v1.0.2",
         (
             "https://dns.adguard-dns.com/dns-query",
@@ -178,6 +182,10 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
             "test-vm",
             "--upstream-dns",
             "https://one.test/dns-query",
+            "--modem-host",
+            "10.1.2.3",
+            "--sagemcom-password",
+            "s3cret",
         ],
     )
     assert (
@@ -195,6 +203,8 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
         settings.flash,
         settings.vm_name,
         settings.upstream_dns,
+        settings.modem_host,
+        settings.sagemcom_password,
     ) == (
         "v1.2.3",
         "1.1.0",
@@ -210,6 +220,8 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
         "/dev/sdz",
         "test-vm",
         ("https://one.test/dns-query",),
+        "10.1.2.3",
+        "s3cret",
     )
 
 
@@ -221,7 +233,9 @@ def test_parse_args_config_sets_defaults(tmp_path: Path) -> None:
         'user = "alice"\n'
         "dhcp = true\n"
         'dns = ["9.9.9.9", "8.8.8.8"]\n'
-        'output = "router.img"\n',
+        'output = "router.img"\n'
+        'modem_host = "10.9.9.9"\n'
+        'sagemcom_password = "pw"\n',
     )
     settings = cli.parse_args(["--config", str(config)])
     assert (
@@ -230,7 +244,17 @@ def test_parse_args_config_sets_defaults(tmp_path: Path) -> None:
         settings.dhcp,
         settings.dns,
         settings.output,
-    ) == ("router", "alice", True, ("9.9.9.9", "8.8.8.8"), Path("router.img"))
+        settings.modem_host,
+        settings.sagemcom_password,
+    ) == (
+        "router",
+        "alice",
+        True,
+        ("9.9.9.9", "8.8.8.8"),
+        Path("router.img"),
+        "10.9.9.9",
+        "pw",
+    )
 
 
 def test_parse_args_cli_overrides_config(tmp_path: Path) -> None:
@@ -471,18 +495,30 @@ def test_main_payloads_are_downloaded_and_injected(
                     str(user_key),
                     "--root-key",
                     str(root_key),
+                    "--modem-host",
+                    "10.1.2.3",
+                    "--sagemcom-password",
+                    "s3cret",
                 ],
             )
     assert result == 0
     payload = work / "mnt/root/payload"
     assert (payload / deb.name).read_bytes() == b"deb"
-    assert (payload / "AdGuardHome").read_bytes() == b"bin"
+    assert not (payload / "AdGuardHome").exists()
+    adguard = work / "mnt/opt/AdGuardHome/AdGuardHome"
+    assert adguard.read_bytes() == b"bin"
+    adguard_config = (work / "mnt/opt/AdGuardHome/AdGuardHome.yaml").read_text()
+    assert "  address: 192.168.2.9:80\n" in adguard_config
+    assert "    - https://dns.adguard-dns.com/dns-query\n" in adguard_config
+    assert "    - https://dns.quad9.net/dns-query\n" in adguard_config
+    assert (work / "mnt/etc/systemd/system/AdGuardHome.service").exists()
+    assert not (work / "mnt/etc/adguard-upstream-dns").exists()
     login = (work / "mnt/root/.not_logged_in_yet").read_text()
     assert 'PRESET_USER_SSH_KEY="ssh-rsa USER"\n' in login
     assert 'PRESET_ROOT_SSH_KEY="ssh-rsa ROOT"\n' in login
-    assert (work / "mnt/etc/adguard-upstream-dns").read_text() == (
-        "https://dns.adguard-dns.com/dns-query\nhttps://dns.quad9.net/dns-query\n"
-    )
+    provisioning = (work / "mnt/root/provisioning.sh").read_text()
+    assert 'host = "10.1.2.3"\n' in provisioning
+    assert "SAGEMCOM_PASSWORD=s3cret\n" in provisioning
 
 
 def test_main_latest_sagemcom_version_is_resolved(tmp_path: Path) -> None:
@@ -554,9 +590,10 @@ def test_main_adguard_only_payload_is_injected(
                 ],
             )
     assert result == 0
-    payload = work / "mnt/root/payload"
-    assert (payload / "AdGuardHome").read_bytes() == b"bin"
-    assert sorted(path.name for path in payload.iterdir()) == ["AdGuardHome"]
+    assert (work / "mnt/opt/AdGuardHome/AdGuardHome").read_bytes() == b"bin"
+    assert (work / "mnt/opt/AdGuardHome/AdGuardHome.yaml").exists()
+    assert (work / "mnt/etc/systemd/system/AdGuardHome.service").exists()
+    assert not (work / "mnt/root/payload").exists()
 
 
 def test_main_flash_after_confirmation_writes_device(tmp_path: Path) -> None:

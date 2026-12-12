@@ -54,6 +54,8 @@ ignore = [
     "SIM300",  # set comparisons read left to right
     "PT012",   # context-manager bodies need more than one statement
     "TC003",   # runtime annotation imports are harmless in tests
+    "PLR0913", # plan helpers enumerate the dataclass fields under test
+    "S104",    # bind-all addresses are expected fixture values, not live binds
 ]
 
 [tool.mypy]

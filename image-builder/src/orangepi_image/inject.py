@@ -16,6 +16,7 @@ import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from orangepi_image.shell import run
@@ -23,9 +24,9 @@ from orangepi_image.templates import render
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 DEFAULT_VM_NAME = "orangepi-build"
+CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
 HOSTS_TEMPLATE = "127.0.1.1 @@HOSTNAME@@.local @@HOSTNAME@@\n"
 STATIC_NETPLAN = """\
@@ -60,27 +61,50 @@ PRESET_USER_PASSWORD="@@USER_PASSWORD@@"
 PRESET_USER_SSH_KEY="@@USER_KEY@@"
 PRESET_DEFAULT_REALNAME="@@USER@@"
 """
-PROVISIONING_SCRIPT = """\
-#!/bin/sh
-set -eu
-for deb in /root/payload/*.deb; do
-    [ -e "$deb" ] || continue
-    dpkg -i "$deb"
-done
-if [ -f /root/payload/AdGuardHome ]; then
-    install -m 0755 /root/payload/AdGuardHome /usr/local/bin/AdGuardHome
-fi
-"""
 PROVISION_SERVICE = """\
 [Unit]
 Description=Orange Pi provisioning
-After=network-online.target
+After=network-online.target armbian-resize-filesystem.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/root/provisioning.sh
-RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+ADGUARD_CONFIG = """\
+schema_version: 35
+http:
+  address: @@HTTP_ADDRESS@@
+dns:
+  bind_hosts:
+    - @@BIND_HOST@@
+  port: 53
+  upstream_dns:
+@@UPSTREAM_DNS@@
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+users: []
+"""
+ADGUARD_SERVICE = """\
+[Unit]
+Description=AdGuard Home
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/AdGuardHome
+ExecStart=/opt/AdGuardHome/AdGuardHome -c /opt/AdGuardHome/AdGuardHome.yaml
+Restart=always
 
 [Install]
 WantedBy=multi-user.target
@@ -130,6 +154,8 @@ class Injection:
     sagemcom_deb: Path | None = None
     adguard_binary: Path | None = None
     upstream_dns: tuple[str, ...] = ()
+    modem_host: str = "192.168.2.1"
+    sagemcom_password: str = ""
 
 
 @contextmanager
@@ -194,15 +220,31 @@ def install_payload(
         inject(mountpoint, plan, dry_run=dry_run)
 
 
-def inject(root: Path, plan: Injection, *, dry_run: bool = False) -> None:
+def inject(
+    root: Path,
+    plan: Injection,
+    *,
+    config_dir: Path | None = None,
+    dry_run: bool = False,
+) -> None:
     """Write configuration files and payload files into the root filesystem.
 
     Args:
         root: Mounted root filesystem.
         plan: Files and settings to write.
+        config_dir: Directory with the provisioning template. Defaults to
+            :data:`CONFIG_DIR`.
         dry_run: Print the writes instead of performing them.
 
     """
+    template_dir = CONFIG_DIR if config_dir is None else config_dir
+    provisioning = render(
+        (template_dir / "provisioning.sh").read_text(),
+        {
+            "MODEM_HOST": plan.modem_host,
+            "SAGEMCOM_PASSWORD": plan.sagemcom_password,
+        },
+    )
     _write_text(root, "etc/hostname", f"{plan.hostname}\n", dry_run=dry_run)
     _write_text(
         root,
@@ -226,7 +268,7 @@ def inject(root: Path, plan: Injection, *, dry_run: bool = False) -> None:
     _write_text(
         root,
         "root/provisioning.sh",
-        PROVISIONING_SCRIPT,
+        provisioning,
         mode=0o755,
         dry_run=dry_run,
     )
@@ -353,19 +395,59 @@ def _credential_values(credentials: Credentials) -> dict[str, str]:
 
 
 def _write_payload(root: Path, plan: Injection, *, dry_run: bool) -> None:
-    """Copy the payload artifacts into the image."""
-    payload = root / "root" / "payload"
+    """Write the sagemcom deb and the AdGuard Home files."""
     if plan.sagemcom_deb is not None:
-        _copy(plan.sagemcom_deb, payload / plan.sagemcom_deb.name, 0o644, dry_run=dry_run)
+        _copy(
+            plan.sagemcom_deb,
+            root / "root" / "payload" / plan.sagemcom_deb.name,
+            0o644,
+            dry_run=dry_run,
+        )
     if plan.adguard_binary is not None:
-        _copy(plan.adguard_binary, payload / "AdGuardHome", 0o755, dry_run=dry_run)
-        if plan.upstream_dns:
-            _write_text(
-                root,
-                "etc/adguard-upstream-dns",
-                "\n".join(plan.upstream_dns) + "\n",
-                dry_run=dry_run,
-            )
+        _write_adguard(root, plan, plan.adguard_binary, dry_run=dry_run)
+
+
+def _write_adguard(
+    root: Path,
+    plan: Injection,
+    binary: Path,
+    *,
+    dry_run: bool,
+) -> None:
+    """Install the AdGuard Home binary, config, and service unit."""
+    _copy(binary, root / "opt/AdGuardHome/AdGuardHome", 0o755, dry_run=dry_run)
+    host = _adguard_host(plan.network)
+    _write_text(
+        root,
+        "opt/AdGuardHome/AdGuardHome.yaml",
+        render(
+            ADGUARD_CONFIG,
+            {
+                "HTTP_ADDRESS": f"{host}:80",
+                "BIND_HOST": host,
+                "UPSTREAM_DNS": _upstream_dns_block(plan.upstream_dns),
+            },
+        ),
+        dry_run=dry_run,
+    )
+    _write_text(
+        root,
+        "etc/systemd/system/AdGuardHome.service",
+        ADGUARD_SERVICE,
+        dry_run=dry_run,
+    )
+
+
+def _adguard_host(network: NetworkConfig) -> str:
+    """Return the address AdGuard Home listens on."""
+    if network.address is None:
+        return "0.0.0.0"  # noqa: S104 - DHCP must listen on every interface
+    return network.address.split("/", maxsplit=1)[0]
+
+
+def _upstream_dns_block(upstream_dns: tuple[str, ...]) -> str:
+    """Render upstream DNS URLs as YAML list items."""
+    return "\n".join(f"    - {url}" for url in upstream_dns)
 
 
 def _write_text(
