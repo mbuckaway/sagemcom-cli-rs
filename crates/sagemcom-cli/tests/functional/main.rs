@@ -16,6 +16,8 @@ use sagemcom_config::{Config, HiddenString, template};
 )]
 mod support;
 
+mod config;
+
 use support::{FakeModem, Fixture};
 
 /// Set the ten oracle groups plus the daemon control group that the root registers.

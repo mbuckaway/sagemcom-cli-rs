@@ -1402,7 +1402,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 86] = [
+const COMMAND_TREE_NAMES: [&str; 95] = [
     "host",
     "wifi",
     "dhcp",
@@ -1494,6 +1494,16 @@ const COMMAND_TREE_NAMES: [&str; 86] = [
     "reboot",
     "factory-reset",
     "password",
+    // Phase 5 registers the one configuration group and the daemon reload leaf.
+    "config",
+    "init",
+    "path",
+    "list",
+    "get",
+    "set",
+    "migrate",
+    "doctor",
+    "reload",
 ];
 
 #[test]

@@ -43,6 +43,7 @@ fn run_output(text: &str, warnings: &[&str]) -> RunOutput {
             .iter()
             .map(|warning| (*warning).to_owned())
             .collect(),
+        exit_code: 0,
     }
 }
 

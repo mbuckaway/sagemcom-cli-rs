@@ -3035,13 +3035,25 @@ const GROUP_NAMES: [&str; 11] = [
     "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
 ];
 
-/// Set the five daemon leaves that this epic registers.
-const DAEMON_LEAVES: [&str; 5] = [
+/// Set the six daemon leaves that the tree registers.
+const DAEMON_LEAVES: [&str; 6] = [
     "daemon status",
     "daemon config show",
     "daemon check-now",
     "daemon reboot",
     "daemon stop",
+    "daemon reload",
+];
+
+/// Set the seven configuration leaves that the tree registers.
+const CONFIG_LEAVES: [&str; 7] = [
+    "config init",
+    "config path",
+    "config list",
+    "config get",
+    "config set",
+    "config migrate",
+    "config doctor",
 ];
 
 /// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
@@ -3376,6 +3388,7 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
         .copied()
         .chain(WRITE_LEAVES)
         .chain(DAEMON_LEAVES)
+        .chain(CONFIG_LEAVES)
         .chain(["login", "logout"])
         .map(str::to_owned)
         .collect();

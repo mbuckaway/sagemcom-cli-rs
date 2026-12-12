@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::{GetOptions, KeyError, get, get_with_options, list, set};
+use super::{GetOptions, KeyError, get, get_with_options, list, set, set_partial};
 use crate::schema::Config;
 use crate::secret::HiddenString;
 
@@ -516,4 +516,106 @@ fn test_keys_set_float_non_finite_returns_invalid() {
         result,
         Err(KeyError::Invalid { key, .. }) if key == "connection.timeout_secs"
     ));
+}
+
+#[test]
+fn test_keys_set_partial_sets_the_host_while_the_user_is_empty() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "modem.host", "modem.example");
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(config.modem.host, "modem.example");
+}
+
+#[test]
+fn test_keys_set_partial_sets_the_user_while_the_host_is_empty() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "modem.user", "ada");
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(config.modem.user, "ada");
+}
+
+#[test]
+fn test_keys_set_partial_sets_the_password_while_the_host_is_empty() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "modem.password", "s3cret");
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(config.modem.password.expose(), "s3cret");
+}
+
+#[test]
+fn test_keys_set_partial_rejects_an_empty_required_target() {
+    // Arrange
+    let mut config = base_config();
+
+    // Act
+    let result = set_partial(&mut config, "modem.user", "");
+
+    // Assert
+    assert!(matches!(result, Err(KeyError::Invalid { .. })));
+    assert_eq!(config.modem.user, "ada");
+}
+
+#[test]
+fn test_keys_set_partial_still_validates_an_unrelated_range() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "daemon.interval_secs", "0");
+
+    // Assert
+    assert!(result.is_err_and(|error| error.to_string().contains("1..=86400")));
+}
+
+#[test]
+fn test_keys_set_partial_accepts_a_valid_value_while_another_key_is_empty() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "daemon.interval_secs", "30");
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert_eq!(config.daemon.interval_secs, 30);
+}
+
+#[test]
+fn test_keys_set_partial_unknown_key_is_unknown() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set_partial(&mut config, "nope.host", "x");
+
+    // Assert
+    assert!(matches!(result, Err(KeyError::Unknown { .. })));
+}
+
+#[test]
+fn test_keys_set_still_rejects_an_incomplete_document() {
+    // Arrange
+    let mut config = Config::default();
+
+    // Act
+    let result = set(&mut config, "modem.host", "modem.example");
+
+    // Assert
+    assert!(matches!(result, Err(KeyError::Invalid { .. })));
+    assert_eq!(config.modem.host, "");
 }

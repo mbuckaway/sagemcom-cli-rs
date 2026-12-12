@@ -396,6 +396,13 @@ pub enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    /// Create, inspect and change the one configuration file.
+    #[command(about = "Create, inspect and change the one configuration file.")]
+    Config {
+        /// Select one configuration command.
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
 }
 
 /// Select one daemon command.
@@ -420,6 +427,75 @@ pub enum DaemonCommand {
     /// Stop the daemon.
     #[command(about = "Stop the daemon and wait for its socket to disappear.")]
     Stop,
+    /// Ask the daemon to re-read the configuration file.
+    #[command(about = "Ask the daemon to re-read the configuration file.")]
+    Reload,
+}
+
+/// Select one configuration command.
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Write the complete configuration template.
+    #[command(about = "Write the complete configuration template.")]
+    Init {
+        /// Overwrite an existing configuration file.
+        #[arg(long, help = "Overwrite an existing configuration file.")]
+        force: bool,
+    },
+    /// Print the resolved configuration path.
+    #[command(about = "Print the resolved configuration path.")]
+    Path,
+    /// Print every configuration key and its value.
+    #[command(about = "Print every configuration key and its value.")]
+    List,
+    /// Print one configuration value.
+    #[command(about = "Print one configuration value by its dotted key.")]
+    Get {
+        /// Set the dotted `section.field` key.
+        #[arg(value_name = "KEY", help = "Set the dotted section.field key.")]
+        key: String,
+    },
+    /// Change one configuration value and save the file.
+    #[command(about = "Change one configuration value and save the file.")]
+    Set {
+        /// Set the dotted `section.field` key.
+        #[arg(value_name = "KEY", help = "Set the dotted section.field key.")]
+        key: String,
+        /// Set the value. Omit it when `--stdin` supplies the value.
+        #[arg(value_name = "VALUE", help = "Set the value; use --stdin to read it.")]
+        value: Option<String>,
+        /// Read the value from standard input.
+        #[arg(
+            long,
+            conflicts_with = "value",
+            help = "Read the value from standard input and trim one trailing newline."
+        )]
+        stdin: bool,
+    },
+    /// Migrate the old `cli.toml` and `daemon.toml`.
+    #[command(about = "Migrate the old cli.toml and daemon.toml onto config.toml.")]
+    Migrate {
+        /// Set the directory that holds the old files.
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Set the directory that holds cli.toml and daemon.toml; default is the config directory."
+        )]
+        from: Option<PathBuf>,
+        /// Overwrite an existing configuration file.
+        #[arg(long, help = "Overwrite an existing configuration file.")]
+        force: bool,
+        /// Read the password from this environment file.
+        #[arg(
+            long = "import-env-file",
+            value_name = "PATH",
+            help = "Read SAGEMCOM_PASSWORD or a related name from PATH for modem.password."
+        )]
+        import_env_file: Option<PathBuf>,
+    },
+    /// Run the configuration checklist.
+    #[command(about = "Check the configuration file, its modes and the daemon socket.")]
+    Doctor,
 }
 
 /// Select one daemon configuration command.
@@ -1300,6 +1376,8 @@ pub struct RunOutput {
     pub text: String,
     /// Hold the warnings to write to standard error first.
     pub warnings: Vec<String>,
+    /// Set the process exit code that this output reports.
+    pub exit_code: u8,
 }
 
 /// Run the parsed command and return its rendered output.
@@ -1311,14 +1389,20 @@ pub struct RunOutput {
 /// available, or the modem request fails.
 pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
     let Cli { global, command } = cli;
-    let resolved = resolve_config(&global)?;
-    let options = output_options(&global, &resolved)?;
-    let context = RunContext {
-        global: &global,
-        resolved: &resolved,
-        options: &options,
-    };
-    execute(&context, command).await
+    match command {
+        // The configuration group must run before a configuration file exists.
+        Command::Config { command } => crate::commands::config::run(&global, command).await,
+        command => {
+            let resolved = resolve_config(&global)?;
+            let options = output_options(&global, &resolved)?;
+            let context = RunContext {
+                global: &global,
+                resolved: &resolved,
+                options: &options,
+            };
+            execute(&context, command).await
+        }
+    }
 }
 
 /// Hold the settings that every command shares.
@@ -1402,7 +1486,11 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
             DaemonCommand::CheckNow => crate::commands::run_daemon_check_now(context).await,
             DaemonCommand::Reboot => crate::commands::run_daemon_reboot(context).await,
             DaemonCommand::Stop => crate::commands::run_daemon_stop(context).await,
+            DaemonCommand::Reload => crate::commands::run_daemon_reload(context).await,
         },
+        // `run` routes this arm before it resolves a configuration, so a
+        // configuration command still works when no file exists.
+        Command::Config { command } => crate::commands::config::run(context.global, command).await,
     }
 }
 
@@ -2093,6 +2181,7 @@ pub(crate) fn finish(
     Ok(RunOutput {
         text: output::emit(value, options)?,
         warnings,
+        exit_code: 0,
     })
 }
 

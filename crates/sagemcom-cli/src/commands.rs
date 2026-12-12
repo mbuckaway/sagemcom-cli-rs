@@ -295,7 +295,11 @@ impl Session {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        RunOutput { text, warnings }
+        RunOutput {
+            text,
+            warnings,
+            exit_code: 0,
+        }
     }
 
     /// Map one read failure to the CLI error and clear an unusable cache.
@@ -4567,6 +4571,8 @@ const DAEMON_CHECK_PATH: &str = "/v1/check";
 const DAEMON_REBOOT_PATH: &str = "/v1/reboot";
 /// Set the daemon stop path (`DESIGN.md` §11.2).
 const DAEMON_STOP_PATH: &str = "/v1/stop";
+/// Set the daemon reload path.
+const DAEMON_RELOAD_PATH: &str = "/v1/reload";
 /// Set the interval between two stop socket polls.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Cap the wait for a stopped daemon to unlink its socket.
@@ -4686,6 +4692,7 @@ pub(crate) async fn run_daemon_stop(context: &RunContext<'_>) -> Result<RunOutpu
     Ok(RunOutput {
         text: output.text,
         warnings: vec![STOP_SOCKET_WARNING.to_owned()],
+        exit_code: 0,
     })
 }
 
@@ -4732,11 +4739,28 @@ fn daemon_client(context: &RunContext<'_>) -> Result<DaemonClient, CliError> {
     )?)
 }
 
+/// Run `daemon reload`.
+///
+/// Send one empty body. The daemon re-reads the file and answers with the
+/// fields that need a restart; every other change applies live. A validation
+/// failure keeps the running daemon on its previous configuration.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_reload(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
+    let value = client.post_empty(DAEMON_RELOAD_PATH).await?;
+    render_daemon_object(value, context)
+}
+
 /// Render one daemon JSON object.
 fn render_daemon_object(value: Value, context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let value = require_daemon_object(value)?;
     finish(&value, Vec::new(), context.options)
 }
+
+pub(crate) mod config;
 
 #[cfg(test)]
 mod tests;

@@ -14,6 +14,7 @@
 
 pub mod keys;
 pub mod load;
+pub mod migrate;
 pub mod paths;
 pub mod save;
 pub mod schema;
@@ -21,8 +22,9 @@ pub mod secret;
 pub mod template;
 pub mod validate;
 
-pub use keys::{GetOptions, KeyError, get, get_with_options, list, set};
+pub use keys::{GetOptions, KeyError, get, get_with_options, list, set, set_partial};
 pub use load::{ParseError, parse};
+pub use migrate::{MigrateError, Migration};
 pub use schema::{
     Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig, ModemConfig,
     OutputConfig, OutputFormat, ProbesConfig, Protocol, SCHEMA_VERSION, UnknownOutputFormat,

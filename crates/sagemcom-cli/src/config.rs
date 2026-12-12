@@ -106,7 +106,7 @@ pub(crate) fn env_var(key: &str) -> Option<String> {
 }
 
 /// Resolve the configuration path from the flag and the environment.
-fn resolve_path(
+pub(crate) fn resolve_path(
     explicit: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<PathBuf, CliError> {
@@ -134,11 +134,15 @@ fn resolve_path(
     })
 }
 
-/// Read, parse and validate one configuration file.
-fn load_config(path: &Path) -> Result<Config, CliError> {
+/// Read and parse one configuration file without validating its values.
+pub(crate) fn read_config(path: &Path) -> Result<Config, CliError> {
     let text = read_source(path)?;
-    let config =
-        load::parse(&text).map_err(|error| CliError::Config(parse_message(path, &error)))?;
+    load::parse(&text).map_err(|error| CliError::Config(parse_message(path, &error)))
+}
+
+/// Read, parse and validate one configuration file.
+pub(crate) fn load_config(path: &Path) -> Result<Config, CliError> {
+    let config = read_config(path)?;
     validate::validate(&config)
         .map_err(|error| CliError::Config(validation_message(path, &error)))?;
     Ok(config)

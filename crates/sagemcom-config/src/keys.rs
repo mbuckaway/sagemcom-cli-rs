@@ -5,12 +5,15 @@
 use serde_json::Value;
 
 use crate::schema::{Config, ConfigFile};
-use crate::validate::validate;
+use crate::secret::HiddenString;
+use crate::validate::{ValidationError, validate};
 
 /// Set the dotted key of the password leaf.
 const PASSWORD_KEY: &str = "modem.password";
 /// Set the marker that replaces a secret in output.
 const REDACTED: &str = "***";
+/// Set the placeholder that stands in for an unrelated empty required key.
+const REQUIRED_SENTINEL: &str = "x";
 
 /// Select how a read treats secret values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -73,12 +76,42 @@ pub fn get_with_options(
 /// accepts a decimal integer, a boolean leaf accepts `true` or `false`, and the
 /// `probes.sites` leaf accepts a comma-separated list. The check validates the
 /// whole configuration, so a rejected set leaves the configuration unchanged.
+/// Use [`set_partial`] to fill the required keys of a new file one at a time.
 ///
 /// # Errors
 ///
 /// Return [`KeyError`] when the key names no leaf, when the text does not fit
 /// the leaf type, or when the result breaks a validation rule.
 pub fn set(config: &mut Config, key: &str, value: &str) -> Result<(), KeyError> {
+    set_impl(config, (key, value), false)
+}
+
+/// Replace one configuration value on a document that may still lack a
+/// required key.
+///
+/// A new file from the template has `modem.host`, `modem.user` and
+/// `modem.password` empty, so the operator sets them one at a time. This
+/// function validates the changed value and every other rule: it probes a copy
+/// where each unrelated empty required key holds a placeholder, then stores the
+/// document with those keys still empty. Setting a required key to the empty
+/// string is still rejected.
+///
+/// # Errors
+///
+/// Return [`KeyError`] when the key names no leaf, when the text does not fit
+/// the leaf type, or when the result breaks a validation rule that this edit
+/// can break.
+pub fn set_partial(config: &mut Config, key: &str, value: &str) -> Result<(), KeyError> {
+    set_impl(config, (key, value), true)
+}
+
+/// Replace one value and apply the chosen validation policy.
+fn set_impl(
+    config: &mut Config,
+    edit: (&str, &str),
+    allow_incomplete: bool,
+) -> Result<(), KeyError> {
+    let (key, value) = edit;
     let mut root = document(config);
     let current = walk(&root, key)?.clone();
     let next = coerce(&current, key, value)?;
@@ -86,9 +119,41 @@ pub fn set(config: &mut Config, key: &str, value: &str) -> Result<(), KeyError> 
     let file: ConfigFile =
         serde_json::from_value(root).map_err(|error| invalid(key, &error.to_string()))?;
     let next_config = Config::from(file);
-    validate(&next_config).map_err(|error| invalid(key, &error.to_string()))?;
+    validate_next(&next_config, key, allow_incomplete)
+        .map_err(|error| invalid(key, &error.to_string()))?;
     *config = next_config;
     Ok(())
+}
+
+/// Validate one edited document, filling unrelated empty required keys first.
+fn validate_next(
+    config: &Config,
+    key: &str,
+    allow_incomplete: bool,
+) -> Result<(), ValidationError> {
+    if !allow_incomplete {
+        return validate(config);
+    }
+    let mut probe = config.clone();
+    fill_required(&mut probe, key);
+    validate(&probe)
+}
+
+/// Fill every empty required key except the one being set.
+fn fill_required(config: &mut Config, target: &str) {
+    let fields: [(&str, &mut String); 3] = [
+        ("modem.host", &mut config.modem.host),
+        ("modem.user", &mut config.modem.user),
+        ("logging.filter", &mut config.logging.filter),
+    ];
+    for (name, value) in fields {
+        if name != target && value.is_empty() {
+            REQUIRED_SENTINEL.clone_into(value);
+        }
+    }
+    if target != PASSWORD_KEY && config.modem.password.expose().is_empty() {
+        config.modem.password = HiddenString::from(REQUIRED_SENTINEL);
+    }
 }
 
 /// List every leaf as a dotted `section.field` key and its value.

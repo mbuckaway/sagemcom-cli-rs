@@ -70,11 +70,13 @@ fn write_run_output_to(
         }
     }
     if run_output.text.is_empty() {
-        return ExitCode::SUCCESS;
+        return ExitCode::from(run_output.exit_code);
     }
     match output::write_stdout(stdout, &run_output.text) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(run_output.exit_code),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            ExitCode::from(run_output.exit_code)
+        }
         Err(_) => ExitCode::FAILURE,
     }
 }
