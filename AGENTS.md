@@ -5,7 +5,8 @@ Guidance for agents and contributors. Read `docs/` (the plan-create doc set) and
 
 ## Read first
 
-1. `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/PROJECTPLAN.md`.
+1. `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/PROJECTPLAN.md`, and the configuration contract
+   in `crates/sagemcom-config/src/{schema,template,validate}.rs`.
 2. `${HOME}/.agents/rules/global-hard-rules.md`, `read-patterns.md`, `prefer-library-code.md`,
    `coding-guidelines.md`, `git.md`.
 3. Vendored `CODINGSTANDARDS-RUST.md` (RS-1…RS-24), `CODINGSTANDARDS-SIMPLECODE.md`,
@@ -18,6 +19,23 @@ Guidance for agents and contributors. Read `docs/` (the plan-create doc set) and
 `POST /v1/reboot`, not `sagemcom system reboot`. Live reboots are **operator-only**. Agent-run tests
 must mock the reboot; the operator runs the live reboot acceptance test. The daemon, once the user
 starts it, is the only thing that may reboot automatically (per its config).
+
+## Configuration
+
+- One file: `$XDG_CONFIG_HOME/sagemcom/config.toml`, else `~/.config/sagemcom/config.toml`.
+  `cli.toml`, `daemon.toml` and `.env` are gone, and no environment variable sets a setting.
+  `modem.host`, `modem.user` and `modem.password` have no defaults.
+- `sagemcom config set <key> <value>` is the only durable way a setting changes; `--config` selects
+  the file. Only `--host`, `--user` and `--password` override a setting, and only for one run; they
+  never write the file.
+- Tests build a temporary configuration with `sagemcom_config::template::render` and
+  `sagemcom_config::save::write_atomic` (mode 0600), then pass `--config`. Never read or write a
+  developer or operator configuration file, and never rely on an environment variable for a setting.
+- A missing file, a loose mode, an unknown key, a newer `schema_version` or an empty required key
+  makes the daemon and every command that reaches the modem exit 8 with the fix named. Assert the
+  code.
+- The daemon never writes the file. It loads it at startup and again on `POST /v1/reload`;
+  `GET /v1/config` is redacted.
 
 ## Standards
 

@@ -60,10 +60,8 @@ The release workflow cannot run it either, and nothing in the workflow waits for
 - [ ] The candidate SHA is `origin/main` HEAD, the gate is green on it, and no PR is about to merge.
 - [ ] The candidate binaries are built from that SHA (`cargo build --release --locked`) — not from a
       stale `target/` and not from an earlier artifact.
-- [ ] `SAGEMCOM_PASSWORD` (or `SAGEMCOM_PW`) is available in the environment or `.env` (0600); the
-      secret is not on a command line.
-- [ ] `~/.config/sagemcom/cli.toml` (and `daemon.toml` for the daemon leg) names the right
-      `modem.host`, `modem.user`, `modem.port`.
+- [ ] `~/.config/sagemcom/config.toml` is mode 0600 and names the right `modem.host`, `modem.user`,
+      `modem.port`; `sagemcom config list` reads it.
 - [ ] The modem answers a normal login and a normal read **before** you start. On macOS 15+, grant
       **Local Network** access to the app that runs the binary (System Settings → Privacy & Security →
       Local Network). Without it, an Apple-signed `curl` can reach the router while the built binary
@@ -187,8 +185,9 @@ Pass requires all three:
 The operator wrapper (`scripts/operator/reboot-acceptance.sh --i-am-the-operator`) enforces this
 sequence itself: it first proves the modem actually **dropped** (a modem that never drops did not
 reboot), then polls its HTTP endpoint until it answers again, then polls `wan --no-cache` until
-`.status == UP`, then retries the post reads and the site probe before printing `PASS`. It reads
-`SAGEMCOM_HOST`/`SAGEMCOM_PORT` when the modem is not at the default `192.168.1.1:80`.
+`.status == UP`, then retries the post reads and the site probe before printing `PASS`. It reads the
+target from `config.toml`; the wrapper also accepts `SAGEMCOM_HOST`/`SAGEMCOM_PORT` as an override
+when the config does not name the target.
 
 If any is false, the acceptance failed. Record the literal values; do not retry the reboot to "see if
 it works this time".
@@ -207,10 +206,10 @@ The wrapper is `scripts/operator/daemon-acceptance.sh`. Its live path refuses `A
 `--dry-run` stay readable for anyone and invoke nothing, so run the dry run first and keep the
 output. The script never triggers a check: the daemon runs its own cycle, observed in its log.
 
-1. Start the daemon in the foreground with the release candidate and the real `daemon.toml`:
+1. Start the daemon in the foreground with the release candidate and the real `config.toml`:
 
    ```sh
-   RUST_LOG=info ./target/release/sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
+   RUST_LOG=info ./target/release/sagemcom-daemon --config ~/.config/sagemcom/config.toml
    ```
 
    Observe one cycle in the log (`the cycle recorded one failure`, `rebooting the modem`, or no

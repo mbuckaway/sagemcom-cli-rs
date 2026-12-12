@@ -12,9 +12,11 @@
 )]
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use sagemcom_api::auth::{auth_key_sha512, credential_sha512, sha512_hex};
+use sagemcom_config::{Config, HiddenString, template};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -127,20 +129,33 @@ fn assert_get_value_envelope(
 /// Run the built binary against one fake modem.
 async fn run_binary(modem: &FakeModem) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let url = modem.url();
-    let password = TEST_CREDENTIAL.to_owned();
+    let dir = tempfile::TempDir::new()?;
+    let mut config = Config::default();
+    "192.0.2.1".clone_into(&mut config.modem.host);
+    "admin".clone_into(&mut config.modem.user);
+    config.modem.password = HiddenString::from(TEST_CREDENTIAL);
+    config.connection.min_request_interval_ms = 0;
+    config.control.socket_path = dir
+        .path()
+        .join("daemon.sock")
+        .to_string_lossy()
+        .into_owned();
+    let config_path = dir.path().join(template::FILE_NAME);
+    sagemcom_config::save::write_atomic(&config_path, template::render(&config).as_bytes())?;
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600))?;
+    let config_text = config_path.to_string_lossy().into_owned();
     Ok(tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_sagemcom"))
             .env_clear()
-            .env("SAGEMCOM_PASSWORD", &password)
             .args([
+                "--config",
+                config_text.as_str(),
                 "--host",
                 url.as_str(),
-                "--min-request-interval-ms",
-                "0",
                 "--user",
                 "admin",
                 "get",
-                "Device/DeviceInfo/SerialNumber",
+                XPATH,
             ])
             .output()
     })

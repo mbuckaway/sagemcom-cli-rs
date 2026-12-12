@@ -7,7 +7,7 @@
 //! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
 //! the value parser and the destructive gate without any HTTP request.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sagemcom_api::{
@@ -20,10 +20,10 @@ use super::{
     DdnsSetOptions, DhcpSetOptions, DiagProbe, GUARDED_METHODS, PortfwAddOptions, PreviewSecrets,
     RPC_GUARDED_METHODS, WifiRadioSetOptions, WifiSetOptions, WriteGate, WriteKind, accounts_rows,
     action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in,
-    daemon_config_patch, daemon_reboot_preview, ddns_row, ddns_set_actions, describe_row,
-    dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters,
-    diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions,
-    dns_row, factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
+    daemon_reboot_preview, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
+    dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
+    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row,
+    factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
     firewall_ping_action, firewall_row, host_ipv4, host_phys_address, host_row, host_uid,
     hosts_read_options, info_row, interface_reference, interface_uid_xpath, is_ipv4_literal,
     is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value,
@@ -45,290 +45,6 @@ fn named(pairs: &[(&str, Value)]) -> Vec<(String, Option<Value>)> {
         .iter()
         .map(|(key, value)| ((*key).to_owned(), Some(value.clone())))
         .collect()
-}
-
-// ------------------------------------------------------- daemon config
-
-/// Build the positional `KEY VALUE` list of one `daemon config set` call.
-fn set_args(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| (*value).to_owned()).collect()
-}
-
-#[test]
-fn test_daemon_config_patch_integer_key_is_a_number() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs", "45"]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"daemon": {"interval_secs": 45}})));
-}
-
-#[test]
-fn test_daemon_config_patch_scheduled_reboot_key_is_a_number() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_secs", "3600"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {"scheduled_reboot_secs": 3600}}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_api_min_interval_is_a_number() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.api_min_interval_ms", "0"]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"daemon": {"api_min_interval_ms": 0}})));
-}
-
-#[test]
-fn test_daemon_config_patch_stuck_cooldown_is_a_number() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.stuck_modem_cooldown_secs", "21600"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {"stuck_modem_cooldown_secs": 21600}}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_negative_integer_is_a_number() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.failure_threshold", "-1"]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"daemon": {"failure_threshold": -1}})));
-}
-
-#[test]
-fn test_daemon_config_patch_max_integer_is_a_number() {
-    // Arrange
-    let value = i64::MAX.to_string();
-
-    // Act
-    let patch = daemon_config_patch(&set_args(&["modem.port", &value]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"modem": {"port": i64::MAX}})));
-}
-
-#[test]
-fn test_daemon_config_patch_integer_overflow_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["modem.port", "9223372036854775808"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "value for modem.port must be an integer".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_weekly_weekday_is_text() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_weekday", "Sat"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {"scheduled_reboot_weekday": "Sat"}}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_weekly_time_is_text() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.scheduled_reboot_time", "03:00"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {"scheduled_reboot_time": "03:00"}}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_weekly_pair_is_one_section() {
-    // Act — both halves of the pair in one patch.
-    let patch = daemon_config_patch(&set_args(&[
-        "daemon.scheduled_reboot_weekday",
-        "Sat",
-        "daemon.scheduled_reboot_time",
-        "03:00",
-    ]));
-
-    // Assert — one `daemon` object carries both keys.
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {
-            "scheduled_reboot_weekday": "Sat",
-            "scheduled_reboot_time": "03:00",
-        }}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_weekly_pair_clears_with_empty_values() {
-    // Act — empty values disable both halves in one patch.
-    let patch = daemon_config_patch(&set_args(&[
-        "daemon.scheduled_reboot_weekday",
-        "",
-        "daemon.scheduled_reboot_time",
-        "",
-    ]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Ok(json!({"daemon": {
-            "scheduled_reboot_weekday": "",
-            "scheduled_reboot_time": "",
-        }}))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_two_sections_merge() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&[
-        "daemon.interval_secs",
-        "45",
-        "modem.host",
-        "192.168.1.2",
-    ]));
-
-    // Assert — each pair lands in its own section.
-    assert_eq!(
-        patch,
-        Ok(json!({
-            "daemon": {"interval_secs": 45},
-            "modem": {"host": "192.168.1.2"},
-        }))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_odd_pairs_is_usage() {
-    // Act — a key without its value.
-    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "daemon config set takes one or more KEY VALUE pairs".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_no_pairs_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&[]);
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "daemon config set takes one or more KEY VALUE pairs".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_string_key_is_verbatim() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["modem.host", "a=b,c"]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"modem": {"host": "a=b,c"}})));
-}
-
-#[test]
-fn test_daemon_config_patch_sites_key_is_a_list() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["probes.sites", "a,b,c"]));
-
-    // Assert
-    assert_eq!(patch, Ok(json!({"probes": {"sites": ["a", "b", "c"]}})));
-}
-
-#[test]
-fn test_daemon_config_patch_unknown_key_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.nope", "1"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "unknown daemon config key: daemon.nope".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_key_without_section_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["interval_secs", "1"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "daemon config key must be section.key: interval_secs".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_non_integer_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["daemon.interval_secs", "soon"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "value for daemon.interval_secs must be an integer".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_empty_site_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["probes.sites", "a,,b"]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "value for probes.sites has an empty list entry".to_owned()
-        ))
-    );
-}
-
-#[test]
-fn test_daemon_config_patch_empty_sites_is_usage() {
-    // Act
-    let patch = daemon_config_patch(&set_args(&["probes.sites", ""]));
-
-    // Assert
-    assert_eq!(
-        patch,
-        Err(CliError::Usage(
-            "value for probes.sites has an empty list entry".to_owned()
-        ))
-    );
 }
 
 #[test]
@@ -3319,14 +3035,25 @@ const GROUP_NAMES: [&str; 11] = [
     "host", "wifi", "dhcp", "portfw", "dmz", "upnp", "firewall", "ddns", "diag", "system", "daemon",
 ];
 
-/// Set the six daemon leaves that this epic registers.
+/// Set the six daemon leaves that the tree registers.
 const DAEMON_LEAVES: [&str; 6] = [
     "daemon status",
     "daemon config show",
-    "daemon config set",
     "daemon check-now",
     "daemon reboot",
     "daemon stop",
+    "daemon reload",
+];
+
+/// Set the seven configuration leaves that the tree registers.
+const CONFIG_LEAVES: [&str; 7] = [
+    "config init",
+    "config path",
+    "config list",
+    "config get",
+    "config set",
+    "config migrate",
+    "config doctor",
 ];
 
 /// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
@@ -3661,6 +3388,7 @@ fn test_commands_leaf_rows_have_no_unexpected_leaf() {
         .copied()
         .chain(WRITE_LEAVES)
         .chain(DAEMON_LEAVES)
+        .chain(CONFIG_LEAVES)
         .chain(["login", "logout"])
         .map(str::to_owned)
         .collect();
@@ -3791,15 +3519,13 @@ fn test_read_leaf_table_names_an_existing_functional_test() {
 fn test_paths_returns_the_typed_catalog_unavailable_error() {
     // Arrange — the catalog asset is a named exclusion (`PARITY.md` §7.2).
     let global = crate::cli::GlobalArgs::default();
+    let mut config = sagemcom_config::Config::default();
+    config.modem.host = String::new();
+    config.modem.user = String::new();
+    config.control.socket_path = String::new();
     let resolved = crate::config::ResolvedConfig {
-        config: crate::config::Config {
-            host: String::new(),
-            user: String::new(),
-        },
-        password: None,
-        output_format: None,
-        ca_cert: None,
-        insecure: false,
+        config,
+        path: PathBuf::from("/tmp/config.toml"),
     };
     let options = crate::output::OutputOptions {
         format: crate::cli::Format::Json,
@@ -6224,4 +5950,41 @@ fn test_redact_xpath_secrets_ignores_a_non_array() {
 
     // Assert
     assert_eq!(value, json!("not an action list"));
+}
+
+/// Assert that the CLI crate never references the daemon crate.
+///
+/// `CODE_STRUCTURE.md` makes the dependency one-way: `sagemcom-cli` and
+/// `sagemcom-daemon` both depend on `sagemcom-config`, and neither binary
+/// depends on the other. Reading this crate's own sources fails here when a
+/// future change reintroduces the edge.
+#[test]
+fn test_cli_sources_never_reference_the_daemon_crate() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — spell the forbidden token in two halves so this test does not
+    // match its own source.
+    let needle = concat!("sagemcom", "_daemon");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut directories = vec![root];
+    let mut offenders = Vec::new();
+
+    // Act
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().and_then(std::ffi::OsStr::to_str) == Some("rs")
+                && std::fs::read_to_string(&path)?.contains(needle)
+            {
+                offenders.push(path);
+            }
+        }
+    }
+
+    // Assert
+    assert!(
+        offenders.is_empty(),
+        "the CLI crate must not reference {needle}: {offenders:?}"
+    );
+    Ok(())
 }

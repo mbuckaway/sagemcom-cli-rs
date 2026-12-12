@@ -175,8 +175,8 @@ jobs:
           install -m 644 LICENSE "$root/usr/local/share/doc/sagemcom/LICENSE"
           install -m 644 packaging/README.txt \
             "$root/usr/local/share/doc/sagemcom/README.txt"
-          install -m 644 packaging/daemon.toml.example \
-            "$root/usr/local/share/doc/sagemcom/daemon.toml.example"
+          install -m 644 packaging/config.toml.example \
+            "$root/usr/local/share/doc/sagemcom/config.toml.example"
       - name: Sign the daemon app bundle
         # Sign the bundle itself so its sealed Info.plist and nested executable
         # share one identity. Do not use --deep; it would re-sign the nested copy.
@@ -377,6 +377,8 @@ jobs:
             | grep -E '/usr/share/sagemcom/packaging/ca\.buckaway\.sagemcom-daemon\.plist\.in$'
           printf '%s\n' "$listing" \
             | grep -E '/usr/share/sagemcom/packaging/sagemcom-daemon\.service\.in$'
+          printf '%s\n' "$listing" \
+            | grep -E '/usr/share/doc/sagemcom/config\.toml\.example$'
       - name: Upload the package
         uses: actions/upload-artifact@v4
         with:
@@ -593,25 +595,28 @@ jobs:
           codesign --verify --strict "$bundle"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
             "$bundle/Contents/Info.plist")" = "ca.buckaway.sagemcom-daemon"
-      - name: Prove the daemon service round-trip
+      - name: Prove the config and service round-trip
         # The service file is rendered, never loaded: the daemon must not run
-        # and must never contact a modem.
+        # and must never contact a modem. The package cannot create the
+        # per-user file, because installer scripts run as root and root is
+        # exempt from Local Network privacy.
         run: |
           set -euo pipefail
           home="$RUNNER_TEMP/roundtrip-home"
           rm -rf "$home"
           mkdir -p "$home"
-          config="$home/.config/sagemcom/daemon.toml"
+          config="$home/.config/sagemcom/config.toml"
           plist="$home/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"
 
-          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon init
-          test "$(stat -f '%Lp' "$config")" = "644"
-          if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
-            echo 'daemon.toml contains a password key' >&2
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom config init
+          test "$(stat -f '%Lp' "$config")" = "600"
+          if ! grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
+            echo 'config.toml is missing the password key' >&2
             exit 1
           fi
-          if HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/local/bin/sagemcom-daemon init; then
-            echo 'init overwrote daemon.toml without --force' >&2
+          if HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+            /usr/local/bin/sagemcom config init; then
+            echo 'config init overwrote config.toml without --force' >&2
             exit 1
           fi
 
@@ -703,7 +708,8 @@ jobs:
             | grep -Fx /usr/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in
           dpkg -L sagemcom \
             | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
-      - name: Prove the daemon unit round-trip
+          dpkg -L sagemcom | grep -Fx /usr/share/doc/sagemcom/config.toml.example
+      - name: Prove the config and unit round-trip
         # The unit is rendered, never started: the daemon must not run and
         # must never contact a modem.
         run: |
@@ -711,22 +717,23 @@ jobs:
           home="$RUNNER_TEMP/roundtrip-home"
           rm -rf "$home"
           mkdir -p "$home"
-          config="$home/.config/sagemcom/daemon.toml"
+          config="$home/.config/sagemcom/config.toml"
           unit="$home/.config/systemd/user/sagemcom-daemon.service"
 
-          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon init
-          test "$(stat -c '%a' "$config")" = "644"
-          if grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
-            echo 'daemon.toml contains a password key' >&2
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom config init
+          test "$(stat -c '%a' "$config")" = "600"
+          if ! grep -Eq '^[[:space:]]*password[[:space:]]*=' "$config"; then
+            echo 'config.toml is missing the password key' >&2
             exit 1
           fi
-          if HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon init; then
-            echo 'init overwrote daemon.toml without --force' >&2
+          if HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+            /usr/bin/sagemcom config init; then
+            echo 'config init overwrote config.toml without --force' >&2
             exit 1
           fi
 
           HOME="$home" XDG_CONFIG_HOME="$home/.config" /usr/bin/sagemcom-daemon install
-          grep -F 'ExecStart="/usr/bin/sagemcom-daemon" --config "%h/.config/sagemcom/daemon.toml"' \
+          grep -F 'ExecStart="/usr/bin/sagemcom-daemon" --config "%h/.config/sagemcom/config.toml"' \
             "$unit"
           grep -Fx 'Restart=on-failure' "$unit"
           grep -Fx 'TimeoutStopSec=10' "$unit"

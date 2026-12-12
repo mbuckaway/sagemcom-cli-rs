@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use sagemcom_config::{Config, HiddenString, template};
 use sagemcom_daemon::cli::ExitStatus;
 use sagemcom_daemon::client::ModemClient;
-use sagemcom_daemon::config::DaemonConfig;
 use sagemcom_daemon::control::{BoundControl, ControlError};
 use sagemcom_daemon::daemon::Daemon;
 use sagemcom_daemon::probes::{LinkStatus, ProbeError, Probes};
@@ -159,7 +159,7 @@ fn shared_with_probes(
     probes: Box<dyn Probes + Send + Sync>,
     shutdown: watch::Sender<bool>,
 ) -> Arc<Shared> {
-    let mut config = DaemonConfig::default();
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     Arc::new(Shared::new(
         Box::new(client),
@@ -171,12 +171,22 @@ fn shared_with_probes(
 }
 
 /// Build one configuration that passes validation and names a private socket.
-fn valid_config(dir: &TempDir) -> DaemonConfig {
-    let mut config = DaemonConfig::default();
+fn valid_config(dir: &TempDir) -> Config {
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     "192.168.1.1".clone_into(&mut config.modem.host);
-    config.control.socket_path = socket_path(dir);
+    "admin".clone_into(&mut config.modem.user);
+    config.modem.password = HiddenString::from("hunter2");
+    config.control.socket_path = socket_path(dir).to_string_lossy().into_owned();
     config
+}
+
+/// Write one configuration with mode 0600 and return its path.
+fn write_config(dir: &TempDir, config: &Config) -> Result<PathBuf, Box<dyn Error>> {
+    let path = dir.path().join("config.toml");
+    fs::write(&path, template::render(config))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
 }
 
 /// Return the reboot calls that one fake client recorded.
@@ -340,7 +350,7 @@ async fn control_status() -> Result<(), Box<dyn Error>> {
     let (shutdown, receiver) = watch::channel(false);
     let client = FakeClient::default();
     let reboots = Arc::clone(&client.reboots);
-    let mut config = DaemonConfig::default();
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     let daemon = Daemon::new(client, FakeProbes, config, shutdown.clone());
     let shared = daemon.shared();
@@ -485,11 +495,12 @@ async fn control_config_get() -> Result<(), Box<dyn Error>> {
     let path = socket_path(&dir);
     let (shutdown, receiver) = watch::channel(false);
     let config = valid_config(&dir);
+    let config_path = write_config(&dir, &config)?;
     let daemon = Daemon::with_config_path(
         FakeClient::default(),
         FakeProbes,
-        config.clone(),
-        dir.path().join("daemon.toml"),
+        config,
+        config_path,
         shutdown.clone(),
     );
     let server = start_control(daemon.shared(), &path, receiver).await?;
@@ -497,11 +508,16 @@ async fn control_config_get() -> Result<(), Box<dyn Error>> {
     // Act
     let (code, body) = send(&path, "GET", "/v1/config", None).await?;
 
-    // Assert — the body is exactly the effective configuration, with no secret.
+    // Assert — the redacted view names the settings and hides the password.
     assert_eq!(code, 200);
     let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value, serde_json::to_value(&config)?);
-    assert!(!body.to_lowercase().contains("password"));
+    assert_eq!(value["modem"]["host"], Value::from("192.168.1.1"));
+    assert_eq!(value["modem"]["password"], Value::from("***"));
+    assert_eq!(value["daemon"]["interval_secs"], Value::from(1));
+    assert!(
+        !body.contains("hunter2"),
+        "the view must not leak the password: {body}"
+    );
 
     // Act — stop the server.
     shutdown.send(true)?;
@@ -512,32 +528,29 @@ async fn control_config_get() -> Result<(), Box<dyn Error>> {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one test walks every PUT outcome against one server"
+    reason = "one test walks every reload outcome against one server"
 )]
-async fn control_config_put() -> Result<(), Box<dyn Error>> {
-    // Arrange — a daemon that can persist its configuration.
+async fn control_reload() -> Result<(), Box<dyn Error>> {
+    // Arrange — a daemon that re-reads its configuration file.
     let dir = private_dir()?;
     let path = socket_path(&dir);
-    let config_path = dir.path().join("daemon.toml");
     let (shutdown, receiver) = watch::channel(false);
     let config = valid_config(&dir);
+    let config_path = write_config(&dir, &config)?;
     let daemon = Daemon::with_config_path(
         FakeClient::default(),
         FakeProbes,
         config.clone(),
-        config_path.clone(),
+        config_path,
         shutdown.clone(),
     );
     let server = start_control(daemon.shared(), &path, receiver).await?;
 
-    // Act — change one field.
-    let (code, body) = send(
-        &path,
-        "PUT",
-        "/v1/config",
-        Some(r#"{"daemon":{"interval_secs":30}}"#),
-    )
-    .await?;
+    // Act — change one field in the file, then reload.
+    let mut updated = config.clone();
+    updated.daemon.interval_secs = 30;
+    write_config(&dir, &updated)?;
+    let (code, body) = send(&path, "POST", "/v1/reload", None).await?;
 
     // Assert — only that field changed and no restart is required.
     assert_eq!(code, 200);
@@ -547,61 +560,47 @@ async fn control_config_put() -> Result<(), Box<dyn Error>> {
         value["config"]["modem"]["host"],
         Value::from(config.modem.host.clone())
     );
-    assert_eq!(value["restart_required"], Value::from(false));
-
-    // Act — an invalid value.
-    let (code, body) = send(
-        &path,
-        "PUT",
-        "/v1/config",
-        Some(r#"{"daemon":{"interval_secs":0}}"#),
-    )
-    .await?;
-
-    // Assert — a 400 validation that names the field.
-    assert_eq!(code, 400);
-    let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value["error"]["type"], Value::from("validation"));
-    assert_eq!(value["error"]["field"], Value::from("daemon.interval_secs"));
-
-    // Act — a null anywhere.
-    let (code, body) = send(
-        &path,
-        "PUT",
-        "/v1/config",
-        Some(r#"{"probes":{"sites":[null]}}"#),
-    )
-    .await?;
-
-    // Assert — a 400 that names the null's JSON path.
-    assert_eq!(code, 400);
-    let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value["error"]["field"], Value::from("probes.sites[0]"));
+    assert_eq!(value["restart_required"], json!([]));
 
     // Act — a socket-path change.
     let moved = dir.path().join("moved").join("daemon.sock");
-    let moved_body = json!({"control": {"socket_path": moved.to_string_lossy()}}).to_string();
-    let (code, body) = send(&path, "PUT", "/v1/config", Some(&moved_body)).await?;
+    let mut moved_config = updated.clone();
+    moved_config.control.socket_path = moved.to_string_lossy().into_owned();
+    write_config(&dir, &moved_config)?;
+    let (code, body) = send(&path, "POST", "/v1/reload", None).await?;
 
     // Assert — the restart is requested and the live socket does not rebind.
     assert_eq!(code, 200);
     let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value["restart_required"], Value::from(true));
+    assert_eq!(value["restart_required"], json!(["control.socket_path"]));
     assert!(!moved.exists(), "the new socket path is not bound");
     let (code, _) = send(&path, "GET", "/v1/status", None).await?;
     assert_eq!(code, 200, "the old socket still serves");
 
-    // Assert — the persisted file re-parses to the merged configuration.
-    let text = fs::read_to_string(&config_path)?;
-    let parsed: DaemonConfig = toml::from_str(&text)?;
-    assert_eq!(parsed.daemon.interval_secs, 30);
-    assert_eq!(parsed.control.socket_path, moved);
-    assert_eq!(parsed.modem.host, config.modem.host);
-    let leftovers = fs::read_dir(dir.path())?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
-        .count();
-    assert_eq!(leftovers, 0, "a temporary file was left behind");
+    // Act — an invalid file.
+    let mut invalid = moved_config.clone();
+    invalid.daemon.interval_secs = 0;
+    write_config(&dir, &invalid)?;
+    let (code, body) = send(&path, "POST", "/v1/reload", None).await?;
+
+    // Assert — a 400 that names the key, and the running configuration is kept.
+    assert_eq!(code, 400);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["error"]["type"], Value::from("validation"));
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("daemon.interval_secs")),
+        "the error names the key: {body}"
+    );
+    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["daemon"]["interval_secs"], Value::from(30));
+    assert_eq!(
+        value["control"]["socket_path"],
+        Value::from(moved.to_string_lossy().as_ref())
+    );
 
     // Act — stop the server.
     shutdown.send(true)?;
@@ -766,7 +765,7 @@ async fn control_stop() -> Result<(), Box<dyn Error>> {
     let (shutdown, receiver) = watch::channel(false);
     let client = FakeClient::default();
     let reboots = Arc::clone(&client.reboots);
-    let mut config = DaemonConfig::default();
+    let mut config = Config::default();
     config.daemon.interval_secs = 1;
     config.modem.host = "192.168.1.1".to_owned();
     let daemon = Daemon::new(client, FakeProbes, config, shutdown.clone());
@@ -847,55 +846,13 @@ async fn control_reboot_modem_failure_502() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
-async fn control_config_put_then_get_shows_value() -> Result<(), Box<dyn Error>> {
-    // Arrange — a server that persists to a temporary file.
+async fn control_reload_then_get_shows_value() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server that re-reads a temporary file.
     let dir = private_dir()?;
     let path = socket_path(&dir);
-    let config_path = dir.path().join("daemon.toml");
     let (shutdown, receiver) = watch::channel(false);
     let config = valid_config(&dir);
-    let daemon = Daemon::with_config_path(
-        FakeClient::default(),
-        FakeProbes,
-        config,
-        config_path.clone(),
-        shutdown.clone(),
-    );
-    let server = start_control(daemon.shared(), &path, receiver).await?;
-
-    // Act — PUT one field, then GET the effective configuration.
-    let (code, _) = send(
-        &path,
-        "PUT",
-        "/v1/config",
-        Some(r#"{"daemon":{"interval_secs":30}}"#),
-    )
-    .await?;
-    assert_eq!(code, 200);
-    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
-
-    // Assert — the live value and the persisted file both moved.
-    assert_eq!(code, 200);
-    let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value["daemon"]["interval_secs"], Value::from(30));
-    let text = fs::read_to_string(&config_path)?;
-    let parsed: DaemonConfig = toml::from_str(&text)?;
-    assert_eq!(parsed.daemon.interval_secs, 30);
-
-    // Act — stop the server.
-    shutdown.send(true)?;
-    server.finish(&path).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn control_config_put_rejected_leaves_file_unchanged() -> Result<(), Box<dyn Error>> {
-    // Arrange — a server that has not written a configuration file yet.
-    let dir = private_dir()?;
-    let path = socket_path(&dir);
-    let config_path = dir.path().join("daemon.toml");
-    let (shutdown, receiver) = watch::channel(false);
-    let config = valid_config(&dir);
+    let config_path = write_config(&dir, &config)?;
     let daemon = Daemon::with_config_path(
         FakeClient::default(),
         FakeProbes,
@@ -905,27 +862,65 @@ async fn control_config_put_rejected_leaves_file_unchanged() -> Result<(), Box<d
     );
     let server = start_control(daemon.shared(), &path, receiver).await?;
 
-    // Act — an invalid interval is rejected before any write.
-    let (code, body) = send(
-        &path,
-        "PUT",
-        "/v1/config",
-        Some(r#"{"daemon":{"interval_secs":0}}"#),
-    )
-    .await?;
+    // Act — change one field in the file, reload, then GET.
+    let mut updated = config;
+    updated.daemon.interval_secs = 30;
+    write_config(&dir, &updated)?;
+    let (code, _) = send(&path, "POST", "/v1/reload", None).await?;
+    assert_eq!(code, 200);
+    let (code, body) = send(&path, "GET", "/v1/config", None).await?;
+
+    // Assert — the live value and the file both carry the new value.
+    assert_eq!(code, 200);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value["daemon"]["interval_secs"], Value::from(30));
+    let text = fs::read_to_string(&config_path)?;
+    let parsed = sagemcom_config::load::parse(&text)?;
+    assert_eq!(parsed.daemon.interval_secs, 30);
+
+    // Act — stop the server.
+    shutdown.send(true)?;
+    server.finish(&path).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_reload_rejected_keeps_the_running_config() -> Result<(), Box<dyn Error>> {
+    // Arrange — a server whose file becomes invalid.
+    let dir = private_dir()?;
+    let path = socket_path(&dir);
+    let (shutdown, receiver) = watch::channel(false);
+    let config = valid_config(&dir);
+    let config_path = write_config(&dir, &config)?;
+    let daemon = Daemon::with_config_path(
+        FakeClient::default(),
+        FakeProbes,
+        config.clone(),
+        config_path.clone(),
+        shutdown.clone(),
+    );
+    let server = start_control(daemon.shared(), &path, receiver).await?;
+
+    // Act — an invalid interval is rejected before any swap.
+    let mut invalid = config.clone();
+    invalid.daemon.interval_secs = 0;
+    write_config(&dir, &invalid)?;
+    let (code, body) = send(&path, "POST", "/v1/reload", None).await?;
     assert_eq!(code, 400);
     let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value["error"]["field"], Value::from("daemon.interval_secs"));
+    assert_eq!(value["error"]["type"], Value::from("validation"));
 
-    // Assert — neither the file nor the live configuration moved.
-    assert!(
-        !config_path.exists(),
-        "a rejected PUT must not create the file"
-    );
+    // Assert — the live configuration keeps the last good value and the daemon
+    // never rewrites the operator's file.
     let (code, body) = send(&path, "GET", "/v1/config", None).await?;
     assert_eq!(code, 200);
     let value: Value = serde_json::from_str(&body)?;
-    assert_eq!(value, serde_json::to_value(&config)?);
+    assert_eq!(value["daemon"]["interval_secs"], Value::from(1));
+    let text = fs::read_to_string(&config_path)?;
+    assert!(
+        text.contains("interval_secs = 0"),
+        "the daemon must not rewrite the file: {text}"
+    );
 
     // Act — stop the server.
     shutdown.send(true)?;

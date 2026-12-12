@@ -295,7 +295,11 @@ impl Session {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        RunOutput { text, warnings }
+        RunOutput {
+            text,
+            warnings,
+            exit_code: 0,
+        }
     }
 
     /// Map one read failure to the CLI error and clear an unusable cache.
@@ -2171,8 +2175,8 @@ fn factory_reset_action(mode: Option<&str>) -> Action {
 /// Run `system password --new ... [--old ...] [--dry-run] [--yes]`
 /// (`cli.py:1643-1664`).
 ///
-/// When `--old` is absent the current password comes from the resolved flags,
-/// environment or `.env` file, like the oracle (`cli.py:1651-1652`).
+/// When `--old` is absent the current password comes from `modem.password` in
+/// the loaded configuration.
 ///
 /// # Errors
 ///
@@ -2182,10 +2186,15 @@ pub(crate) async fn run_system_password(
     old: Option<&str>,
     new: &str,
 ) -> Result<RunOutput, CliError> {
-    let old = old.or(context.resolved.password.as_deref());
+    let configured = context.resolved.config.modem.password.expose();
+    let old = old.or((!configured.is_empty()).then_some(configured));
     Session::write(
         context,
-        vec![password_action(&context.resolved.config.user, old, new)],
+        vec![password_action(
+            &context.resolved.config.modem.user,
+            old,
+            new,
+        )],
         WriteGate::confirm_always(context, "password change"),
     )
     .await
@@ -2297,14 +2306,11 @@ const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
 /// root-global flags, because clap marks them global on every leaf. The check
 /// reads the clap id, so a leaf option that reuses a global long name, such as
 /// `wifi set --password`, still appears in the row.
-const INHERITED_OPTIONS: [&str; 16] = [
+const INHERITED_OPTIONS: [&str; 12] = [
     "host",
     "user",
-    "gui_password",
+    "password",
     "config",
-    "env_file",
-    "ca_cert",
-    "insecure",
     "output",
     "fields",
     "where_",
@@ -2312,7 +2318,6 @@ const INHERITED_OPTIONS: [&str; 16] = [
     "show_secrets",
     "dry_run",
     "yes",
-    "timeout",
     "no_cache",
 ];
 
@@ -4566,6 +4571,8 @@ const DAEMON_CHECK_PATH: &str = "/v1/check";
 const DAEMON_REBOOT_PATH: &str = "/v1/reboot";
 /// Set the daemon stop path (`DESIGN.md` §11.2).
 const DAEMON_STOP_PATH: &str = "/v1/stop";
+/// Set the daemon reload path.
+const DAEMON_RELOAD_PATH: &str = "/v1/reload";
 /// Set the interval between two stop socket polls.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Cap the wait for a stopped daemon to unlink its socket.
@@ -4581,54 +4588,13 @@ const STOP_SOCKET_WARNING: &str =
 const REBOOT_CONFIRMATION_MESSAGE: &str =
     "daemon reboot is destructive; re-run with --yes (or --dry-run to preview)";
 
-/// Select how one `daemon.toml` value coerces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DaemonValueKind {
-    /// Parse an integer.
-    Integer,
-    /// Keep the text verbatim.
-    Text,
-    /// Split a comma-separated list.
-    List,
-}
-
-/// Map each writable `daemon.toml` key to its section, field and value kind.
-///
-/// The daemon owns the schema and validates the values. This table covers the
-/// keys that `daemon.toml` defines today (`DESIGN.md` §12.1).
-const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 16] = [
-    ("daemon", "interval_secs", DaemonValueKind::Integer),
-    ("daemon", "api_min_interval_ms", DaemonValueKind::Integer),
-    ("daemon", "probe_timeout_secs", DaemonValueKind::Integer),
-    ("daemon", "failure_threshold", DaemonValueKind::Integer),
-    ("daemon", "reboot_cooldown_secs", DaemonValueKind::Integer),
-    (
-        "daemon",
-        "stuck_modem_cooldown_secs",
-        DaemonValueKind::Integer,
-    ),
-    ("daemon", "max_reboots_per_run", DaemonValueKind::Integer),
-    ("daemon", "scheduled_reboot_secs", DaemonValueKind::Integer),
-    ("daemon", "scheduled_reboot_weekday", DaemonValueKind::Text),
-    ("daemon", "scheduled_reboot_time", DaemonValueKind::Text),
-    ("daemon", "interface", DaemonValueKind::Text),
-    ("probes", "sites", DaemonValueKind::List),
-    ("modem", "host", DaemonValueKind::Text),
-    ("modem", "user", DaemonValueKind::Text),
-    ("modem", "port", DaemonValueKind::Integer),
-    ("control", "socket_path", DaemonValueKind::Text),
-];
-
 /// Run `daemon status`.
 ///
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_status(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_status(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let value = client.get(DAEMON_STATUS_PATH).await?;
     render_daemon_object(value, context)
 }
@@ -4640,41 +4606,10 @@ pub(crate) async fn run_daemon_status(
 /// Return the discovery, transport, response, malformed or pipeline error.
 pub(crate) async fn run_daemon_config_show(
     context: &RunContext<'_>,
-    socket: Option<&Path>,
 ) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+    let client = daemon_client(context)?;
     let value = client.get(DAEMON_CONFIG_PATH).await?;
     render_daemon_object(value, context)
-}
-
-/// Hold the `daemon config set` positional `KEY VALUE` pairs.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DaemonSetArgs<'a> {
-    /// Set the alternating keys and values.
-    pub(crate) pairs: &'a [String],
-}
-
-/// Run `daemon config set`.
-///
-/// One invocation carries one or more `KEY VALUE` pairs and sends exactly one
-/// merged `PUT /v1/config`, so a pair that validates only together, such as
-/// `daemon.scheduled_reboot_weekday` with `daemon.scheduled_reboot_time`, can
-/// move in one request.
-///
-/// # Errors
-///
-/// Return [`CliError::Usage`] for an odd pair count, a key outside the schema
-/// or a value that fails its coercion, then the discovery, transport, response,
-/// malformed or pipeline error.
-pub(crate) async fn run_daemon_config_set(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-    set: DaemonSetArgs<'_>,
-) -> Result<RunOutput, CliError> {
-    let patch = daemon_config_patch(set.pairs)?;
-    let client = daemon_client(context, socket)?;
-    let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
-    render_daemon_object(response, context)
 }
 
 /// Run `daemon check-now`.
@@ -4685,11 +4620,8 @@ pub(crate) async fn run_daemon_config_set(
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_check_now(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_check_now(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let value = client.post_empty(DAEMON_CHECK_PATH).await?;
     render_daemon_object(value, context)
 }
@@ -4704,10 +4636,7 @@ pub(crate) async fn run_daemon_check_now(
 ///
 /// Return [`CliError::Confirmation`] without `--yes`, then the discovery,
 /// transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_reboot(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
+pub(crate) async fn run_daemon_reboot(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     if context.global.dry_run {
         return finish(&daemon_reboot_preview(), Vec::new(), context.options);
     }
@@ -4717,7 +4646,7 @@ pub(crate) async fn run_daemon_reboot(
             actions: None,
         });
     }
-    let client = daemon_client(context, socket)?;
+    let client = daemon_client(context)?;
     let value = client
         .post_json(DAEMON_REBOOT_PATH, &daemon_reboot_body())
         .await?;
@@ -4751,11 +4680,8 @@ pub(crate) fn daemon_reboot_preview() -> Value {
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_stop(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_stop(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let path = client.socket_path().to_path_buf();
     let response = client.post_empty(DAEMON_STOP_PATH).await?;
     let value = require_daemon_object(response)?;
@@ -4766,6 +4692,7 @@ pub(crate) async fn run_daemon_stop(
     Ok(RunOutput {
         text: output.text,
         warnings: vec![STOP_SOCKET_WARNING.to_owned()],
+        exit_code: 0,
     })
 }
 
@@ -4788,75 +4715,6 @@ pub(crate) async fn wait_for_socket_gone(path: &Path, cap: Duration) -> bool {
     }
 }
 
-/// Build the merged `/v1/config` body from one or more `KEY VALUE` pairs.
-///
-/// The pairs are alternating keys and values. A value coerces by its key's
-/// kind, and two pairs in the same section land in one object, so the daemon
-/// sees the whole patch and validates its fields together.
-///
-/// # Errors
-///
-/// Return [`CliError::Usage`] when the pairs are empty or odd, a key is outside
-/// the `daemon.toml` schema, or a value fails the key's coercion.
-fn daemon_config_patch(pairs: &[String]) -> Result<Value, CliError> {
-    if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
-        return Err(CliError::Usage(
-            "daemon config set takes one or more KEY VALUE pairs".to_owned(),
-        ));
-    }
-    let mut patch = Map::new();
-    for [key, value] in pairs.as_chunks::<2>().0 {
-        let (section, field) = key.split_once('.').ok_or_else(|| {
-            CliError::Usage(format!("daemon config key must be section.key: {key}"))
-        })?;
-        let Some((_, _, kind)) =
-            DAEMON_CONFIG_KEYS
-                .iter()
-                .find(|(known_section, known_field, _)| {
-                    *known_section == section && *known_field == field
-                })
-        else {
-            return Err(CliError::Usage(format!("unknown daemon config key: {key}")));
-        };
-        let coerced = daemon_config_value(key, *kind, value)?;
-        let section_value = patch
-            .entry(section.to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(fields) = section_value {
-            fields.insert(field.to_owned(), coerced);
-        }
-    }
-    Ok(Value::Object(patch))
-}
-
-/// Coerce one `daemon.toml` value by its key's kind.
-fn daemon_config_value(key: &str, kind: DaemonValueKind, value: &str) -> Result<Value, CliError> {
-    match kind {
-        DaemonValueKind::Integer => value
-            .parse::<i64>()
-            .map(Value::from)
-            .map_err(|_| CliError::Usage(format!("value for {key} must be an integer"))),
-        DaemonValueKind::Text => Ok(Value::String(value.to_owned())),
-        DaemonValueKind::List => daemon_sites_value(key, value),
-    }
-}
-
-/// Split one comma-separated site list and reject an empty entry.
-fn daemon_sites_value(key: &str, value: &str) -> Result<Value, CliError> {
-    let sites: Vec<&str> = value.split(',').collect();
-    if sites.iter().any(|site| site.is_empty()) {
-        return Err(CliError::Usage(format!(
-            "value for {key} has an empty list entry"
-        )));
-    }
-    Ok(Value::Array(
-        sites
-            .into_iter()
-            .map(|site| Value::String(site.to_owned()))
-            .collect(),
-    ))
-}
-
 /// Keep one JSON object or reject any other shape.
 fn require_daemon_object(value: Value) -> Result<Value, CliError> {
     if value.is_object() {
@@ -4866,13 +4724,34 @@ fn require_daemon_object(value: Value) -> Result<Value, CliError> {
     }
 }
 
-/// Build one daemon client from the flag, the config file and the platform.
-fn daemon_client(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<DaemonClient, CliError> {
-    let socket = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
-    Ok(DaemonClient::new(socket, context.global.duration())?)
+/// Build one daemon client from the loaded configuration.
+///
+/// The socket path comes from `control.socket_path`; an empty value uses the
+/// platform default.
+fn daemon_client(context: &RunContext<'_>) -> Result<DaemonClient, CliError> {
+    let socket = crate::daemon_client::resolve_socket_path(
+        &context.resolved.config.control.socket_path,
+        &crate::config::env_var,
+    )?;
+    Ok(DaemonClient::new(
+        socket,
+        crate::cli::connection_timeout(&context.resolved.config.connection)?,
+    )?)
+}
+
+/// Run `daemon reload`.
+///
+/// Send one empty body. The daemon re-reads the file and answers with the
+/// fields that need a restart; every other change applies live. A validation
+/// failure keeps the running daemon on its previous configuration.
+///
+/// # Errors
+///
+/// Return the discovery, transport, response, malformed or pipeline error.
+pub(crate) async fn run_daemon_reload(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
+    let value = client.post_empty(DAEMON_RELOAD_PATH).await?;
+    render_daemon_object(value, context)
 }
 
 /// Render one daemon JSON object.
@@ -4880,6 +4759,8 @@ fn render_daemon_object(value: Value, context: &RunContext<'_>) -> Result<RunOut
     let value = require_daemon_object(value)?;
     finish(&value, Vec::new(), context.options)
 }
+
+pub(crate) mod config;
 
 #[cfg(test)]
 mod tests;

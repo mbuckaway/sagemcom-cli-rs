@@ -3,18 +3,24 @@
 #
 # Operator-only live reboot acceptance test (live-acceptance.md runbook).
 # OPERATOR ONLY: agents never run live mode; --help/--dry-run send nothing.
+# The modem target comes from the one config file,
+# $XDG_CONFIG_HOME/sagemcom/config.toml (else ~/.config/sagemcom/config.toml):
+# create it with `sagemcom config init` and set modem.host, modem.user and
+# modem.password. SAGEMCOM_HOST and SAGEMCOM_PORT override the target.
 
 set -uo pipefail
 SCRIPT_NAME="${BASH_SOURCE[0]##*/}"
 BIN="${SAGEMCOM_BIN:-./target/release/sagemcom}"
-HOST="${SAGEMCOM_HOST:-192.168.1.1}"
-PORT="${SAGEMCOM_PORT:-80}"
-readonly SCRIPT_NAME BIN HOST PORT
+HOST="${SAGEMCOM_HOST:-}"
+PORT="${SAGEMCOM_PORT:-}"
+readonly SCRIPT_NAME BIN
 readonly PROBE='https://www.google.com/generate_204'
+ENDPOINT=''
 err() { printf 'ERROR: %s\n' "$*" >&2; }
 usage() {
   printf 'Usage: %s --help | --dry-run | --i-am-the-operator\n\n' "$1"
   printf 'Operator-only live reboot test; --help/--dry-run send nothing.\n'
+  printf 'Target: config.toml modem.host/modem.port (SAGEMCOM_HOST/PORT win).\n'
   printf 'Live reboots; agents must not run it; AGENT=1/CI=1 refused.\n'
 }
 # Refuse live unless the operator flag is present; AGENT/CI always refuse.
@@ -28,14 +34,58 @@ run() {
     err "failed: $*"; return 1
   fi
 }
+# Return the modem URL that the drop and reach polls use. A host that already
+# names a port keeps it; a bare address gets the configured port.
+endpoint() {
+  local host="$1" port="$2"
+  host="${host#http://}"
+  host="${host#https://}"
+  host="${host%/}"
+  [[ -n "${port}" ]] || port=80
+  if [[ "${host}" == *:* ]]; then
+    printf 'http://%s' "${host}"
+  else
+    printf 'http://%s:%s' "${host}" "${port}"
+  fi
+}
+# Resolve the poll target once: the environment wins, then config.toml. A
+# missing or empty modem.host fails here, before any reboot.
+resolve_target() {
+  local value
+  if [[ -z "${HOST}" ]]; then
+    if ! value="$("$BIN" config get modem.host)"; then
+      err 'cannot read config.toml; run: sagemcom config doctor'
+      return 1
+    fi
+    HOST="${value}"
+  fi
+  if [[ -z "${PORT}" ]]; then
+    if ! value="$("$BIN" config get modem.port)"; then
+      err 'cannot read modem.port from config.toml'
+      return 1
+    fi
+    PORT="${value}"
+  fi
+  if [[ -z "${HOST}" ]]; then
+    err 'modem.host is empty; run: sagemcom config set modem.host <host>'
+    return 1
+  fi
+  ENDPOINT="$(endpoint "${HOST}" "${PORT}")"
+}
 dry_run() {
+  local url
+  if [[ -n "${HOST}" ]]; then
+    url="$(endpoint "${HOST}" "${PORT}")"
+  else
+    url='http://<config modem.host>:<config modem.port>'
+  fi
   printf 'DRY RUN: nothing runs; no client is invoked.\n'
   printf 'pre:  %s --no-cache info -o json | jq %s\n' \
     "$BIN" "'{RebootCount,UpTime}'"
   printf '      %s --no-cache wan -o json | jq %s\n' "$BIN" "'.status'"
   printf 'reboot: %s system reboot --yes (once; never retried)\n' "$BIN"
-  printf 'drop:  curl http://%s:%s/ until it fails, up to 30 s\n' "$HOST" "$PORT"
-  printf 'reach: curl http://%s:%s/ every 2 s, up to 120 s\n' "$HOST" "$PORT"
+  printf 'drop:  curl %s/ until it fails, up to 30 s\n' "${url}"
+  printf 'reach: curl %s/ every 2 s, up to 120 s\n' "${url}"
   printf 'link:  %s --no-cache wan until .status == UP, every 5 s, up to 5 min\n' "$BIN"
   printf 'post: %s --no-cache info -o json ; %s --no-cache wan -o json\n' \
     "$BIN" "$BIN"
@@ -63,6 +113,7 @@ live() {
   for t in jq curl sleep; do
     command -v "$t" >/dev/null || { err "missing: $t"; return 1; }
   done
+  resolve_target || return 1
   out="$(mktemp -d "${TMPDIR:-/tmp}/reboot-acc.XXXXXX")" ||
     { err 'mktemp failed'; return 1; }
   # --no-cache: a cached session is stale after the reboot, and a login that
@@ -81,7 +132,7 @@ live() {
   # waiting for recovery; a modem that never drops did not reboot.
   down=0
   for i in {1..30}; do
-    if ! curl -fsS -o /dev/null --max-time 2 "http://${HOST}:${PORT}/" 2>/dev/null; then
+    if ! curl -fsS -o /dev/null --max-time 2 "${ENDPOINT}/" 2>/dev/null; then
       down=$i
       break
     fi
@@ -95,7 +146,7 @@ live() {
   # the drop; do not wait for a fixed delay.
   reach=0
   for i in {1..60}; do
-    if curl -fsS -o /dev/null --max-time 2 "http://${HOST}:${PORT}/" 2>/dev/null; then
+    if curl -fsS -o /dev/null --max-time 2 "${ENDPOINT}/" 2>/dev/null; then
       reach=$i
       break
     fi

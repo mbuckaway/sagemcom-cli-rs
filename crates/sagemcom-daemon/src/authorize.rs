@@ -13,11 +13,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::{Cli, ExitStatus, RunContext};
-use crate::config::{self, ConfigError, Platform};
+use sagemcom_config::paths::Platform;
 
-/// Set the marker file name that the grant writes.
-const MARKER_NAME: &str = "local-network-grant";
+use crate::cli::{Cli, ExitStatus, RunContext, operator_env};
+use crate::config::{self, ConfigError};
+use crate::probes::probe_timeout;
+use sagemcom_config::grant::{self, BundleIdentity};
+
 /// Set the mode of the data directory.
 const DATA_DIR_MODE: u32 = 0o700;
 /// Set the mode of the grant marker.
@@ -67,9 +69,6 @@ pub(crate) enum AuthorizeOutcome {
 /// Report a failed authorization setup.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AuthorizeError {
-    /// Report that no configuration path can be resolved.
-    #[error("cannot resolve the config path: set --config or HOME")]
-    ConfigPath,
     /// Report a configuration that cannot be loaded or validated.
     #[error("cannot load the configuration: {message}")]
     Config {
@@ -113,7 +112,8 @@ impl AuthorizeError {
     #[must_use]
     pub(crate) fn status(&self) -> ExitStatus {
         match self {
-            Self::ConfigPath | Self::Config { .. } | Self::Path { .. } => ExitStatus::Usage,
+            Self::Config { .. } => ExitStatus::Config,
+            Self::Path { .. } => ExitStatus::Usage,
             Self::CreateDir { .. } | Self::Write { .. } | Self::Remove { .. } => {
                 ExitStatus::Failure
             }
@@ -171,6 +171,8 @@ struct Grant<'a> {
     now: &'a dyn Fn() -> i64,
     /// Return the wall time elapsed since the probe loop started.
     elapsed: &'a dyn Fn() -> Duration,
+    /// Set the app bundle that earns the record.
+    bundle: Option<BundleIdentity>,
 }
 
 /// Hold the inputs of one `authorize` command.
@@ -200,45 +202,47 @@ pub fn run(
     };
     let start = std::time::Instant::now();
     let elapsed = move || start.elapsed();
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            writeln!(
+                context.stderr,
+                "error: cannot find the running binary: {error}"
+            )?;
+            return Ok(ExitStatus::Failure);
+        }
+    };
+    let env = operator_env(cli, context.env);
+    let bundle = grant::bundle_identity(&exe, &env);
     let grant = Grant {
         policy: RetryPolicy::default(),
         probe: &probe,
         sleep: &std::thread::sleep,
         now: &unix_now,
         elapsed: &elapsed,
+        bundle,
     };
     run_with(cli, context, &grant)
 }
 
 /// Run the hidden mode with an injected probe and clock.
 fn run_with(cli: &Cli, context: &mut RunContext<'_>, grant: &Grant<'_>) -> io::Result<ExitStatus> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(ExitStatus::Usage);
-    };
-    let loaded = match config::load_config(&path) {
-        Ok(loaded) => loaded,
+    let prepared = match config::prepare(cli.config.as_deref(), context.env) {
+        Ok(prepared) => prepared,
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
-            return Ok(ExitStatus::Usage);
+            return Ok(ExitStatus::Config);
         }
     };
-    if let Err(error) = loaded.config.validate() {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(ExitStatus::Usage);
-    }
-    let data_dir = data_directory(&loaded.config.control.socket_path);
+    let data_dir = grant::data_directory(Path::new(&prepared.config.control.socket_path));
     if let Err(error) = ensure_data_dir(&data_dir) {
         writeln!(context.stderr, "error: {error}")?;
         return Ok(error.status());
     }
     let target = ProbeTarget {
-        host: &loaded.config.modem.host,
-        port: modem_port(loaded.config.modem.port),
-        timeout: probe_timeout(loaded.config.daemon.probe_timeout_secs),
+        host: &prepared.config.modem.host,
+        port: prepared.config.modem.port,
+        timeout: probe_timeout(prepared.config.daemon.probe_timeout_secs),
     };
     match await_grant(&target, grant) {
         GrantOutcome::Granted => write_granted(&data_dir, context, grant),
@@ -255,7 +259,11 @@ fn write_granted(
     context: &mut RunContext<'_>,
     grant: &Grant<'_>,
 ) -> io::Result<ExitStatus> {
-    if let Err(error) = write_marker(data_dir, (grant.now)()) {
+    let Some(bundle) = grant.bundle.as_ref() else {
+        writeln!(context.stderr, "{NO_BUNDLE_MESSAGE}")?;
+        return Ok(ExitStatus::Network);
+    };
+    if let Err(error) = write_marker(data_dir, (grant.now)(), bundle) {
         writeln!(context.stderr, "error: {error}")?;
         return Ok(error.status());
     }
@@ -306,15 +314,10 @@ fn subcommand_with(
     let Some(bundle) = crate::service::resolve_bundle(inputs.exe, inputs.env) else {
         return Ok(AuthorizeOutcome::NoBundle);
     };
-    let Some(config_path) = config::resolve_config_path(inputs.config, inputs.env) else {
-        return Err(AuthorizeError::ConfigPath);
-    };
-    let loaded = config::load_config(&config_path).map_err(|error| config_error(&error))?;
-    loaded
-        .config
-        .validate()
-        .map_err(|error| config_error(&error))?;
-    let data_dir = data_directory(&loaded.config.control.socket_path);
+    let prepared =
+        config::prepare(inputs.config, inputs.env).map_err(|error| config_error(&error))?;
+    let config_path = prepared.path;
+    let data_dir = grant::data_directory(Path::new(&prepared.config.control.socket_path));
     // Drop a stale marker so only the app that this command launches can grant.
     remove_marker(&data_dir)?;
     let config_path =
@@ -356,15 +359,6 @@ fn config_error(error: &ConfigError) -> AuthorizeError {
     }
 }
 
-/// Return the data directory beside one control socket.
-#[must_use]
-fn data_directory(socket_path: &Path) -> PathBuf {
-    socket_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-}
-
 /// Create the data directory with mode 0700 when it is missing.
 fn ensure_data_dir(dir: &Path) -> Result<(), AuthorizeError> {
     fs::DirBuilder::new()
@@ -377,9 +371,18 @@ fn ensure_data_dir(dir: &Path) -> Result<(), AuthorizeError> {
         })
 }
 
-/// Write the grant marker with mode 0600.
-fn write_marker(dir: &Path, epoch_secs: i64) -> Result<(), AuthorizeError> {
-    let path = dir.join(MARKER_NAME);
+/// Write the grant record with mode 0600.
+fn write_marker(
+    dir: &Path,
+    epoch_secs: i64,
+    bundle: &BundleIdentity,
+) -> Result<(), AuthorizeError> {
+    let path = dir.join(grant::RECORD_NAME);
+    let record = grant::GrantRecord {
+        epoch_secs,
+        bundle_id: bundle.id.clone(),
+        bundle_path: bundle.path.clone(),
+    };
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -387,7 +390,7 @@ fn write_marker(dir: &Path, epoch_secs: i64) -> Result<(), AuthorizeError> {
         .mode(MARKER_MODE)
         .open(&path)
         .map_err(|error| write_error(&path, &error))?;
-    writeln!(file, "{epoch_secs}").map_err(|error| write_error(&path, &error))?;
+    writeln!(file, "{}", record.render()).map_err(|error| write_error(&path, &error))?;
     file.set_permissions(fs::Permissions::from_mode(MARKER_MODE))
         .map_err(|error| write_error(&path, &error))
 }
@@ -400,11 +403,13 @@ fn write_error(path: &Path, error: &io::Error) -> AuthorizeError {
     }
 }
 
-/// Read the marker timestamp, or return `None` when it is absent or invalid.
+/// Read the grant record timestamp, or return `None` when it is absent or invalid.
 #[must_use]
 fn read_marker(dir: &Path) -> Option<i64> {
-    let text = fs::read_to_string(dir.join(MARKER_NAME)).ok()?;
-    text.trim().parse::<i64>().ok()
+    let bytes = fs::read(dir.join(grant::RECORD_NAME)).ok()?;
+    grant::GrantRecord::parse(&bytes)
+        .ok()
+        .map(|record| record.epoch_secs)
 }
 
 /// Return whether the marker is not in the future and at most two minutes old.
@@ -415,7 +420,7 @@ fn grant_is_fresh(stamp: i64, now: i64) -> bool {
 
 /// Remove the grant marker, and treat an absent marker as success.
 fn remove_marker(dir: &Path) -> Result<(), AuthorizeError> {
-    let path = dir.join(MARKER_NAME);
+    let path = dir.join(grant::RECORD_NAME);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -434,18 +439,6 @@ fn unix_now() -> i64 {
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// Return the configured modem port.
-fn modem_port(port: i64) -> u16 {
-    // `DaemonConfig::validate` bounds the port to 1..=65535.
-    u16::try_from(port).unwrap_or_default()
-}
-
-/// Return the configured probe timeout.
-fn probe_timeout(secs: i64) -> Duration {
-    // `DaemonConfig::validate` requires a positive value.
-    Duration::from_secs(u64::try_from(secs).unwrap_or(1))
 }
 
 #[cfg(test)]

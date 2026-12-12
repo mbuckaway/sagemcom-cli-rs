@@ -15,6 +15,7 @@
 //! | 5 | network |
 //! | 6 | confirmation required |
 //! | 7 | not found |
+//! | 8 | configuration |
 //!
 //! The error type is the lower snake case name that the stderr envelope
 //! carries:
@@ -22,6 +23,7 @@
 //! | `CliError` | type | code |
 //! |---|---|---:|
 //! | `Usage` | `usage` | 2 |
+//! | `Config` | `config` | 8 |
 //! | `Api` | see below | see below |
 //! | `Confirmation` | `confirmation_required` | 6 |
 //! | `NotFound` | `not_found` | 7 |
@@ -60,12 +62,15 @@ pub const EXIT_NETWORK: u8 = 5;
 pub const EXIT_CONFIRM: u8 = 6;
 /// Report that a named entity does not exist (`cli.py:37`).
 pub const EXIT_NOT_FOUND: u8 = 7;
+/// Report that the configuration cannot be loaded or validated.
+pub const EXIT_CONFIG: u8 = 8;
 
 /// Return the process exit code for one CLI error.
 #[must_use]
 pub fn exit_code(error: &CliError) -> u8 {
     match error {
         CliError::Usage(_) => EXIT_USAGE,
+        CliError::Config(_) => EXIT_CONFIG,
         CliError::Api(error) => api_class(error).0,
         CliError::Confirmation { .. } => EXIT_CONFIRM,
         CliError::NotFound { .. } => EXIT_NOT_FOUND,
@@ -78,6 +83,7 @@ pub fn exit_code(error: &CliError) -> u8 {
 pub fn error_type(error: &CliError) -> &'static str {
     match error {
         CliError::Usage(_) => "usage",
+        CliError::Config(_) => "config",
         CliError::Api(error) => api_class(error).1,
         CliError::Confirmation { .. } => "confirmation_required",
         CliError::NotFound { .. } => "not_found",
@@ -89,8 +95,9 @@ pub fn error_type(error: &CliError) -> &'static str {
 ///
 /// A 400 is a usage failure with the daemon's own type (`validation`); every
 /// other status is a router failure with the daemon's type. An unreachable
-/// socket is a network failure. A discovery failure is usage, and a malformed
-/// body is an internal router failure (`DESIGN.md` §12.3).
+/// socket is a network failure. A missing socket path is a configuration
+/// failure, and a malformed body is an internal router failure
+/// (`DESIGN.md` §12.3).
 fn daemon_class(error: &DaemonError) -> (u8, &'static str) {
     match error {
         DaemonError::Transport(_) => (EXIT_NETWORK, "network"),
@@ -99,7 +106,7 @@ fn daemon_class(error: &DaemonError) -> (u8, &'static str) {
         } => (EXIT_USAGE, kind.as_str()),
         DaemonError::Response { kind, .. } => (EXIT_ROUTER, kind.as_str()),
         DaemonError::Malformed => (EXIT_ROUTER, "internal"),
-        DaemonError::Discovery { .. } => (EXIT_USAGE, "usage"),
+        DaemonError::SocketPathMissing => (EXIT_CONFIG, "config"),
     }
 }
 

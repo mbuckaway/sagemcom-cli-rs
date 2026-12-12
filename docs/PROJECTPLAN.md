@@ -45,7 +45,7 @@ each one gates.
 | **Task** (`RTnn`) | An atomic unit for one writer agent, ≤~1 day, ≤~5 acceptance criteria, one parent phase. |
 | **Dev-step** | Red → Green → Refactor → validate. The Pulumi exception does not apply here (no infrastructure code). |
 | **Oracle** | One of the two pinned Python trees. Behaviour is read from the pin, never from memory. |
-| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (45 daemon self-spec rows). |
+| **Parity row** | A row in `PARITY.md` §3–§4 (156 oracle rows) or §6 (44 daemon self-spec rows). |
 | **RFR-n** | A port functional requirement in §4.0: the trace key from a task to one or more parity rows. |
 | **Operator-gated** | The live action is performed only by the human operator, never by an agent or CI. |
 | **Walking skeleton** | One job end-to-end through every layer it will ever cross, mocked at the network edge. |
@@ -81,10 +81,21 @@ exist for the operator; they are never executed by an agent.
 
 ### 1.4 Scope, exclusions, change control, and carried blockers
 
-**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 45 daemon self-spec rows
+**In scope now:** all 156 oracle rows (`PARITY.md` §3–§4); the 44 daemon self-spec rows
 (`PARITY.md` §6); the 70 CLI leaves and 10 groups; four encryption methods plus REST and
-`ApiMode::AUTO`; `cli.toml`/`daemon.toml`; the UDS control plane; user-level service packaging;
+`ApiMode::AUTO`; the one `config.toml`; the UDS control plane; user-level service packaging;
 macOS ARM and Linux ARM/x86.
+
+**Configuration model (2.0.0).** This replaces the former two-file model and rewrites ADR-008. There
+is one file,
+`$XDG_CONFIG_HOME/sagemcom/config.toml` or `~/.config/sagemcom/config.toml`, and it is the only
+source of a setting; `cli.toml`, `daemon.toml` and `.env` are gone, and no environment variable sets
+a setting. `modem.host`, `modem.user` and `modem.password` have no defaults. `sagemcom config set`
+is the only durable write; only `--host`, `--user` and `--password` override for one run, and they
+never write the file. The daemon loads the file at startup and on `POST /v1/reload`, never writes it,
+and serves a redacted `GET /v1/config`. A missing file, loose mode, unknown key, newer
+`schema_version` or empty required key makes a command that needs the configuration exit 8 with the
+fix named. The definitive contract is `crates/sagemcom-config/src/{schema,template,validate}.rs`.
 
 **Named exclusions (not tasks, recorded so they cannot read as forgotten):**
 ICMP probes and root services (ADR-006/007); crates.io publication (ADR-001); gRPC (ADR-005);
@@ -196,8 +207,8 @@ bootstraps the `gui/<uid>` domain, fixing the exit-64 failure.
 
 **Status (2026-12-11):** the post-RE15 observability and delivery change landed. The daemon now writes
 a size-based rotating log (`sagemcom-daemon.log` plus `.1`–`.4`, 10 MiB each; macOS
-`~/Library/Logs/sagemcom-daemon.log`, Linux journald) selectable with `--log-file`/`SAGEMCOM_LOG_FILE`,
-and logs one summary per cycle plus reboot lifecycle, control actions, startup and shutdown
+`~/Library/Logs/sagemcom-daemon.log`, Linux journald) selectable with `logging.file`/`logging.filter`
+in `config.toml`, and logs one summary per cycle plus reboot lifecycle, control actions, startup and shutdown
 (`DESIGN.md` §10.9). The reboot-cap key is a hard rename to `max_reboots_per_run` (the window was
 always in-memory and per run), with the migration note in
 `docs/runbooks/daemon-install.md`. `sagemcom-daemon start` was added and promoted in `PARITY.md` §6.6.
@@ -240,7 +251,7 @@ send-nothing capture, and no probe opens a live modem.
 **Entry:** RE0.P0 Exit; RT02 (axum-UDS), RT03 (pyhumps) and RT04 (float) results available; RT01
 toolchain probe PASS.
 **Prove:** a functional test `walking_skeleton_get_roundtrip` launches `sagemcom --host
-127.0.0.1:<port> --user admin --password <test> get Device/DeviceInfo/SerialNumber` against the fake
+127.0.0.1:<port> --user <user> --password <test> get Device/DeviceInfo/SerialNumber` against the fake
 modem from RT14; the real `reqwest` transport sends a SHA512 envelope; stdout is the fixture-derived
 JSON plus one newline; exit code 0; no connection to any address outside loopback.
 **Exit:** `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, `cargo nextest run` and
@@ -371,10 +382,11 @@ crate has no CLI/daemon dependency.
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE0.P1 Exit.
 **Prove:** `sagemcom --help` and every group help exit 0; global flags are accepted before and after
-the subcommand; a precedence test proves flags > env > `.env` > `cli.toml`; a missing `cli.toml` is
-not an error when flags supply host/user.
-**Exit:** the precedence test passes for all four layers; `SALTROUTER_*` fallback is tested; no
-password is printed in `--help` or a debug trace.
+the subcommand; the one `config.toml` resolves from `--config`, then `$XDG_CONFIG_HOME`, then
+`$HOME/.config`; `--host`/`--user`/`--password` override for this run and never write the file; a
+missing file, loose mode, unknown key, newer `schema_version` or empty required key exits 8.
+**Exit:** the path and override tests pass; setting `--output` does not change the file; no password
+is printed in `--help` or a debug trace.
 
 ### RE6.P2 — Output, errors, cache, session commands
 
@@ -479,10 +491,11 @@ merged at `07a8cdf`. Post-merge audit corrections (follow-up PR): 1008 unit / 25
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE12.P2 Exit (the endpoints exist); RE6.P2 Exit.
-**Prove:** `sagemcom daemon status/config show/config set/check-now/stop` talk over a real UDS to a
-fake daemon; socket discovery is `--socket` → `daemon.toml` → platform default; a missing socket
-exits 5 with the typed network error; a 409 from `check-now` is surfaced, not retried; `daemon
-reboot --yes` posts `{"confirm":true}` to a mock and is never run live.
+**Prove:** `sagemcom daemon status/config show/reload/check-now/stop` talk over a real UDS to a
+fake daemon; the socket path is `control.socket_path` from the loaded `config.toml`, else the
+platform default; a missing socket exits 5 with the typed network error; a 409 from `check-now` is
+surfaced, not retried; `daemon reboot --yes` posts `{"confirm":true}` to a mock and is never run
+live.
 **Exit:** all six §6.5 rows have in-gate tests; no TCP listener exists; the 409 exit-code decision is
 recorded.
 
@@ -490,12 +503,13 @@ recorded.
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE0.P1 Exit.
-**Prove:** `daemon.toml` parses with every default, rejects an unknown key, and validates each field
-(`>0`, `>=0`, port range, non-empty site URLs); the secret loads from `SAGEMCOM_PASSWORD`/`_PW` or
-`.env` and never appears in `Debug`; the link predicate skips loopback/link-local; TCP and site
-probes honour `probe_timeout_secs`.
+**Prove:** `config.toml` parses with every default, rejects an unknown section or key, and validates
+each field (`>0`, `>=0`, port range, 1..16 absolute site URLs); `modem.host`, `modem.user` and
+`modem.password` are required and have no defaults; the password lives in the 0600 file and never
+appears in `Debug` or a log; the link predicate skips loopback/link-local; TCP and site probes honour
+`probe_timeout_secs`.
 **Exit:** every §6.1 row has a unit test; every probe has a unit/integration test with no live
-network; a missing password exits 3.
+network; an empty required key exits 8 with the fix named.
 **Status (2026-12-08):** green — 13/13 §6.1 rows `match` with named `-P unit` tests; 1152 unit /
 260 functional / 1 doc test; 97.81 % lines / 94.23 % branches; the delivered boundary is `init` plus
 the startup prelude (config path, validation, secret) — no loop, no actuator, no reboot call.
@@ -552,10 +566,10 @@ on the same socket exits with a clear error.
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE12.P1 Exit.
-**Prove:** real-UDS integration tests cover `GET /v1/status`, `GET/PUT /v1/config`,
-`POST /v1/check` (409 when busy), `POST /v1/reboot` (400 without confirm, 202 with, 409 at cap,
-mocked client), `POST /v1/stop` (200 then unlink), and the error envelope; a socket-path change
-returns `restart_required`.
+**Prove:** real-UDS integration tests cover `GET /v1/status`, `GET /v1/config`,
+`POST /v1/reload`, `POST /v1/check` (409 when busy), `POST /v1/reboot` (400 without confirm, 202
+with, 409 at cap, mocked client), `POST /v1/stop` (200 then unlink), and the error envelope; a
+restart-required field lists the settings that only a restart can apply.
 **Exit:** every §6.4 row has an in-gate test; the reboot endpoint is mock-only; the status body is
 UTC RFC 3339 without `chrono`.
 
@@ -563,10 +577,10 @@ UTC RFC 3339 without `chrono`.
 
 **Owner:** `tdd-rust-writer`.
 **Entry:** RE11.P2 and RE12.P2 Exit.
-**Prove:** `init` writes a commented `daemon.toml` and refuses to overwrite without `--force`;
-`install` renders a valid LaunchAgent plist on macOS and a valid `systemd --user` unit on Linux,
-prints the enable command, and never starts the service; `uninstall` removes the unit/plist and
-leaves config/logs.
+**Prove:** `sagemcom config init` writes a commented `config.toml` (mode 0600) and refuses to
+overwrite without `--force`; `install` renders a valid LaunchAgent plist on macOS and a valid
+`systemd --user` unit on Linux, prints the enable command, and never starts the service; `uninstall`
+removes the unit/plist and leaves config/logs.
 **Exit:** template-rendering tests pass on both platforms (golden files); no `plist` crate, no
 `sd-notify`; the rendered unit passes `systemd-analyze verify` where available.
 
@@ -686,9 +700,9 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-33` | Redaction key-suffix rule + exempt sentinels + `--show-secrets` | §4.4 `redaction`, `--show-secrets` | RT62, RT65 |
 | `RFR-34` | Filter, limit, project | §4.4 `filter`, `limit`, `project` | RT62, RT65 |
 | `RFR-35` | Exit codes 0–7 | §4.4 `exit codes` | RT16, RT63, RT65, RT92 |
-| `RFR-36` | Config resolution flags > env > `.env` > `cli.toml` | §4.4 `config` | RT15, RT61, RT65 |
+| `RFR-36` | Configuration is one `config.toml`; `--config` selects it and `--host`/`--user`/`--password` override for one run | §4.4 `config` | RT15, RT61, RT65 |
 | `RFR-37` | Session cache: XDG, 0600, keyed-HMAC name, no TTL | §4.4 `cache` | RT64, RT65 |
-| `RFR-38` | Global flags accepted before/after subcommand (incl. target-only `--ca-cert`/`--insecure`) | §4.4 `global flags`, target-only TLS row | RT11A, RT15, RT60 |
+| `RFR-38` | Global flags accepted before/after subcommand; only `--host`/`--user`/`--password` override a setting, and `--config` selects the file | §4.4 `global flags` | RT11A, RT15, RT60 |
 | `RFR-39` | Destructive commands require `--yes`, else exit 6 | §4.4 `destructive commands` | RT81, RT82, RT83, RT85, RT87, RT88 |
 | `RFR-40` | `--dry-run` prints actions and sends nothing | §4.4 `--dry-run` | RT82, RT88 |
 | `RFR-41` | `host` group (4 leaves) | §4.1 `host`, §4.3 `host show/rename/set-type/forget` | RT71, RT79, RT83, RT88 |
@@ -716,7 +730,7 @@ The placement `OPEN:` is recorded in §1.4.
 | `RFR-63` | `parse_json` trailing-comma retry | §4.5 `parse_json` | RT56 |
 | `RFR-64` | `rpc` primitive and reboot parameter override | §4.5 `rpc` | RT57 |
 | `RFR-65` | `get_many` chunking and failure behaviour | §4.5 `get_many` | RT56 |
-| `RFR-66` | `daemon.toml` schema, defaults, validation, secret source (including the periodic `scheduled_reboot_secs` key and the weekly `scheduled_reboot_weekday`/`_time` pair) | §6.1 all 16 rows | RT95, RT96, RT100 |
+| `RFR-66` | `config.toml` schema, defaults, required keys and validation, including the periodic and weekly reboot keys | §6.1 all 14 rows | RT95, RT96, RT100 |
 | `RFR-67` | Ladder: link, modem, WAN, sites, one failure/cycle | §6.2 all 5 rows | RT97–RT103 |
 | `RFR-68` | Policy: threshold, cooldown, rolling cap, manual reboot, scheduled timer, Kani | §6.3 all 6 rows | RT104, RT105, RT106, RT107, RT112 |
 | `RFR-69` | Control plane: UDS lifecycle, endpoints, error body | §6.4 all 8 rows | RT108–RT114 |
@@ -740,13 +754,14 @@ The placement `OPEN:` is recorded in §1.4.
 | §4.4 output/redaction/exit/config/cache | 17 | RFR-31 – RFR-40 |
 | §4.5 raw-action primitives | 12 | RFR-60 – RFR-65 |
 | **Oracle total** | **156** | — |
-| §6.1 config | 16 | RFR-66 |
+| §4.4 target-only config TLS row (not an oracle row) | 1 | RFR-38 |
+| §6.1 config | 14 | RFR-66 |
 | §6.2 ladder | 5 | RFR-67 |
 | §6.3 policy | 6 | RFR-68 |
 | §6.4 control plane | 8 | RFR-69 |
 | §6.5 CLI daemon group | 6 | RFR-70 |
-| §6.6 service | 4 | RFR-71 |
-| **Daemon self-spec total** | **45** | — |
+| §6.6 service | 5 | RFR-71 |
+| **Daemon self-spec total** | **44** | — |
 | **Grand total** | **201** | 0 orphan rows |
 
 `RFR-0` and `RFR-72`–`RFR-74` are enablement/documentation traces with no parity row; they are
@@ -821,12 +836,12 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   off, rustls TLS and the `Python_Sagemcom` user agent. *Acceptance:* a `wiremock`/fake-server test
   asserts the method, URL and form field; a body of non-UTF-8 bytes survives to the decoder; no
   `async-trait` is used (`DESIGN.md` §3.2–§3.3; `client.py:299-310`). *RFR-14.* `tdd-rust-writer`.
-- **RT11A [PORT]** CLI TLS flags. Add the target-only global flags `--ca-cert <path>` (extra PEM
-  trust anchor) and `--insecure` (disable certificate verification) and plumb both through
-  `cli.rs::GlobalArgs` into `ReqwestTransport`. *Acceptance:* a unit test proves `--ca-cert` adds
-  the anchor and `--insecure` sets `danger_accept_invalid_certs`; an unreadable `--ca-cert` path
-  exits 2; neither flag changes the rendered stdout bytes (`DESIGN.md` §3.2, §12.1, §12.6).
-  *RFR-38.* `tdd-rust-writer`.
+- **RT11A [PORT]** TLS settings in the one configuration. Add `connection.ca_cert` (extra PEM trust
+  anchor) and `connection.verify_tls` (certificate verification) to the schema and plumb the resolved
+  values into `ReqwestTransport`. *Acceptance:* a unit test proves each key round-trips through
+  `config set`/`config get`; an unreadable PEM is a configuration error that names the key; neither
+  setting changes the rendered stdout bytes (`DESIGN.md` §3.2, §12.1, §12.6). *RFR-38.*
+  `tdd-rust-writer`.
 - **RT12 [PORT]** SHA512 digest and envelope serializer. Implement `sha512(password)`,
   `sha512(user:nonce:pass_hash)` and `sha512(credential:request_id:cnonce:JSON:/cgi/json-req)` plus
   the `Envelope`/`WireAction` serializers with `session-id`/`auth-key` renames and compact output.
@@ -845,12 +860,13 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
   *Acceptance:* the harness is usable from `tokio::test`; it binds only loopback; it records method,
   xpath and action count; no test opens a non-loopback socket (`DESIGN.md` §15.6). *RFR-0.*
   `tdd-rust-writer`.
-- **RT15 [PORT]** CLI root and minimal config. Build the `clap` derive root with `--host`, `--user`,
-  `--password`, `--config`, `--env-file` and a `get` subcommand; resolve flags → env → `.env` →
-  `cli.toml` with host `192.168.1.1`, user `admin`. *Acceptance:* `sagemcom --help` and `sagemcom
-  get --help` exit 0; a precedence test proves all four layers; a missing `cli.toml` is not an error
-  when flags are supplied (`config.py:6,11-25`; `sr_client.py:134-147`). *RFR-36, RFR-38.*
-  `tdd-rust-writer`.
+- **RT15 [PORT]** CLI root and the one configuration. Build the `clap` derive root with `--host`,
+  `--user`, `--password`, `--config`, `-o` and a `get` subcommand; resolve the file from `--config`,
+  then `$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`, and apply
+  the three flags as per-run overrides. *Acceptance:* `sagemcom --help` and `sagemcom get --help`
+  exit 0; a path/override test passes; a missing file, loose mode or empty required key exits 8; the
+  flags never write the file (`crates/sagemcom-config/src/schema.rs`;
+  `crates/sagemcom-cli/src/config.rs`). *RFR-36, RFR-38.* `tdd-rust-writer`.
 - **RT16 [PORT]** Minimal output and exit mapping. Render compact JSON plus one newline on stdout,
   the ASCII-escaped `{"error":{…}}` envelope on stderr, and map `Authentication` → 3, transport → 5,
   clap usage → 2. *Acceptance:* a golden test asserts stdout bytes and stderr bytes separately; a
@@ -866,11 +882,12 @@ deliberately non-oracle and are listed here so the “every RFR has a task” ch
 #### RE0.P2 — Operator-gated live read baseline
 
 - **RT18 [TEST]** Operator live-read harness. Write `scripts/capture/live-read.sh` that logs in
-  (SHA512), reads one non-secret XPath, reads the WAN reply, and writes a redacted transcript with
-  pin/date/firmware fields; it refuses to run without `SAGEMCOM_PASSWORD` and never prints the
-  password or auth key. *Acceptance:* `--help` and a `--dry-run` mode exit 0 without network; the
-  operator runs the live mode and commits the redacted transcript; no agent runs the live mode
-  (`PARITY.md` §5.4–§5.7). *RFR-1, RFR-3.* `shell-code-writer`.
+  (SHA512) through the configured `config.toml`, reads one non-secret XPath, reads the WAN reply, and
+  writes a redacted transcript with pin/date/firmware fields; it never prints the password or auth
+  key, and `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` are optional redaction inputs, not a setting.
+  *Acceptance:* `--help` and a `--dry-run` mode exit 0 without network; the operator runs the live
+  mode and commits the redacted transcript; no agent runs the live mode (`PARITY.md` §5.4–§5.7).
+  *RFR-1, RFR-3.* `shell-code-writer`.
 - **RT19 [DOC]** Walking-skeleton record and build instructions. Write `docs/spikes/walking-skeleton.md`
   (what ran, what was observed, which layers the slice crossed) and replace the README build section
   with the exact `cargo` commands and the fake-modem test command. *Acceptance:* a fresh checkout can
@@ -1147,11 +1164,12 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   and `sagemcom <group> --help` exit 0 for all 10 groups; a flag placed after a subcommand parses;
   no stub leaf exists and no command is invented (`cli.py:59-97`; `DESIGN.md` §12.1). *RFR-38.*
   `tdd-rust-writer`.
-- **RT61 [PORT]** Config resolution. Implement flags > env (`SAGEMCOM_*`, then `SALTROUTER_*`) →
-  `.env` (`--env-file`, `./.env`, `~/.config/sagemcom/.env`) → `cli.toml`, with the oracle defaults
-  and no error for a missing config when flags supply the values. *Acceptance:* a four-layer
-  precedence test passes; `.env` does not override a real env var; `--password` is accepted but
-  documented as exposed (`config.py:6,11-25`; `DESIGN.md` §12.6). *RFR-36.* `tdd-rust-writer`.
+- **RT61 [PORT]** Config resolution. Implement the one `config.toml`: `--config`, then
+  `$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`; apply
+  `--host`/`--user`/`--password` as per-run overrides; no environment variable sets a setting.
+  *Acceptance:* the path and override tests pass; `--output` is not written; a missing file, loose
+  mode, unknown key, newer `schema_version` or empty required key exits 8 (`crates/sagemcom-config/src/schema.rs`;
+  `crates/sagemcom-cli/src/config.rs`). *RFR-36.* `tdd-rust-writer`.
 
 #### RE6.P2 — Output, errors, cache, session commands
 
@@ -1316,14 +1334,14 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 #### RE9.P1 — Control client and daemon commands
 
 - **RT90 [PORT]** UDS HTTP client and socket discovery. Implement a `reqwest` client over a Unix
-  socket, JSON decode, and discovery order `--socket` → `[control].socket_path` in `daemon.toml` →
-  platform default; a missing/refused socket exits 5 with the typed error. *Acceptance:* a real-UDS
-  test talks to a fake daemon; discovery precedence is asserted; no TCP listener exists
+  socket, JSON decode, and the socket path from `control.socket_path` in the loaded `config.toml`,
+  else the platform default; a missing/refused socket exits 5 with the typed error. *Acceptance:* a real-UDS
+  test talks to a fake daemon; the configured path and the default are asserted; no TCP listener exists
   (`DESIGN.md` §11.3). *RFR-70.* `tdd-rust-writer`.
-- **RT91 [PORT]** `daemon status`, `daemon config show`, `daemon config set`. Implement the three
-  commands and render the daemon's redacted config; surface validation errors from `PUT /v1/config`
-  and print `restart_required`. *Acceptance:* each command has a UDS test; a validation error keeps
-  the CLI error envelope and exit code; the config output contains no password (`DESIGN.md` §11.2).
+- **RT91 [PORT]** `daemon status`, `daemon config show`, `daemon reload`. Implement the three
+  commands and render the daemon's redacted config; surface a rejected reload and print the
+  `restart_required` list. *Acceptance:* each command has a UDS test; a rejected reload keeps the CLI
+  error envelope and exit code; the config output contains no password (`DESIGN.md` §11.2).
   *RFR-70.* `tdd-rust-writer`.
 - **RT92 [PORT]** `daemon check-now` and `daemon stop`. Implement both; a 409 from check-now is
   surfaced with the recorded exit-code decision and is not retried; stop returns 200 and waits for
@@ -1346,16 +1364,20 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 
 #### RE10.P1 — Config and probes
 
-- **RT95 [PORT]** `daemon.toml` schema and validation. Define the strict schema (14 fields,
-  defaults, ranges); the unknown-key rejection and the password-source check are separate validation
-  rows, and all of it validates before any probe. *Acceptance:* each §6.1 row has a unit test; a
-  non-positive interval/timeout/threshold fails fast; a port outside 1..=65535 fails; a missing host
-  points at `sagemcom-daemon init` (`DESIGN.md` §10.1). *RFR-66.* `tdd-rust-writer`.
-- **RT96 [PORT]** Secret loading and `init` template. Load `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` from the
-  environment or `.env`, wrap in `SecretString`, and exit 3 when absent; `init` writes a commented
-  template and refuses to overwrite without `--force`. *Acceptance:* a missing secret exits 3; the
-  secret never appears in `Debug` or a log; `init` writes no secret and is idempotent only with
-  `--force` (`DESIGN.md` §10.1, §10.8). *RFR-66.* `tdd-rust-writer`.
+- **RT95 [PORT]** `config.toml` schema and validation. Define the strict schema (seven sections and
+  every key, defaults, ranges); the unknown-section/key rejection and the required-key checks are
+  separate validation rules, and all of it validates before any probe. *Acceptance:* each §6.1 row
+  has a unit test; a non-positive interval/timeout/threshold fails fast; a port outside 1..=65535
+  fails; an empty `modem.host`, `modem.user` or `modem.password` names the key and the
+  `config set` fix and exits 8 (`crates/sagemcom-config/src/load.rs`;
+  `crates/sagemcom-config/src/validate.rs`). *RFR-66.* `tdd-rust-writer`.
+- **RT96 [PORT]** The password field and the `config init` template. Keep `modem.password` in the
+  0600 file, wrap it in `SecretString` in the client, and redact it on every read; `sagemcom config
+  init` writes the commented template and refuses to overwrite without `--force`. *Acceptance:* an
+  empty password exits 8 with `--stdin` in the fix; the secret never appears in `Debug`, a log or
+  `GET /v1/config`; `init` writes no secret and is idempotent only with `--force`
+  (`crates/sagemcom-config/src/template.rs`; `crates/sagemcom-cli/src/commands/config.rs`).
+  *RFR-66.* `tdd-rust-writer`.
 - **RT97 [PORT]** Local-link and TCP probes. Implement the `!LOOPBACK && UP && (non-link-local IPv4 or
   IPv6)` predicate with `"auto"` choosing the first matching interface by name, and the
   `TcpStream::connect` probe under `probe_timeout_secs`. *Acceptance:* a table test covers loopback,
@@ -1445,11 +1467,12 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
   RFC 3339 timestamps without `chrono`. *Acceptance:* a real-UDS test asserts every field and the
   timestamp format; a clock-free formatter is unit-tested; no secret appears (`DESIGN.md` §11.2).
   *RFR-69.* `tdd-rust-writer`.
-- **RT110 [PORT]** `GET`/`PUT /v1/config`. Return the effective config redacted; apply a partial
-  patch, reject `null`, validate, persist atomically, swap in memory, and return
-  `restart_required` for a socket-path change. *Acceptance:* a PUT of one field changes only that
-  field; an invalid value returns 400 with the field name; the file is written atomically; a socket
-  change does not rebind (`DESIGN.md` §11.2). *RFR-69.* `tdd-rust-writer`.
+- **RT110 [PORT]** `GET /v1/config` and `POST /v1/reload`. Return the effective config redacted;
+  re-read and validate the file, swap it in memory, and return `restart_required` for the fields
+  built at startup; the daemon never writes the file. *Acceptance:* a reload of one field applies
+  live; an invalid file returns an error and leaves the running config untouched; the response names
+  the restart-required fields; the view contains no password (`DESIGN.md` §11.2).
+  *RFR-69.* `tdd-rust-writer`.
 - **RT111 [PORT]** `POST /v1/check`. Run one cycle synchronously; 200 with the result, 409 when a
   cycle is running, 502 on modem failure; use `try_lock`, never a queue. *Acceptance:* a busy daemon
   returns 409; a modem failure returns 502; a successful check writes the status snapshot
@@ -1554,7 +1577,7 @@ scaffold enums with no leaves yet (RE7 adds the read leaves, RE8 the write leave
 - **RT124 [INFRA]** Signed release pipeline. Add the tag-driven workflow with tag == workspace
   version, tag ancestor of `main`, a pinned glibc build with a `GLIBC <=` assert, a Developer
   ID-signed and notarized macOS `.pkg` (both binaries, service templates, `LICENSE`, `README.txt`,
-  `daemon.toml.example`) inside a signed and notarized `.dmg`, arm64/amd64 Ubuntu `.deb`,
+  `config.toml.example`) inside a signed and notarized `.dmg`, arm64/amd64 Ubuntu `.deb`,
   `SHA256SUMS` + minisign, and a round-trip re-download/verify job. Apple identifiers come from
   `vars.*`; certificates, the App Store Connect key and the minisign secret from `secrets.*`. No
   `.tar.gz`, no installer bootstrap. *Acceptance:* the tag/version/ancestry guard selftest passes; a
@@ -1670,9 +1693,10 @@ in two phases and no task is unparented. The fractions below are exact, not roun
 
 ### 5.3 Security
 
-- **Secrets:** password from `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` (env or `.env`), never a config field,
-  never argv-required, never logged. The daemon wraps it in `SecretString` and exposes it only at the
-  login call site. `Debug` redacts `ClientConfig`, `Session` and auth material.
+- **Secrets:** password from `modem.password` in the 0600 `config.toml`, never argv-required, never
+  logged. The daemon wraps it in `SecretString` and exposes it only at the login call site; the CLI
+  and daemon redact it in `config get`/`config list` and `GET /v1/config`. `Debug` redacts
+  `ClientConfig`, `Session` and auth material. No environment variable sets a setting.
 - **Cache:** `0600`, keyed-HMAC file name (RD-2), 32-byte key at `0600`, atomic write. The cache
   contains a session id and nonce, never a password.
 - **Control plane:** UDS only, parent `0700`, socket `0600`, optional peer-uid 403; no TCP, no token,

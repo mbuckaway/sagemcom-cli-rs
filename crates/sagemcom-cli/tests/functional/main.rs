@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+use sagemcom_config::{Config, HiddenString, template};
 
 #[path = "../support/mod.rs"]
 #[expect(
@@ -15,6 +16,8 @@ use assert_cmd::Command;
 )]
 mod support;
 
+mod config;
+
 use support::{FakeModem, Fixture};
 
 /// Set the ten oracle groups plus the daemon control group that the root registers.
@@ -23,7 +26,7 @@ const GROUP_NAMES: [&str; 11] = [
 ];
 
 /// Set the output flags that the root registers.
-const OUTPUT_FLAGS: [&str; 9] = [
+const OUTPUT_FLAGS: [&str; 8] = [
     "--output",
     "--fields",
     "--where",
@@ -31,7 +34,6 @@ const OUTPUT_FLAGS: [&str; 9] = [
     "--show-secrets",
     "--dry-run",
     "--yes",
-    "--timeout",
     "--no-cache",
 ];
 
@@ -53,13 +55,37 @@ fn flags_in_help(help: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Write one `config.toml` under `<root>/sagemcom` with mode 0600.
+///
+/// The file names a socket under the same 0700 root, so validation never reads
+/// a developer directory.
+fn write_cli_config(
+    root: &Path,
+    password: &str,
+    min_request_interval_ms: u64,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let mut config = Config::default();
+    "192.0.2.1".clone_into(&mut config.modem.host);
+    "admin".clone_into(&mut config.modem.user);
+    config.modem.password = HiddenString::from(password);
+    config.connection.min_request_interval_ms = min_request_interval_ms;
+    config.control.socket_path = root.join("daemon.sock").to_string_lossy().into_owned();
+    let directory = root.join("sagemcom");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(template::FILE_NAME);
+    sagemcom_config::save::write_atomic(&path, template::render(&config).as_bytes())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 /// Build one CLI command with a private HOME, config root and cache root.
 ///
 /// Keep the returned `TempDir` alive for the whole run. The CLI then reads no
-/// developer session cache and no developer `~/.config` file, so a cached
+/// developer session cache and no developer configuration file, so a cached
 /// session can never replace the fake modem reply that a test asserts.
 fn isolated_command() -> Result<(tempfile::TempDir, Command), Box<dyn std::error::Error>> {
     let home = tempfile::TempDir::new()?;
+    write_cli_config(home.path(), "fixture-input", 0)?;
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .env("HOME", home.path())
@@ -79,15 +105,6 @@ fn groups_with_help_exit_zero() -> Result<Vec<&'static str>, Box<dyn std::error:
         }
     }
     Ok(passed)
-}
-
-/// Return the exit code for one `--timeout` value.
-fn timeout_exit_code(timeout: &str) -> Result<Option<i32>, Box<dyn std::error::Error>> {
-    let (_home, mut command) = isolated_command()?;
-    let output = command
-        .args(["--timeout", timeout, "get", "Device/X"])
-        .output()?;
-    Ok(output.status.code())
 }
 
 #[test]
@@ -205,8 +222,6 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
-        "--min-request-interval-ms",
-        "0",
         "--password",
         password,
         "get",
@@ -228,63 +243,42 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Set the stderr envelope that a run without any password must print
-/// (`cli.py:115-117`).
-const NO_PASSWORD_STDERR: &str = concat!(
-    r#"{"error":{"type":"auth","message":"no password: set "#,
-    r#"SALTROUTER_PASSWORD (or SALTROUTER_PW), a .env file, or --password"}}"#,
-    "\n"
-);
-
 #[test]
-fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let modem = runtime.block_on(FakeModem::start())?;
-    let url = modem.url();
-    // Isolate HOME: a developer's `~/.config/sagemcom/.env` must not supply the
-    // password this test asserts is missing.
+fn test_cli_empty_config_password_exits_eight() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `modem.password` is required, so an empty value is a
+    // configuration error before any request.
     let home = tempfile::TempDir::new()?;
+    write_cli_config(home.path(), "", 0)?;
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .args([
             "--host",
-            url.as_str(),
+            "http://127.0.0.1:1",
             "get",
             "Device/DeviceInfo/SerialNumber",
         ])
         .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path())
-        .env_remove("SAGEMCOM_PASSWORD")
-        .env_remove("SAGEMCOM_PW")
-        .env_remove("SALTROUTER_PASSWORD")
-        .env_remove("SALTROUTER_PW");
+        .env("XDG_CONFIG_HOME", home.path());
 
     // Act
     let output = command.output()?;
 
     // Assert
-    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.status.code(), Some(8));
     assert_eq!(output.stdout.as_slice(), b"");
-    assert_eq!(output.stderr.as_slice(), NO_PASSWORD_STDERR.as_bytes());
-    assert!(output.stderr.is_ascii());
     let envelope: serde_json::Value = serde_json::from_slice(&output.stderr)?;
     assert_eq!(
         envelope
             .pointer("/error/type")
             .and_then(serde_json::Value::as_str),
-        Some("auth")
+        Some("config")
     );
     let message = envelope
         .pointer("/error/message")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    assert!(message.contains("no password"));
-    assert!(!message.contains("SAGEMCOM_PASSWORD="));
-    assert!(!message.contains("--password="));
+    assert!(message.contains("modem.password"));
+    assert!(message.contains("sagemcom config set modem.password --stdin"));
     Ok(())
 }
 
@@ -342,15 +336,17 @@ fn test_cli_global_flag_after_subcommand() -> Result<(), Box<dyn std::error::Err
 }
 
 #[test]
-fn test_cli_timeout_rejects_zero_and_negative() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let [zero, negative] = ["0", "-1"];
+fn test_cli_removed_timeout_flag_exits_two() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — `connection.timeout_secs` owns the timeout now.
+    let (_home, mut command) = isolated_command()?;
 
     // Act
-    let codes = [timeout_exit_code(zero)?, timeout_exit_code(negative)?];
+    let output = command
+        .args(["--timeout", "5", "get", "Device/X"])
+        .output()?;
 
     // Assert
-    assert_eq!(codes, [Some(2), Some(2)]);
+    assert_eq!(output.status.code(), Some(2));
     Ok(())
 }
 
@@ -368,8 +364,6 @@ fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> 
     command.args([
         "--host",
         url.as_str(),
-        "--min-request-interval-ms",
-        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "get",
@@ -380,7 +374,12 @@ fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> 
     let output = command.output()?;
 
     // Assert
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         output.stdout.as_slice(),
         b"{\"serial\":\"A1B2\",\"up\":true}\n"
@@ -403,8 +402,6 @@ fn test_cli_get_output_jsonl() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
-        "--min-request-interval-ms",
-        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "--output",
@@ -445,8 +442,6 @@ fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
             .args([
                 "--host",
                 url.as_str(),
-                "--min-request-interval-ms",
-                "0",
                 "--password",
                 "fixture-input", // ggignore — non-secret test fixture
                 "get",
@@ -485,8 +480,6 @@ fn test_cli_get_output_pretty() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
-        "--min-request-interval-ms",
-        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "--output",
@@ -524,6 +517,7 @@ impl TempCacheRoot {
         ));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
         Ok(Self { path })
     }
 
@@ -558,16 +552,21 @@ impl Drop for TempCacheRoot {
     }
 }
 
-/// Run the built binary with one XDG cache root and the given arguments.
+/// Run the built binary with one private HOME and cache root.
 fn run_cli(
     cache: &TempCacheRoot,
     args: &[&str],
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    // Keep the configuration in its own XDG root: the cache directory is
+    // `<XDG_CACHE_HOME>/sagemcom`, so sharing one root would make the config file
+    // look like a cache entry.
+    let config_home = cache.path().join("config-home");
+    write_cli_config(&config_home, TEST_PASSWORD, 0)?;
     let mut command = Command::cargo_bin("sagemcom")?;
-    // Disable the API-wide request pacing so a multi-request command stays fast.
     command
+        .env("HOME", cache.path())
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_CACHE_HOME", cache.path())
-        .args(["--min-request-interval-ms", "0"])
         .args(args);
     Ok(command.output()?)
 }

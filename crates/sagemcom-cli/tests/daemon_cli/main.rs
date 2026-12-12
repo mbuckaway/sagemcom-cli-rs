@@ -2,6 +2,7 @@
 
 //! Drive the daemon client over a real Unix socket.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -13,7 +14,8 @@ use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
+use sagemcom_config::{Config, HiddenString, template};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -39,6 +41,7 @@ impl TempDir {
         let path = std::env::temp_dir().join(format!("sc-uds-{}-{unique}", std::process::id()));
         std::fs::remove_dir_all(&path).ok();
         std::fs::create_dir_all(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
         Ok(Self { path })
     }
 
@@ -57,7 +60,6 @@ impl Drop for TempDir {
 fn router() -> Router {
     Router::new()
         .route("/v1/status", get(|| async { r#"{"uptime_secs":12}"# }))
-        .route("/v1/config", put(|body: String| async move { body }))
         .route("/v1/check", post(|| async { r#"{"ok":true}"# }))
         .route("/v1/reboot", post(|body: String| async move { body }))
 }
@@ -220,7 +222,7 @@ fn serve_recording_with(
             let _ = ready_tx.send(Ok(()));
             let app = Router::new()
                 .route("/v1/status", get(record))
-                .route("/v1/config", get(record).put(record))
+                .route("/v1/config", get(record))
                 .route("/v1/check", post(record))
                 .route("/v1/reboot", post(record))
                 .route("/v1/stop", post(record_stop))
@@ -234,12 +236,36 @@ fn serve_recording_with(
 
 /// Build one `sagemcom` command that reads no real user configuration.
 fn cli_command(dir: &TempDir) -> Result<Command, Box<dyn std::error::Error>> {
+    cli_command_with_socket(dir, &dir.path().join("daemon.sock"))
+}
+
+/// Build one `sagemcom` command whose config names one socket.
+fn cli_command_with_socket(
+    dir: &TempDir,
+    socket: &Path,
+) -> Result<Command, Box<dyn std::error::Error>> {
+    write_config(dir, socket)?;
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .current_dir(dir.path())
         .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("xdg"));
+        .env("XDG_CONFIG_HOME", dir.path());
     Ok(command)
+}
+
+/// Write one valid configuration that names the given socket path.
+fn write_config(dir: &TempDir, socket: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let mut config = Config::default();
+    "192.0.2.1".clone_into(&mut config.modem.host);
+    "admin".clone_into(&mut config.modem.user);
+    config.modem.password = HiddenString::from("fixture-input");
+    config.control.socket_path = socket.to_string_lossy().into_owned();
+    let directory = dir.path().join("sagemcom");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(template::FILE_NAME);
+    sagemcom_config::save::write_atomic(&path, template::render(&config).as_bytes())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(path)
 }
 
 /// Read one JSON envelope from a command's stderr.
@@ -331,24 +357,6 @@ async fn daemon_client_not_a_socket_is_transport() -> Result<(), Box<dyn std::er
 }
 
 #[tokio::test]
-async fn daemon_client_put_json_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let server = serve(&socket)?;
-    let client = client(&socket)?;
-    let body = json!({"daemon": {"interval_secs": 30}});
-
-    // Act
-    let result = client.put_json("/v1/config", &body).await;
-
-    // Assert
-    assert_eq!(result, Ok(body));
-    server.abort();
-    Ok(())
-}
-
-#[tokio::test]
 async fn daemon_client_post_empty_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
@@ -390,13 +398,10 @@ fn cli_daemon_status() -> Result<(), Box<dyn std::error::Error>> {
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"uptime_secs":1234,"last_check":{"at":"2026-12-05T12:00:00Z","ok":true,"steps":{"link":"up","modem":"ok","wan":"up","sites":"ok"}},"consecutive_failures":0,"last_reboot":null,"reboots_last_24h":1,"cooldown_remaining_secs":0,"wan_state":"up","version":"0.1.0"}"#;
     let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -435,13 +440,10 @@ fn cli_daemon_status_non_object_body_exits_four() -> Result<(), Box<dyn std::err
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 200, "[]")?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -465,13 +467,10 @@ fn cli_daemon_status_forbidden_exits_four() -> Result<(), Box<dyn std::error::Er
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"forbidden","message":"the peer is not the daemon owner"}}"#;
     let state = serve_recording(&socket, 403, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -496,13 +495,10 @@ fn cli_daemon_status_internal_exits_four() -> Result<(), Box<dyn std::error::Err
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"internal","message":"the daemon state is unavailable"}}"#;
     let state = serve_recording(&socket, 500, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -526,13 +522,10 @@ fn cli_daemon_status_malformed_body_exits_four() -> Result<(), Box<dyn std::erro
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 500, "not json")?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -556,13 +549,10 @@ fn cli_daemon_status_records_one_get() -> Result<(), Box<dyn std::error::Error>>
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 200, r#"{"uptime_secs":12}"#)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -583,41 +573,25 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
-    let body = r#"{"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_run":5,"interface":"wan0"},"probes":{"sites":["https://example.com"]},"modem":{"host":"192.168.1.1","user":"admin","port":80,"password":"supersecret"},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"}}"#;
+    let body = r#"{"schema_version":1,"modem":{"host":"192.168.1.1","port":80,"user":"admin","password":"***","protocol":"auto"},"connection":{"timeout_secs":30.0,"min_request_interval_ms":500,"ca_cert":"","verify_tls":true,"saltrouter_compat":false},"output":{"format":"json"},"daemon":{"interval_secs":30,"probe_timeout_secs":5,"failure_threshold":3,"reboot_cooldown_secs":600,"max_reboots_per_run":5,"stuck_modem_cooldown_secs":21600,"scheduled_reboot_secs":0,"scheduled_reboot_weekday":"","scheduled_reboot_time":"","schedule_timezone":"system","interface":"wan0","require_local_network_grant":true},"probes":{"sites":["https://example.com"]},"control":{"socket_path":"/tmp/sagemcom-daemon.sock"},"logging":{"file":"","filter":"info","max_bytes":10485760,"max_files":5}}"#;
     let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .env("SAGEMCOM_PASSWORD", "supersecret")
-        .args(["daemon", "config", "show", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "config", "show"]).output()?;
 
-    // Assert
+    // Assert — the redacted view passes through unchanged.
     assert_eq!(output.status.code(), Some(0));
     let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value["modem"]["password"], json!("***"));
+    assert_eq!(value["modem"]["host"], json!("192.168.1.1"));
+    assert_eq!(value["daemon"]["interval_secs"], json!(30));
     assert_eq!(
-        value,
-        json!({
-            "daemon": {
-                "interval_secs": 30,
-                "probe_timeout_secs": 5,
-                "failure_threshold": 3,
-                "reboot_cooldown_secs": 600,
-                "max_reboots_per_run": 5,
-                "interface": "wan0"
-            },
-            "probes": {"sites": ["https://example.com"]},
-            "modem": {"host": "192.168.1.1", "user": "admin", "port": 80, "password": "***"},
-            "control": {"socket_path": "/tmp/sagemcom-daemon.sock"}
-        })
+        value["control"]["socket_path"],
+        json!("/tmp/sagemcom-daemon.sock")
     );
+    assert_eq!(value["logging"]["filter"], json!("info"));
     let text = String::from_utf8_lossy(&output.stdout);
-    // The served body carries a password so the assertions prove the output
-    // pipeline redacts it, rather than merely proving the fake never sent one.
-    assert!(text.contains("\"password\":\"***\""));
-    assert!(!text.contains("supersecret"));
     assert!(!text.contains("SAGEMCOM_PASSWORD"));
     assert_eq!(
         state.requests(),
@@ -631,356 +605,14 @@ fn cli_daemon_config_show() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn cli_daemon_config_set() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"config":{"daemon":{"interval_secs":45}},"restart_required":false}"#;
-    let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.interval_secs",
-            "45",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    let value: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        value,
-        json!({"config": {"daemon": {"interval_secs": 45}}, "restart_required": false})
-    );
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body: r#"{"daemon":{"interval_secs":45}}"#.to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_weekly_pair_in_one_request() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — both halves of the weekly pair, which validate only together.
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"config":{"daemon":{"scheduled_reboot_weekday":"Sat","scheduled_reboot_time":"03:00"}},"restart_required":false}"#;
-    let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.scheduled_reboot_weekday",
-            "Sat",
-            "daemon.scheduled_reboot_time",
-            "03:00",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert — one PUT with both keys in one body.
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body:
-                r#"{"daemon":{"scheduled_reboot_weekday":"Sat","scheduled_reboot_time":"03:00"}}"#
-                    .to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_weekly_pair_disable_in_one_request()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — empty values disable both halves in one request.
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"config":{"daemon":{"scheduled_reboot_weekday":"","scheduled_reboot_time":""}},"restart_required":false}"#;
-    let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.scheduled_reboot_weekday",
-            "",
-            "daemon.scheduled_reboot_time",
-            "",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert — one PUT clears both keys together.
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body: r#"{"daemon":{"scheduled_reboot_weekday":"","scheduled_reboot_time":""}}"#
-                .to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_unknown_key_exits_two_with_no_request()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let state = serve_recording(&socket, 200, "{}")?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.nope",
-            "1",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = stderr_value(&output)?;
-    assert_eq!(
-        envelope.pointer("/error/type").and_then(Value::as_str),
-        Some("usage")
-    );
-    assert_eq!(
-        envelope.pointer("/error/message").and_then(Value::as_str),
-        Some("unknown daemon config key: daemon.nope")
-    );
-    assert_eq!(state.requests(), Vec::new());
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_validation_error_keeps_envelope() -> Result<(), Box<dyn std::error::Error>>
-{
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}"#;
-    let state = serve_recording(&socket, 400, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.interval_secs",
-            "0",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = stderr_value(&output)?;
-    assert_eq!(
-        envelope.pointer("/error/type").and_then(Value::as_str),
-        Some("validation")
-    );
-    assert_eq!(
-        envelope.pointer("/error/field").and_then(Value::as_str),
-        Some("daemon.interval_secs")
-    );
-    assert_eq!(
-        envelope.pointer("/error/message").and_then(Value::as_str),
-        Some("daemon.interval_secs must be > 0")
-    );
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body: r#"{"daemon":{"interval_secs":0}}"#.to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_string_value_is_sent_verbatim() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"config":{"modem":{"host":"a=b,c"}},"restart_required":false}"#;
-    let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "modem.host",
-            "a=b,c",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body: r#"{"modem":{"host":"a=b,c"}}"#.to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_sites_value_is_sent_as_list() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let body = r#"{"config":{"probes":{"sites":["a","b"]}},"restart_required":false}"#;
-    let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "probes.sites",
-            "a,b",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        state.requests(),
-        vec![RecordedRequest {
-            method: "PUT".to_owned(),
-            path: "/v1/config".to_owned(),
-            body: r#"{"probes":{"sites":["a","b"]}}"#.to_owned(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_non_integer_exits_two_with_no_request()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let state = serve_recording(&socket, 200, "{}")?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "daemon.interval_secs",
-            "soon",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(state.requests(), Vec::new());
-    Ok(())
-}
-
-#[test]
-fn cli_daemon_config_set_empty_site_exits_two_with_no_request()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new()?;
-    let socket = dir.path().join("daemon.sock");
-    let state = serve_recording(&socket, 200, "{}")?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
-
-    // Act
-    let output = command
-        .args([
-            "daemon",
-            "config",
-            "set",
-            "probes.sites",
-            "a,,b",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
-
-    // Assert
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(state.requests(), Vec::new());
-    Ok(())
-}
-
-#[test]
 fn cli_daemon_socket_not_found_exits_five() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let socket = dir.path().join("missing.sock");
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
+    let mut command = cli_command_with_socket(&dir, &socket)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(5));
@@ -1004,13 +636,10 @@ fn cli_daemon_refused_socket_exits_five() -> Result<(), Box<dyn std::error::Erro
     let socket = dir.path().join("refused.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket)?;
     drop(listener);
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
+    let mut command = cli_command_with_socket(&dir, &socket)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(5));
@@ -1028,13 +657,10 @@ fn cli_daemon_socket_not_a_socket_exits_five() -> Result<(), Box<dyn std::error:
     let dir = TempDir::new()?;
     let socket = dir.path().join("regular.file");
     std::fs::write(&socket, b"not a socket")?;
-    let socket_text = socket.to_string_lossy();
-    let mut command = cli_command(&dir)?;
+    let mut command = cli_command_with_socket(&dir, &socket)?;
 
     // Act
-    let output = command
-        .args(["daemon", "status", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "status"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(5));
@@ -1052,13 +678,10 @@ fn cli_daemon_check_now() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 200, r#"{"ok":true}"#)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "check-now"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -1083,13 +706,10 @@ fn cli_daemon_check_now_reports_false() -> Result<(), Box<dyn std::error::Error>
     let body =
         r#"{"ok":false,"steps":{"link":"up","modem":"failed","wan":"down","sites":"skipped"}}"#;
     let state = serve_recording(&socket, 200, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "check-now"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -1112,13 +732,10 @@ fn cli_daemon_check_now_busy_exits_four_once() -> Result<(), Box<dyn std::error:
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"busy","message":"a check cycle is already running"}}"#;
     let state = serve_recording(&socket, 409, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "check-now"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -1149,13 +766,10 @@ fn cli_daemon_check_now_modem_exits_four_once() -> Result<(), Box<dyn std::error
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"modem","message":"the modem probe failed"}}"#;
     let state = serve_recording(&socket, 502, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "check-now", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "check-now"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -1189,13 +803,10 @@ fn cli_daemon_stop() -> Result<(), Box<dyn std::error::Error>> {
         body: r#"{"stopping":true}"#,
     };
     let state = serve_recording_with(&socket, response, StopBehavior::Unlink)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "stop", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "stop"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -1219,19 +830,10 @@ fn cli_daemon_reboot_confirm() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args([
-            "daemon",
-            "reboot",
-            "--yes",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
+    let output = command.args(["daemon", "reboot", "--yes"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -1254,13 +856,10 @@ fn cli_daemon_reboot_without_yes_exits_six_no_request() -> Result<(), Box<dyn st
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "reboot", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "reboot"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(6));
@@ -1279,25 +878,16 @@ fn cli_daemon_reboot_without_yes_exits_six_no_request() -> Result<(), Box<dyn st
 
 #[test]
 fn cli_daemon_reboot_dry_run_sends_nothing() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — the preview precedes discovery, so the missing socket is never
-    // resolved and the running fake daemon records no request.
+    // Arrange — the preview precedes any request, so the missing socket is
+    // never touched and the running fake daemon records no request.
     let dir = TempDir::new()?;
     let socket = dir.path().join("daemon.sock");
     let state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
     let missing = dir.path().join("missing.sock");
-    let missing_text = missing.to_string_lossy();
-    let mut command = cli_command(&dir)?;
+    let mut command = cli_command_with_socket(&dir, &missing)?;
 
     // Act
-    let output = command
-        .args([
-            "daemon",
-            "reboot",
-            "--dry-run",
-            "--socket",
-            missing_text.as_ref(),
-        ])
-        .output()?;
+    let output = command.args(["daemon", "reboot", "--dry-run"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
@@ -1316,19 +906,10 @@ fn cli_daemon_reboot_busy_exits_four_once() -> Result<(), Box<dyn std::error::Er
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"busy","message":"a check cycle is already running"}}"#;
     let state = serve_recording(&socket, 409, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args([
-            "daemon",
-            "reboot",
-            "--yes",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
+    let output = command.args(["daemon", "reboot", "--yes"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -1360,19 +941,10 @@ fn cli_daemon_reboot_cap_exits_four_once() -> Result<(), Box<dyn std::error::Err
     let socket = dir.path().join("daemon.sock");
     let body = r#"{"error":{"type":"cap","message":"the daily reboot cap is reached"}}"#;
     let state = serve_recording(&socket, 409, body)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args([
-            "daemon",
-            "reboot",
-            "--yes",
-            "--socket",
-            socket_text.as_ref(),
-        ])
-        .output()?;
+    let output = command.args(["daemon", "reboot", "--yes"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(4));
@@ -1407,13 +979,10 @@ fn cli_daemon_stop_socket_still_present_warns() -> Result<(), Box<dyn std::error
         body: r#"{"stopping":true}"#,
     };
     let state = serve_recording_with(&socket, response, StopBehavior::Keep)?;
-    let socket_text = socket.to_string_lossy();
     let mut command = cli_command(&dir)?;
 
     // Act
-    let output = command
-        .args(["daemon", "stop", "--socket", socket_text.as_ref()])
-        .output()?;
+    let output = command.args(["daemon", "stop"]).output()?;
 
     // Assert
     assert_eq!(output.status.code(), Some(0));

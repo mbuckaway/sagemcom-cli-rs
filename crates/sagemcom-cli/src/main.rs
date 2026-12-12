@@ -70,11 +70,13 @@ fn write_run_output_to(
         }
     }
     if run_output.text.is_empty() {
-        return ExitCode::SUCCESS;
+        return ExitCode::from(run_output.exit_code);
     }
     match output::write_stdout(stdout, &run_output.text) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(run_output.exit_code),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            ExitCode::from(run_output.exit_code)
+        }
         Err(_) => ExitCode::FAILURE,
     }
 }
@@ -124,14 +126,16 @@ fn error_extras(error: &CliError) -> Map<String, Value> {
             extras
         }
         CliError::Daemon(error) => daemon_extras(error),
-        CliError::Usage(_) | CliError::Api(_) | CliError::NotFound { .. } => Map::new(),
+        CliError::Usage(_) | CliError::Config(_) | CliError::Api(_) | CliError::NotFound { .. } => {
+            Map::new()
+        }
     }
 }
 
 /// Build the envelope extras for one daemon error.
 ///
 /// A response that names an offending field keeps it, so a validation error
-/// says which `daemon.toml` key it rejected.
+/// says which `config.toml` key it rejected.
 fn daemon_extras(error: &DaemonError) -> Map<String, Value> {
     let mut extras = Map::new();
     if let DaemonError::Response {

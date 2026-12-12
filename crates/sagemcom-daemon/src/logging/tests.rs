@@ -6,13 +6,12 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use sagemcom_config::Config;
+use sagemcom_config::paths::Platform;
 use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::{
-    DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LOG_FILE_ENV, LogSink, LogWriter, resolve_log_path,
-};
-use crate::config::Platform;
+use super::{LogSink, LogWriter, resolve_log_path};
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {
@@ -27,6 +26,13 @@ fn env(pairs: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
             .find(|(name, _)| *name == key)
             .map(|(_, value)| value.clone())
     }
+}
+
+/// Build one logging configuration with an explicit file.
+fn logging(file: &str) -> sagemcom_config::LoggingConfig {
+    let mut logging = Config::default().logging;
+    logging.file = file.to_owned();
+    logging
 }
 
 /// Write one event through the sink.
@@ -63,15 +69,6 @@ fn sink(dir: &TempDir, max_bytes: u64, max_files: usize) -> io::Result<(PathBuf,
     let path = dir.path().join("sagemcom-daemon.log");
     let sink = LogSink::new(Some(path.clone()), max_bytes, max_files)?;
     Ok((path, sink))
-}
-
-#[test]
-fn test_log_sink_defaults_match_the_design() {
-    // Act
-    let defaults = (DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES);
-
-    // Assert
-    assert_eq!(defaults, (10 * 1024 * 1024, 5));
 }
 
 #[test]
@@ -256,13 +253,17 @@ fn test_log_sink_zero_max_files_is_rejected() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn test_log_sink_from_cli_writes_the_requested_file() -> Result<(), Box<dyn Error>> {
+fn test_log_sink_from_config_writes_the_configured_file() -> Result<(), Box<dyn Error>> {
     // Arrange
     let dir = TempDir::new()?;
     let path = dir.path().join("sagemcom-daemon.log");
+    let mut config = Config::default();
+    config.logging.file = path.to_string_lossy().into_owned();
+    config.logging.max_bytes = 10;
+    config.logging.max_files = 3;
 
     // Act
-    let sink = LogSink::from_cli(Some(&path), &no_env);
+    let sink = LogSink::from_config(&config, &no_env);
     append(&sink, b"hello")?;
 
     // Assert
@@ -271,15 +272,17 @@ fn test_log_sink_from_cli_writes_the_requested_file() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn test_log_sink_from_cli_open_failure_degrades_to_stdout() -> Result<(), Box<dyn Error>> {
+fn test_log_sink_from_config_open_failure_degrades_to_stdout() -> Result<(), Box<dyn Error>> {
     // Arrange — a regular file stands where a directory must be.
     let dir = TempDir::new()?;
     let blocker = dir.path().join("blocker");
     fs::write(&blocker, "not a directory")?;
     let path = blocker.join("sagemcom-daemon.log");
+    let mut config = Config::default();
+    config.logging.file = path.to_string_lossy().into_owned();
 
     // Act
-    let sink = LogSink::from_cli(Some(&path), &no_env);
+    let sink = LogSink::from_config(&config, &no_env);
     append(&sink, b"hello")?;
 
     // Assert
@@ -298,28 +301,6 @@ fn test_log_sink_new_creates_a_missing_parent_directory() -> Result<(), Box<dyn 
     append(&sink, b"hello")?;
 
     // Assert
-    assert_eq!(fs::read_to_string(&path)?, "hello");
-    assert_eq!(
-        mode(path.parent().expect("the log path has a parent"))?,
-        0o700
-    );
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn test_log_sink_from_cli_creates_the_macos_default_parent() -> Result<(), Box<dyn Error>> {
-    // Arrange — a fresh HOME without `Library/Logs`.
-    let dir = TempDir::new()?;
-    let home = dir.path();
-    let env = env(vec![("HOME", home.to_string_lossy().into_owned())]);
-    let path = home.join("Library/Logs/sagemcom-daemon.log");
-
-    // Act
-    let sink = LogSink::from_cli(None, &env);
-    append(&sink, b"hello")?;
-
-    // Assert — the default file exists and received the event.
     assert_eq!(fs::read_to_string(&path)?, "hello");
     assert_eq!(
         mode(path.parent().expect("the log path has a parent"))?,
@@ -347,39 +328,25 @@ fn test_log_sink_failing_file_still_writes_stdout() -> Result<(), Box<dyn Error>
 }
 
 #[test]
-fn test_log_sink_resolve_prefers_the_cli_path() {
+fn test_log_sink_resolve_uses_the_configured_file() {
     // Arrange
-    let env = env(vec![(LOG_FILE_ENV, "/from/env.log".to_owned())]);
+    let config = logging("/from/config.log");
 
     // Act
-    let result = resolve_log_path(Some(Path::new("/from/cli.log")), &env, Platform::Linux);
+    let result = resolve_log_path(&config, &no_env, Platform::Linux);
 
     // Assert
-    assert_eq!(result, Some(PathBuf::from("/from/cli.log")));
+    assert_eq!(result, Some(PathBuf::from("/from/config.log")));
 }
 
 #[test]
-fn test_log_sink_resolve_uses_the_env_fallback() {
+fn test_log_sink_resolve_ignores_an_empty_file() {
     // Arrange
-    let env = env(vec![(LOG_FILE_ENV, "/from/env.log".to_owned())]);
+    let config = logging("");
+    let env = env(vec![("HOME", "/Users/operator".to_owned())]);
 
     // Act
-    let result = resolve_log_path(None, &env, Platform::Linux);
-
-    // Assert
-    assert_eq!(result, Some(PathBuf::from("/from/env.log")));
-}
-
-#[test]
-fn test_log_sink_resolve_ignores_an_empty_env_value() {
-    // Arrange
-    let env = env(vec![
-        ("HOME", "/Users/operator".to_owned()),
-        (LOG_FILE_ENV, String::new()),
-    ]);
-
-    // Act
-    let result = resolve_log_path(None, &env, Platform::MacOs);
+    let result = resolve_log_path(&config, &env, Platform::MacOs);
 
     // Assert
     assert_eq!(
@@ -393,10 +360,11 @@ fn test_log_sink_resolve_ignores_an_empty_env_value() {
 #[test]
 fn test_log_sink_resolve_macos_defaults_to_library_logs() {
     // Arrange
+    let config = logging("");
     let env = env(vec![("HOME", "/Users/operator".to_owned())]);
 
     // Act
-    let result = resolve_log_path(None, &env, Platform::MacOs);
+    let result = resolve_log_path(&config, &env, Platform::MacOs);
 
     // Assert
     assert_eq!(
@@ -409,8 +377,11 @@ fn test_log_sink_resolve_macos_defaults_to_library_logs() {
 
 #[test]
 fn test_log_sink_resolve_macos_without_home_is_disabled() {
+    // Arrange
+    let config = logging("");
+
     // Act
-    let result = resolve_log_path(None, &no_env, Platform::MacOs);
+    let result = resolve_log_path(&config, &no_env, Platform::MacOs);
 
     // Assert
     assert_eq!(result, None);
@@ -418,8 +389,11 @@ fn test_log_sink_resolve_macos_without_home_is_disabled() {
 
 #[test]
 fn test_log_sink_resolve_linux_default_is_disabled() {
+    // Arrange
+    let config = logging("");
+
     // Act
-    let result = resolve_log_path(None, &no_env, Platform::Linux);
+    let result = resolve_log_path(&config, &no_env, Platform::Linux);
 
     // Assert
     assert_eq!(result, None);

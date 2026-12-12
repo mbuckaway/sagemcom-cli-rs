@@ -8,12 +8,14 @@
     <array>
         <string>/opt/sagemcom/bin/sagemcom-daemon</string>
         <string>--config</string>
-        <string>/Users/operator/.config/sagemcom/daemon.toml</string>
+        <string>/Users/operator/.config/sagemcom/config.toml</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
     <key>Umask</key>
     <!-- 0o077 -->
     <integer>63</integer>

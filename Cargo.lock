@@ -316,12 +316,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotenvy"
-version = "0.15.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1216,7 +1210,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sagemcom-api"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "md-5",
  "rand 0.9.5",
@@ -1230,44 +1224,55 @@ dependencies = [
 
 [[package]]
 name = "sagemcom-cli"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "assert_cmd",
  "axum",
  "clap",
- "dotenvy",
  "hmac",
  "rand 0.9.5",
  "reqwest",
  "sagemcom-api",
+ "sagemcom-config",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "sagemcom-config"
+version = "2.0.0"
+dependencies = [
+ "if-addrs",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "toml",
 ]
 
 [[package]]
 name = "sagemcom-daemon"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "assert_cmd",
  "axum",
  "clap",
- "dotenvy",
  "if-addrs",
  "jiff",
  "reqwest",
  "sagemcom-api",
+ "sagemcom-config",
  "secrecy",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]

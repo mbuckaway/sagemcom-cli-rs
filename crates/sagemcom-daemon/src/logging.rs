@@ -3,14 +3,12 @@
 //! Tee the process log to stdout and one size-based rotating file.
 //!
 //! [`LogSink`] is the `tracing-subscriber` writer. It always writes to stdout
-//! and, when a log file is enabled, appends to the current file. The file
-//! rotates at [`DEFAULT_MAX_BYTES`] and keeps [`DEFAULT_MAX_FILES`] files: the
-//! current `sagemcom-daemon.log` plus `sagemcom-daemon.log.1` to `.4`.
+//! and, when a log file is enabled, appends to the current file. The rotation
+//! size and count come from `[logging] max_bytes` and `[logging] max_files`.
 //!
-//! The path resolves in this order: the `--log-file` flag, the
-//! [`LOG_FILE_ENV`] variable, then the platform default. macOS defaults to
-//! `~/Library/Logs/sagemcom-daemon.log`; Linux keeps journald and writes no
-//! file (`DESIGN.md` §14).
+//! The path resolves from `[logging] file`, then the platform default. macOS
+//! defaults to `~/Library/Logs/sagemcom-daemon.log`; Linux keeps journald and
+//! writes no file (`DESIGN.md` §14).
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -18,22 +16,17 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use sagemcom_config::paths::{Platform, default_log_path};
+use sagemcom_config::{Config, LoggingConfig};
+use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::config::{self, Platform};
+use crate::config;
 
-/// Set the default rotation threshold of one log file.
-pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// Set the default number of log files, the current file plus four rotations.
-pub const DEFAULT_MAX_FILES: usize = 5;
-/// Set the environment variable that selects the log file.
-pub const LOG_FILE_ENV: &str = "SAGEMCOM_LOG_FILE";
 /// Set the mode of the log file.
 const FILE_MODE: u32 = 0o600;
 /// Set the mode of the log file's parent directory.
 const DIR_MODE: u32 = 0o700;
-/// Set the macOS log path below the home directory.
-const MACOS_LOG_SUFFIX: &str = "Library/Logs/sagemcom-daemon.log";
 
 /// Hold the open file, its path and the bytes already written.
 #[derive(Debug)]
@@ -84,16 +77,16 @@ pub struct LogSink {
 }
 
 impl LogSink {
-    /// Build the sink from the CLI flag, the environment and the platform.
+    /// Build the sink from `[logging]` and the platform.
     ///
-    /// The CLI flag wins, then [`LOG_FILE_ENV`], then the macOS default. Linux
-    /// writes no file unless one is set. An open failure writes a warning to
-    /// stderr and leaves a stdout-only sink, so a bad path never stops the
-    /// daemon.
+    /// An empty `logging.file` uses the macOS default, and Linux writes no file
+    /// unless one is set. An open failure writes a warning to stderr and leaves
+    /// a stdout-only sink, so a bad path never stops the daemon.
     #[must_use]
-    pub fn from_cli(cli: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Self {
-        let path = resolve_log_path(cli, env, config::current_platform());
-        match Self::new(path, DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES) {
+    pub fn from_config(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let path = resolve_log_path(&config.logging, env, Platform::current());
+        let max_files = usize::try_from(config.logging.max_files).unwrap_or(usize::MAX);
+        match Self::new(path, config.logging.max_bytes, max_files) {
             Ok(sink) => sink,
             Err(error) => {
                 let mut stderr = io::stderr().lock();
@@ -145,8 +138,8 @@ impl LogSink {
     fn disabled() -> Self {
         Self {
             state: None,
-            max_bytes: DEFAULT_MAX_BYTES,
-            max_files: DEFAULT_MAX_FILES,
+            max_bytes: u64::MAX,
+            max_files: 1,
         }
     }
 
@@ -233,21 +226,32 @@ impl<'a> MakeWriter<'a> for LogSink {
     }
 }
 
-/// Return the log path for the CLI flag, the environment and the platform.
+/// Return the log path from `[logging] file` and the platform default.
 pub(crate) fn resolve_log_path(
-    cli: Option<&Path>,
+    logging: &LoggingConfig,
     env: &dyn Fn(&str) -> Option<String>,
     platform: Platform,
 ) -> Option<PathBuf> {
-    if let Some(path) = cli {
-        return Some(path.to_path_buf());
+    if !logging.file.is_empty() {
+        return Some(PathBuf::from(&logging.file));
     }
-    if let Some(path) = env(LOG_FILE_ENV).filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    match platform {
-        Platform::MacOs => config::home_path(env).map(|home| home.join(MACOS_LOG_SUFFIX)),
-        Platform::Linux => None,
+    default_log_path(platform, config::home_path(env).as_deref())
+}
+
+/// Install the one process log subscriber from `[logging]`.
+///
+/// The filter comes from `logging.filter`; `RUST_LOG` is not read. A process
+/// installs one subscriber, so a host that already set one keeps it and the
+/// error is dropped.
+pub fn install(config: &Config, env: &dyn Fn(&str) -> Option<String>) {
+    let filter = EnvFilter::new(&config.logging.filter);
+    let sink = LogSink::from_config(config, env);
+    if let Err(error) = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(sink)
+        .try_init()
+    {
+        drop(error);
     }
 }
 

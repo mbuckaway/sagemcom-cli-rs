@@ -8,8 +8,12 @@
 //! silently. The pattern mirrors the CLI leaf tables in
 //! `crates/sagemcom-cli/src/commands/tests.rs`.
 
-/// Set the config unit-test source, checked for every named §6.1 test.
+/// Set the daemon config-loader test source, checked for every named §6.1 test.
 const CONFIG_TESTS: &str = include_str!("config/tests.rs");
+/// Set the schema validation tests that the daemon now shares.
+const VALIDATE_TESTS: &str = include_str!("../../sagemcom-config/src/validate/tests.rs");
+/// Set the schema parse tests that the daemon now shares.
+const LOAD_TESTS: &str = include_str!("../../sagemcom-config/src/load/tests.rs");
 /// Set the daemon unit-test source, checked for the named §6.1 startup test.
 const DAEMON_TESTS: &str = include_str!("daemon/tests.rs");
 /// Set the daemon functional-test source, checked for the named §6.3 tests.
@@ -41,67 +45,64 @@ struct ParityRow {
 const CONFIG_ROWS: [ParityRow; 14] = [
     ParityRow {
         area: "daemon.interval_secs",
-        tests: &["test_config_interval_positive_rejects_zero"],
+        tests: &["test_validate_daemon_interval_below_min_is_rejected"],
     },
     ParityRow {
         area: "daemon.probe_timeout_secs",
-        tests: &["test_config_probe_timeout_positive_rejects_zero"],
+        tests: &["test_validate_probe_timeout_zero_is_rejected"],
     },
     ParityRow {
         area: "daemon.failure_threshold",
-        tests: &["test_config_threshold_positive_rejects_zero"],
+        tests: &["test_validate_failure_threshold_zero_is_rejected"],
     },
     ParityRow {
         area: "daemon.reboot_cooldown_secs",
-        tests: &["test_config_cooldown_nonnegative_rejects_negative"],
+        tests: &["test_validate_reboot_cooldown_negative_is_rejected"],
     },
     ParityRow {
         area: "daemon.max_reboots_per_run",
-        tests: &["test_config_cap_positive_rejects_zero"],
+        tests: &["test_validate_max_reboots_zero_is_rejected"],
     },
     ParityRow {
         area: "daemon.scheduled_reboot_secs",
         tests: &[
-            "test_config_scheduled_defaults_to_zero",
-            "test_config_scheduled_nonnegative_rejects_negative",
-            "test_config_scheduled_rejects_above_max",
-            "test_config_scheduled_accepts_max",
+            "test_validate_scheduled_seconds_zero_is_accepted",
+            "test_validate_scheduled_seconds_negative_is_rejected",
+            "test_validate_scheduled_seconds_above_max_is_rejected",
+            "test_validate_scheduled_seconds_max_is_accepted",
         ],
     },
     ParityRow {
         area: "daemon.interface",
-        tests: &["test_config_interface_auto_or_exists_accepts_auto"],
+        tests: &["test_validate_interface_auto_is_accepted"],
     },
     ParityRow {
         area: "modem.host",
-        tests: &["test_config_host_required_rejects_empty"],
+        tests: &["test_validate_default_config_names_the_host_key"],
     },
     ParityRow {
         area: "modem.port",
-        tests: &["test_config_port_range_rejects_zero"],
+        tests: &["test_validate_port_zero_is_rejected"],
     },
     ParityRow {
         area: "modem.user",
-        tests: &["test_config_user_nonempty_rejects_empty"],
+        tests: &["test_validate_empty_user_names_the_user_key"],
     },
     ParityRow {
         area: "probes.sites",
-        tests: &["test_config_sites_nonempty_rejects_empty"],
+        tests: &["test_validate_probes_empty_list_is_rejected"],
     },
     ParityRow {
         area: "control.socket_path",
-        tests: &["test_config_socket_parent_rejects_world_accessible"],
+        tests: &["test_validate_control_group_writable_socket_parent_is_rejected"],
     },
     ParityRow {
         area: "unknown keys",
-        tests: &["test_config_unknown_key_rejected"],
+        tests: &["test_load_unknown_daemon_field_names_the_section_field"],
     },
     ParityRow {
         area: "password",
-        tests: &[
-            "test_config_missing_secret_exits_three",
-            "test_daemon_startup_missing_secret_exits_three",
-        ],
+        tests: &["test_validate_empty_password_names_the_password_key"],
     },
 ];
 
@@ -201,11 +202,11 @@ const CONTROL_ROWS: [ParityRow; 8] = [
         tests: &["control_config_get"],
     },
     ParityRow {
-        area: "PUT /v1/config",
+        area: "POST /v1/reload",
         tests: &[
-            "control_config_put",
-            "control_config_put_then_get_shows_value",
-            "control_config_put_rejected_leaves_file_unchanged",
+            "control_reload",
+            "control_reload_then_get_shows_value",
+            "control_reload_rejected_keeps_the_running_config",
         ],
     },
     ParityRow {
@@ -257,7 +258,7 @@ fn rows_missing_tests(rows: &[ParityRow], sources: &[&str]) -> Vec<&'static str>
 #[test]
 fn test_parity_config_rows_have_named_tests() {
     // Arrange
-    let sources = [CONFIG_TESTS, DAEMON_TESTS];
+    let sources = [CONFIG_TESTS, VALIDATE_TESTS, LOAD_TESTS, DAEMON_TESTS];
 
     // Act
     let missing = rows_missing_tests(&CONFIG_ROWS, &sources);

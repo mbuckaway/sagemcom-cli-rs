@@ -39,6 +39,20 @@ crates/
       models.rs       Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus
       errors.rs       ApiError, transport and protocol mapping
       redact.rs       Debug redaction for secrets
+  sagemcom-config/
+    Cargo.toml
+    src/
+      lib.rs          the one schema and the crate docs, forbid(unsafe_code)
+      schema.rs       Config, its seven sections, defaults, wire form
+      load.rs         strict TOML parser with dotted-key errors
+      validate.rs     value-by-value rules and the operator fix
+      keys.rs         dotted-key get/set/list and the redacted password
+      template.rs     the documented template renderer
+      save.rs         atomic 0600 write with a 0700 parent
+      migrate.rs      the old cli.toml/daemon.toml mapper
+      grant.rs        the macOS Local Network grant record
+      paths.rs        platform default paths
+      secret.rs       the password wrapper
   sagemcom-cli/
     Cargo.toml
     src/
@@ -46,15 +60,15 @@ crates/
       cli.rs          clap root, global flags, command registration
       commands.rs     every leaf command and group (one module, by decision)
       output.rs       redact, filter, limit, project, render
-      config.rs       flags, env, .env, cli.toml
+      config.rs       one config.toml: path, load, three per-run flags
       cache.rs        XDG session cache, keyed-HMAC name
       daemon_client.rs REST client over the Unix socket
-      exit.rs         error to exit-code mapping
+      exit.rs         error to exit-code mapping (0..8)
   sagemcom-daemon/
     Cargo.toml
     src/
       main.rs         startup, signal loop, shutdown
-      config.rs       daemon.toml schema, validation, persistence
+      config.rs       loads the one config.toml; startup gate and reload
       logging.rs      stdout plus one rotating log file (tracing writer)
       ladder.rs       one cycle, pure decision function
       probes.rs       local link, TCP, HTTP site probes
@@ -75,10 +89,12 @@ Rules:
 - One module per named idea. No file exists without a present caller.
 - `lib.rs` declares `#![forbid(unsafe_code)]`. Both binaries do the same.
 - The API crate never imports `clap`, `axum`, `tracing` or XDG helpers.
+- The config crate owns the schema, so the CLI and the daemon cannot drift; it imports neither
+  binary, and only the CLI's `config` group calls its writer.
 - The CLI never imports `axum` in production code (dev-dependencies for the fake modem are
   allowed), `getifaddrs`, `tokio::signal` or the daemon crate.
-- The daemon does not import the CLI's command tree. It uses `clap` only for its own `init`,
-  `install`, `authorize`, `start` and `uninstall` subcommands.
+- The daemon does not import the CLI's command tree. It uses `clap` only for its own `install`,
+  `authorize`, `start` and `uninstall` subcommands.
 
 ## 2. Workspace manifest and toolchain
 
@@ -86,7 +102,12 @@ Rules:
 # Cargo.toml (virtual root)
 [workspace]
 resolver = "3"
-members = ["crates/sagemcom-api", "crates/sagemcom-cli", "crates/sagemcom-daemon"]
+members = [
+  "crates/sagemcom-api",
+  "crates/sagemcom-cli",
+  "crates/sagemcom-config",
+  "crates/sagemcom-daemon",
+]
 
 [workspace.package]
 edition = "2024"
@@ -131,6 +152,9 @@ Manifest rules from `CODINGSTANDARDS-RUST.md:162` and `:387`:
   re-enable defaults. Features are chosen once, at the workspace.
 - `workspace.metadata` carries no release automation in this phase.
 - The API crate has no `publish` key and no `crates.io` metadata. It is internal (ADR-001).
+- The config crate is internal too (`publish = false`). It depends on `serde`, `serde_json`,
+  `toml`, `thiserror`, `if-addrs` (interface validation) and `jiff` (time-zone validation); it
+  imports no binary, no transport and no network type.
 - `anyhow` is allowed in binaries only. The library returns typed errors.
 - `hmac` is exact-pinned at `=0.12.1` (RustCrypto; MIT OR Apache-2.0; crates.io; no `build.rs`,
   no proc-macro, no `unsafe`). HMAC-SHA512 is absent from `std` and `reqwest`, and the session-cache
@@ -164,16 +188,18 @@ One `reqwest::Client` per process, cloned through `Arc` where needed.
 
 | Setting | Value | Source |
 |---|---|---|
-| API request timeout | 15 s total | `DEFAULT_TIMEOUT = 15` (`const.py:5`) |
-| Probe timeout | `daemon.probe_timeout_secs`, default 5 s | Plan decision 5 |
+| API request timeout | `connection.timeout_secs`, default 30 s, in the CLI; the daemon's transport keeps the library's 15 s default | `DEFAULT_TIMEOUT = 15` (`const.py:5`) |
+| Probe timeout | `daemon.probe_timeout_secs`, default 5 s | Schema default |
 | Redirects | Follow off (`Policy::none`) | Design decision: a POST to `/cgi/json-req` must not silently become a GET elsewhere. Oracle redirect behaviour is unenumerated; flagged in §17. |
-| TLS | Verify on by default; `--ca-cert` adds a PEM root; `--insecure` disables verification | Parity with both oracles (`verify_ssl=True`) |
+| TLS | `connection.verify_tls` (true) and `connection.ca_cert` (empty): the CLI applies both, the daemon uses the verified default | Parity with both oracles (`verify_ssl=True`) |
 | TLS backend | Pure Rust (rustls) | No OpenSSL/system TLS at build time; portability |
 | Proxy | API client disables environment proxies; site probes keep defaults | A LAN modem should not go through `HTTP_PROXY` |
 | User agent | `Python_Sagemcom` | `DEFAULT_USER_AGENT` (`const.py:6`) |
 
-The 15 s timeout is a total request timeout, not an idle timeout. The daemon's WAN step uses the
-API client and therefore inherits 15 s; steps 2 and 4 use the shorter probe timeout.
+The timeout is a total request timeout, not an idle timeout. The CLI builds its transport from
+`[connection]`, so a slow modem raises it in one place; the daemon's startup transport uses the
+library default and its WAN step inherits it. Steps 2 and 4 of the ladder use the shorter probe
+timeout.
 
 ### 3.3 Transport trait
 
@@ -435,7 +461,7 @@ Byte-exact requires all three conditions:
 | Compact `-o json` stdout | Byte-exact when the three conditions hold | Default format |
 | `jsonl` | Byte-exact under the same conditions | One row per line |
 | stderr error JSON | Byte-exact | `ensure_ascii=True` |
-| Exit codes | Exact | 0–7 |
+| Exit codes | Exact | 0–8 |
 | `system reboot --dry-run` preview | Byte-exact | RT06 literal; the only byte-compared write |
 | Other write previews | Semantic | Compared as parsed JSON; `--show-secrets` reveals a redacted preview value (`RD-10`) |
 | Legacy request envelope | Wire-exact | Compact JSON; asserted by tests |
@@ -625,32 +651,54 @@ the seam the plan calls out: typed API for parity, primitive for the CLI escape 
 
 ## 10. Daemon design
 
-### 10.1 Config schema
+### 10.1 The one configuration schema
 
-`daemon.toml` is strict: unknown keys are rejected (`deny_unknown_fields`) so a typo cannot be
-silently ignored.
+`sagemcom-config` owns the schema; the CLI and the daemon both link it, so a key cannot mean
+two things. The file is strict: an unknown section or key is rejected, every key must be present,
+and `schema_version` must be `1`. `Config::default()` supplies the template and the migration
+base; the loader never substitutes a default for a missing key.
 
-| Section.key | Type | Default | Validation |
+Path resolution is identical in both binaries: `--config`, then
+`$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`.
+
+| Section.key | Type | Template value | Validation |
 |---|---|---|---|
-| `daemon.interval_secs` | int | `60` | > 0 |
-| `daemon.api_min_interval_ms` | int | `500` | 0..=86400000; `0` disables the API request pacing |
+| `schema_version` | int | `1` | must equal `1` |
+| `modem.host` | string | `""` (required) | non-empty |
+| `modem.port` | int | `80` | 1..=65535 |
+| `modem.user` | string | `""` (required) | non-empty |
+| `modem.password` | string | `""` (required) | non-empty; redacted in every view |
+| `modem.protocol` | string | `"auto"` | `legacy`, `rest` or `auto` |
+| `connection.timeout_secs` | float | `30.0` | finite and > 0 |
+| `connection.min_request_interval_ms` | int | `500` | 0..=86400000; `0` disables the API request pacing |
+| `connection.ca_cert` | string | `""` | empty, or a PEM path the CLI loads as an extra trust anchor |
+| `connection.verify_tls` | bool | `true` | — |
+| `connection.saltrouter_compat` | bool | `false` | — |
+| `output.format` | string | `"json"` | `json`, `pretty`, `jsonl`, `tsv` or `raw` |
+| `daemon.interval_secs` | int | `60` | 1..=86400 |
 | `daemon.probe_timeout_secs` | int | `5` | > 0 |
 | `daemon.failure_threshold` | int | `5` | > 0 |
-| `daemon.reboot_cooldown_secs` | int | `1800` | ≥ 0 |
-| `daemon.stuck_modem_cooldown_secs` | int | `21600` | 0..=2592000 (30 days); `0` disables the stuck quarantine |
+| `daemon.reboot_cooldown_secs` | int | `1800` | >= 0 |
 | `daemon.max_reboots_per_run` | int | `12` | > 0 |
+| `daemon.stuck_modem_cooldown_secs` | int | `21600` | 0..=2592000 (30 days); `0` disables the stuck quarantine |
 | `daemon.scheduled_reboot_secs` | int | `0` | 0..=2592000 (30 days); `0` disables the timer |
 | `daemon.scheduled_reboot_weekday` | string | `""` | empty, or `mon`..`sun` or a full English weekday name (case-insensitive); set together with `daemon.scheduled_reboot_time`, and the pair requires `daemon.scheduled_reboot_secs = 0` |
 | `daemon.scheduled_reboot_time` | string | `""` | empty, or strict `HH:MM` 24-hour time in `00:00`..=`23:59`; set together with `daemon.scheduled_reboot_weekday` |
+| `daemon.schedule_timezone` | string | `"system"` | `system`, or a time zone that `jiff` knows |
 | `daemon.interface` | string | `"auto"` | `"auto"` or an existing interface |
-| `modem.host` | string | required | non-empty |
-| `modem.port` | int | `80` | 1..=65535 |
-| `modem.user` | string | `"admin"` | non-empty |
-| `probes.sites` | array | see below | non-empty; at most 16; each an absolute `http`/`https` URL with a host, at most 2048 characters |
-| `control.socket_path` | string | platform default (below) | parent exists and is 0700 and daemon-uid-owned (created 0700 if missing) |
+| `daemon.require_local_network_grant` | bool | `true` | — |
+| `probes.sites` | array | see below | 1 to 16 absolute `http`/`https` URLs with a host, each at most 2048 characters |
+| `control.socket_path` | string | `""` (platform default) | empty, or a path whose parent does not let group or other users write it |
+| `logging.file` | string | `""` (platform default) | empty, or a path; an unopenable path only warns at startup |
+| `logging.filter` | string | `"info"` | non-empty `tracing` filter |
+| `logging.max_bytes` | int | `10485760` | > 0 |
+| `logging.max_files` | int | `5` | 1..=100 |
 
-The table lists 16 keys. The two weekly keys form one pair: both empty disable the weekly timer;
-a set pair is mutually exclusive with a non-zero `daemon.scheduled_reboot_secs` (§10.3).
+The table lists 30 keys: 29 dotted keys plus `schema_version`. The two weekly keys form one pair:
+both empty disable the weekly timer; a set pair is mutually exclusive with a non-zero
+`daemon.scheduled_reboot_secs` (§10.3). The `daemon.schedule_timezone` value is schema-checked and
+returned by `GET /v1/config`, but the weekly timer resolves the next occurrence in the system time
+zone.
 
 Default sites:
 
@@ -662,18 +710,35 @@ probes.sites = [
 ]
 ```
 
+**Required keys.** `modem.host`, `modem.user` and `modem.password` ship empty. A run that finds
+one empty exits 8 and names the key and the fix:
+
+```
+required key `modem.host` is empty; run `sagemcom config set modem.host <value>`
+```
+
+The password message asks for `--stdin` instead of `<value>`. `config list` and `config get` still
+read such a file, because they parse without validating; every other command validates first.
+
+**Mode.** The loader rejects a file that a group or other user can access
+(`mode & 0o077 != 0`) with a `chmod 600` message. `config init` and `config set` write the file
+atomically at 0600 and create a missing parent at 0700. `config doctor` requires exactly 0600 and
+a private parent, and reports a looser mode as a configuration problem.
+
+**The five startup failures.** A missing file, a loose mode, a parse failure (unknown section or
+key, wrong type, absent key, unsupported `schema_version`), a validation failure, or an unusable
+socket path all exit 8. Each message names the file, the dotted key and the command that fixes it.
+`config doctor` reports the same checks without failing on the first one.
+
 The default socket path is `~/Library/Application Support/sagemcom/daemon.sock` on macOS and
 `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` on Linux. When Linux has no `XDG_RUNTIME_DIR`, the default
 falls back to `$HOME/.local/state/sagemcom/daemon.sock`, whose parent the daemon creates 0700, so
-the default passes the socket validation. `/tmp/sagemcom-daemon.sock` is used only when neither
-variable is set, and the operator must then set `control.socket_path` explicitly.
+the default passes the socket validation. An empty `control.socket_path` with no resolvable home
+is an error, not a guess.
 
-The password is not a field. It comes from `SAGEMCOM_PASSWORD` or `SAGEMCOM_PW`, in the
-environment or `~/.config/sagemcom/.env` (or `--env-file`). An env file that grants group or other
-access is rejected with a `chmod 600` message. A missing file loads the defaults
-with a warning; because `modem.host` has no default, validation then fails with a message that
-points at `sagemcom-daemon init`. Invalid values → exit 2 with a message naming the field.
-Missing password or a loose `.env` → exit 3.
+`sagemcom config migrate` reads the old `cli.toml` and `daemon.toml` as loose tables and reports
+`carried`, `dropped` and `added` keys; a password comes only from `--import-env-file`, never from
+an environment variable. The daemon itself never writes the file.
 
 ### 10.2 Ladder cycle
 
@@ -717,9 +782,9 @@ REST calls, the log-download `GET`, and each retry attempt — passes through `R
 transport wrapper in `sagemcom-api`. It spaces each request at least `min_request_interval` after
 the previous admission, so neither the CLI nor the daemon can bypass it.
 `ClientConfig::min_request_interval` defaults to 500 ms and `Duration::ZERO` disables the pacing.
-The daemon maps `daemon.api_min_interval_ms` to that field (§10.1); the CLI exposes the same value
-as the global `--min-request-interval-ms <N>` flag. The limit covers the ladder's WAN call and
-every reboot, re-login and log-download request alike.
+Both binaries map `connection.min_request_interval_ms` to that field (§10.1); the CLI has no
+separate pacing flag. The limit covers the ladder's WAN call and every reboot, re-login and
+log-download request alike.
 
 **As built (RE11).** Step 3 maps `WanStatus.status` with `ladder::outcome_from_status`: `trim()` and
 an ASCII-case-insensitive comparison against `"up"` and `"down"`; anything else is `Unknown`. A
@@ -771,10 +836,10 @@ once when the deadline is due and then moves the deadline forward by `N`. The ti
 of the ladder: it still fires after a link-down cycle or a cycle that aborted on a modem or WAN
 failure, because those paths only affect the failure counter. A cycle that needs re-login is the
 exception: it skips the timer and leaves the deadline in place, so the next healthy cycle fires it.
-A live `PUT /v1/config` change to the key re-arms the timer one interval from the next cycle. A
-scheduled reboot bypasses the threshold and the cooldown like a manual one, but it is recorded in
-the same rolling window and is still bounded by the 24 h cap; a cap refusal is logged and not
-retried. A scheduled cycle that already rebooted at the threshold only advances the timer, so one
+A live reload (`sagemcom config set` → `POST /v1/reload`) that changes the key re-arms the timer
+one interval from the next cycle. A scheduled reboot bypasses the threshold and the cooldown like
+a manual one, but it is recorded in the same rolling window and is still bounded by the 24 h cap;
+a cap refusal is logged and not retried. A scheduled cycle that already rebooted at the threshold only advances the timer, so one
 cycle never reboots twice. The status `last_reboot.reason` literal for a timer reboot is
 `scheduled`.
 
@@ -790,7 +855,7 @@ zone through the pinned `jiff` crate; it is never "now", so the daemon never reb
 a spring-forward day becomes `03:30` at the new offset) and a repeated fall-back hour at its first
 occurrence. Only scheduled check cycles evaluate the timer: a manual `POST /v1/check` cycle never
 fires it, and a cycle that needs re-login skips it and leaves the deadline in place. A live
-`PUT /v1/config` change to either key clears the armed slot, so the next scheduled cycle re-arms it
+reload that changes either key clears the armed slot, so the next scheduled cycle re-arms it
 at the next occurrence. Like the
 periodic timer, a weekly reboot bypasses the threshold and the cooldown, is recorded in the same
 rolling window, consumes the same `max_reboots_per_run` cap (a refusal is logged and not retried),
@@ -831,15 +896,24 @@ catches the underlying fault. Recorded as a design decision.
 
 ### 10.6 Startup and auth
 
-1. Parse args, load config, validate, load secret.
-2. Initialise logging: `RUST_LOG` (default `info`) and the tee/rotation sink selected by
-   `--log-file`/`SAGEMCOM_LOG_FILE` (§10.9).
-3. `login()` once. `Authentication` (or an already-invalid session) → exit 3. Every other
-   failure — `Network` (`Connection`, `Timeout`, `LoginTimeout`, `Tls`) or `Unreachable` (a lockout
-   (`LoginRetry`), a protocol error, an otherwise unusable modem) — leaves the daemon running
-   without a session; each cycle retries the login under the pacing rule (§10.2).
-4. Prepare the socket directory, bind the control socket.
-5. Install signal handlers, run the loop.
+1. Refuse an agent context: `AGENT=1` without `SAGEMCOM_ALLOW_AGENT=1` exits 1.
+2. Load the one `config.toml`, parse and validate it, and take the password. A missing file, a
+   loose mode, an unknown key, an unsupported `schema_version` or an empty required key exits 8
+   and names the key and the fix.
+3. Install the log subscriber from `[logging]`: `filter` (default `info`) and the tee/rotation
+   sink selected by `file`, `max_bytes` and `max_files` (§10.9).
+4. Check the macOS Local Network grant (§10.8). A missing, malformed, foreign or moved record
+   exits 8, and so does a source build with no app bundle. Linux, or
+   `daemon.require_local_network_grant = false`, skips the check.
+5. Probe `modem.host:modem.port` once and log the result. A failure is a warning, never a stop: a
+   powered-off modem, a wrong host and a missing permission look identical at the socket layer.
+6. Build the transport (a build failure exits 5), then `login()` once. `Authentication` (or an
+   already-invalid session) → exit 3. Every other failure — `Network` (`Connection`, `Timeout`,
+   `LoginTimeout`, `Tls`) or `Unreachable` (a lockout (`LoginRetry`), a protocol error, an
+   otherwise unusable modem) — leaves the daemon running without a session; each cycle retries
+   the login under the pacing rule (§10.2).
+7. Prepare the socket directory, bind the control socket (a bind failure exits 2), install signal
+   handlers, run the loop.
 
 **Local Network privacy (macOS).** macOS gates every connection to the local subnet behind the
 Local Network privacy permission. It is not specific to the daemon: any local-subnet client is
@@ -848,12 +922,13 @@ in a shell the operator has already approved; a `cron` job or a bare, non-bundle
 runs without that grant and is silently denied. Automation therefore goes through the daemon, which
 holds its own grant against its bundle identity (§10.8).
 
-**As built:** `init`, `install`, `authorize`, `start` and `uninstall` are the synchronous
-subcommands, dispatched by `cli::run`. The hidden `--authorize-local-network` mode builds the runtime
-before the log subscriber and runs `authorize::run`. With no subcommand the default command builds
-the multi-thread runtime, then runs the prelude (config, validation, secret), builds the client and
-logs in. Exit codes: 2 for an invalid configuration or unresolved path, 3 for a missing password or
-an auth rejection, 5 only when the HTTP client cannot be built, 0 on a clean shutdown.
+**As built:** `install`, `authorize`, `start` and `uninstall` are the synchronous subcommands,
+dispatched by `cli::run`. The hidden `--authorize-local-network` mode builds the runtime before the
+log subscriber and runs `authorize::run`. With no subcommand the default command builds the
+multi-thread runtime, then runs the prelude (agent gate, config, validation, grant, startup probe),
+builds the client and logs in. Exit codes: 1 for the agent refusal, 2 for invalid usage or a
+socket that cannot be bound, 3 for an auth rejection, 5 for a transport that cannot be built, 8 for
+a configuration or grant failure, 0 on a clean shutdown.
 
 Mid-run auth error: the client already performs its own one-shot re-login for a session trigger, so
 a trigger that surfaces to the loop means that attempt failed. The loop performs **one** `login()`
@@ -901,15 +976,30 @@ memory, so a daemon restart clears it.
 
 ### 10.8 Service subcommands
 
-`sagemcom-daemon` has five operator subcommands, independent of the control plane:
+`sagemcom-daemon` has four operator subcommands, independent of the control plane:
 
 | Command | Effect |
 |---|---|
-| `init` | Write a commented `daemon.toml` with defaults and an empty `modem.host` placeholder; refuse to overwrite without `--force` |
 | `install` | Render the platform template (LaunchAgent plist or systemd unit), write it, print the enable command, and on macOS print the `authorize` line before it |
-| `authorize` | macOS: launch the installed app bundle once (`open -W`), which raises the Local Network prompt, then accept only a grant marker written within the last 120 s. Linux: print that no grant is needed and exit 0 |
+| `authorize` | macOS: launch the installed app bundle once (`open -W`), which raises the Local Network prompt, then accept only a grant record written by that launch. Linux: print that no grant is needed and exit 0 |
 | `start` | Start the installed service: `launchctl bootstrap` (or `kickstart -k` when the label is already loaded) on macOS, `systemctl --user daemon-reload` then `systemctl --user start sagemcom-daemon` on Linux |
 | `uninstall` | Stop the service and remove the unit/plist; leave the config and logs in place |
+
+**Configuration is the CLI's job.** `sagemcom config init` writes the file and
+`sagemcom config set` fills the three required keys; `sagemcom-daemon` never creates or writes it.
+The macOS pkg cannot do that step for the operator: its scripts run as root, `config init` refuses
+to run as root, and root is exempt from the Local Network privacy check, so a record it wrote would
+say nothing about the operator's own permission. The supported sequence is therefore:
+
+```
+sagemcom config init
+sagemcom config set modem.host <host>
+sagemcom config set modem.user <user>
+sagemcom config set modem.password --stdin
+sagemcom-daemon install
+sagemcom-daemon authorize
+sagemcom-daemon start
+```
 
 `install` never starts the service silently; it prints the exact `launchctl`/`systemctl`
 command. `start` is the explicit second step: it refuses when the service file is absent (exit 2,
@@ -918,7 +1008,8 @@ failed start. On macOS, `start` bootstraps the `gui/<uid>` domain with the plist
 (`launchctl bootstrap gui/<uid> <plist>`); passing a service target instead makes `launchctl` exit
 64. On Linux `start` runs `systemctl --user start` and does **not** enable the unit at
 login; `install` prints the `enable --now` form for that. This keeps the operator in control and
-makes the install auditable. On macOS the sequence is `install` → `authorize` → `start`.
+makes the install auditable. On macOS the sequence is `config init` → `config set` → `install` →
+`authorize` → `start`; on Linux it is `config init` → `config set` → `install` → `start`.
 
 **macOS bundle and Local Network.** A Local Network decision is recorded against a bundle
 identifier. A bare LaunchAgent binary has none, so `nehelper` cannot attribute it and macOS silently
@@ -933,9 +1024,16 @@ then the running binary itself, so a source build still renders a working job. T
 `authorize` runs `open -W <bundle> --args --authorize-local-network --config <path>` through the
 same runner as `start` and `uninstall`. The hidden mode starts no service and installs no logging: it
 makes one TCP probe to `modem.host:modem.port`, retries every 2 s for up to 90 s, and writes
-`<socket dir>/local-network-grant` (0600, Unix timestamp) on the first success. `authorize` accepts
-the marker only when it is fresh (within 120 s); a denial prints the manual path — System Settings →
-Privacy & Security → Local Network. The marker is diagnostic: the daemon never reads it.
+`<socket dir>/local-network-grant` (0600) on the first success. The record is
+`v1 <epoch> <bundle-id> <bundle-path>`; `authorize` accepts it only when this launch wrote it and it
+is at most 120 s old, so an older record can never pass. A denial prints the manual path — System
+Settings → Privacy & Security → Local Network.
+
+The record is the daemon's **startup gate**, not a diagnostic (§10.6): on macOS with
+`daemon.require_local_network_grant = true`, the daemon reads it, requires the expected bundle
+identifier and the running bundle path, and exits 8 when either differs. That proves `authorize`
+ran on this machine. It cannot prove that the permission is currently active: Apple exposes no API
+for that, so a revoked permission still shows up as an unanswered probe and a logged warning.
 
 ### 10.9 Logging
 
@@ -946,15 +1044,16 @@ but sets no `StandardOutPath`.
 
 Path resolution, highest priority first:
 
-1. `--log-file PATH`.
-2. `SAGEMCOM_LOG_FILE`.
-3. Platform default: macOS `~/Library/Logs/sagemcom-daemon.log`; Linux **none**, because journald
+1. `logging.file`, when non-empty.
+2. Platform default: macOS `~/Library/Logs/sagemcom-daemon.log`; Linux **none**, because journald
    owns the log.
 
-The file is created and kept mode `0600`. Rotation keeps five files — the current
-`sagemcom-daemon.log` plus `.1` through `.4` — at 10 MiB each, so the log is bounded at about 50 MiB.
-An existing file is appended to and its length counts toward the next rotation. An unopenable path
-writes one warning to stderr and leaves a stdout-only sink; a bad log path never stops the daemon.
+The filter comes from `logging.filter` (default `info`); `RUST_LOG` is not read, so one file holds
+the whole logging configuration. The file is created and kept mode `0600`. Rotation keeps
+`logging.max_files` files — the current log plus its rotations — at `logging.max_bytes` each, so the
+defaults bound the log at about 50 MiB (5 files of 10 MiB). An existing file is appended to and its
+length counts toward the next rotation. An unopenable path writes one warning to stderr and leaves a
+stdout-only sink; a bad log path never stops the daemon.
 
 The event list is stable enough for an operator to follow a run without debug output:
 
@@ -1006,8 +1105,8 @@ The log never carries the password, the auth key, a cnonce, a session id, or a c
 | Method | Path | Request | Success | Errors |
 |---|---|---|---|---|
 | GET | `/v1/status` | — | 200 status | 500 |
-| GET | `/v1/config` | — | 200 effective config, secrets redacted | 500 |
-| PUT | `/v1/config` | partial config JSON | 200 `{"config":…,"restart_required":bool}` | 400, 500 |
+| GET | `/v1/config` | — | 200 effective config, password redacted | 500 |
+| POST | `/v1/reload` | — (body ignored) | 200 `{"config":…,"restart_required":[…]}` | 400 (the file does not load), 500 |
 | POST | `/v1/check` | — | 200 check result (`ok` true or false) | 409 (cycle busy or stuck), 502 (modem abort), 500 |
 | POST | `/v1/reboot` | `{"confirm": true}` | 202 accepted | 400, 409 (busy, stuck or cap), 502 |
 | POST | `/v1/stop` | — | 200, then exit | 500 |
@@ -1017,8 +1116,11 @@ Every endpoint is additionally 403 when the peer uid does not match the socket o
 Error body, matching the CLI envelope shape (`output.py:141-142`):
 
 ```json
-{"error":{"type":"validation","message":"daemon.interval_secs must be > 0","field":"daemon.interval_secs"}}
+{"error":{"type":"validation","message":"invalid configuration /Users/me/.config/sagemcom/config.toml: `daemon.interval_secs` must be 1..=86400; found 0; run `sagemcom config set daemon.interval_secs <value>`"}}
 ```
+
+A `POST /v1/reboot` body error still names the JSON path in `field`; a reload error names the file
+and the dotted key inside `message` and leaves `field` absent.
 
 The daemon's `type` vocabulary is `validation | busy | cap | stuck | modem | internal` (plus
 `forbidden` for the peer check); it is not the CLI's set, only the envelope shape is shared.
@@ -1027,9 +1129,9 @@ the BMP).
 
 While the modem is quarantined as stuck (§10.6), `POST /v1/check` and `POST /v1/reboot` fail with a
 409 `stuck` before any modem I/O; the message is `the modem API is stuck; power-cycle it or wait for
-the stuck cooldown`, and both log `outcome=refused reason=stuck`. `GET /v1/status`, `GET`/`PUT
-/v1/config` and `POST /v1/stop` stay available. With `daemon.stuck_modem_cooldown_secs = 0` the
-refusal never occurs.
+the stuck cooldown`, and both log `outcome=refused reason=stuck`. `GET /v1/status`, `GET
+/v1/config`, `POST /v1/reload` and `POST /v1/stop` stay available. With
+`daemon.stuck_modem_cooldown_secs = 0` the refusal never occurs.
 
 Status response:
 
@@ -1067,24 +1169,24 @@ A control-initiated check records a failure and can move the counter to the thre
 actuates a reboot: the actuator is reserved for the scheduled loop, so a stray `curl POST /v1/check`
 cannot reboot the modem. The next scheduled cycle makes the decision with the recorded counter.
 
-`PUT /v1/config` takes a partial object of `daemon.toml` keys; a key that is absent is unchanged:
+`POST /v1/reload` ignores its body and re-reads `config.toml` from the path the daemon started
+with. The file is the only writer path, so the endpoint carries no partial document:
 
-```json
-{"daemon":{"interval_secs":30},"modem":{"host":"192.168.1.1"}}
-```
-
-- `null` is rejected anywhere in the body (a raw-`Value` scan names the JSON path, including
-  `probes.sites[0]`); an unknown key in a nested section is a 400 too.
-- Merge the `Some` fields, validate the whole merged config, persist atomically to `daemon.toml`
-  (canonical commented template, temp file + rename, mode 0644, missing parent created 0700), then
-  swap the in-memory config. The response is `{"config":{…},"restart_required":bool}`.
-- Interval, timeout, threshold, cooldown, cap, interface, sites and modem fields apply live (the
-  cycle snapshots the config at its start, so a change applies to the next cycle).
-- A `control.socket_path` patch returns `"restart_required": true` (presence, not value change);
-  the current socket stays bound until restart.
-- The canonical template replaces any operator-added comments on the first PUT; only the values
-  survive.
-- A password change is not a config field; rotate the env/`.env` and restart.
+- The read, parse and validation run on the blocking pool while the config lock is held. The live
+  configuration changes only after the new file loads, so a rejected reload leaves the running
+  daemon untouched and answers 400 `validation` with the same key-and-fix message a CLI run prints.
+- The response is `{"config":{…},"restart_required":[…]}`. `restart_required` names the dotted keys
+  that were built at startup and need a daemon restart: `modem.*`, `connection.*`,
+  `control.socket_path` and `logging.*`. The daemon builds its transport once from the library
+  defaults, so `connection.timeout_secs`, `connection.ca_cert` and `connection.verify_tls` change
+  CLI behaviour only; they still appear in the list because they are startup state.
+- Every other change applies live: the loop takes a configuration snapshot at the start of each
+  cycle, so `daemon.*` and `probes.sites` take effect on the next cycle.
+- `sagemcom config set` performs the reload for the operator: it saves the file atomically, posts
+  here, and prints `restart the daemon to apply: <keys>` when the list is not empty. An absent
+  daemon is not an error: the save already succeeded.
+- The daemon never writes the file and never accepts a password over this channel; the redacted
+  `GET /v1/config` view is the only configuration it returns.
 
 `POST /v1/reboot`:
 
@@ -1109,12 +1211,13 @@ nothing. Without `--dry-run`, `--yes` is required (exit 6, zero requests).
 
 ### 11.3 Socket path discovery in the CLI
 
-1. `--socket <path>`.
-2. `daemon.toml` `[control].socket_path` (read-only; the CLI does not create the file).
-3. Platform default.
+1. `[control].socket_path` from the resolved `config.toml` (`--config` selects the file).
+2. Platform default: macOS `~/Library/Application Support/sagemcom/daemon.sock`; Linux
+   `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`, else `$HOME/.local/state/sagemcom/daemon.sock`.
 
-If the socket does not exist or refuses the connection, `sagemcom daemon …` exits 5 (network)
-with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
+The file must load and validate before any `sagemcom daemon …` command runs, so a missing or
+unusable configuration exits 8. If the socket does not exist or refuses the connection, the command
+exits 5 (network) with `{"error":{"type":"network","message":"daemon socket not found: …"}}`.
 
 ## 12. CLI design
 
@@ -1143,9 +1246,8 @@ top-level leaves (16 raw reads including `leds` on/off, `login`/`logout`, and th
 | `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
 
 Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
-`--show-secrets`, `--timeout <secs>` (default 30), `--min-request-interval-ms <N>` (default 500,
-`0` disables), `--no-cache`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`,
-`--config`, `--env-file`, `--ca-cert <path>`, `--insecure`.
+`--show-secrets`, `--no-cache`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`,
+`--config`.
 Flags are accepted globally and after the subcommand, matching the oracle's `output_options` on
 every command (`cli.py:59-97`). `--dry-run`/`--yes` are attached per write command in the oracle
 (`cli.py:96-101`); the target makes them root-global, a recorded superset. The guards live in
@@ -1155,12 +1257,29 @@ exits 6 and sends nothing. `rpc` gates `reboot`/`reinitialize`; `batch` also gat
 action; `leds on/off` previews like every other write. A resolver leaf still performs the one read the
 oracle uses to resolve its identifier, so `--dry-run` suppresses the write, not that read. Previews
 pass through the output pipeline, so a secret-suffixed xpath's `parameters.value` is redacted unless
-`--show-secrets` asks for it (`RD-10`). `--timeout` is applied to every transport
-build (the library default is 15 s, the CLI default 30 s) and `--no-cache` skips the session cache.
-`--min-request-interval-ms` paces every modem API request through the library limiter (default
-500 ms, `0` disables; the same limiter as `daemon.api_min_interval_ms`, §10.2). `--ca-cert` adds a
-PEM trust anchor and `--insecure` disables certificate verification; both are
-target-only surface (the oracle exposes only `verify_ssl`), and neither changes oracle bytes.
+`--show-secrets` asks for it (`RD-10`). `--no-cache` skips the session cache.
+
+Only three settings have a flag: `--host`, `--user` and `--password` replace the corresponding
+`[modem]` value for one run and never write the file; `--config` selects the file. Every other
+setting comes from `config.toml` (§12.6) and changes only through `sagemcom config set`.
+`-o/--output` stays a per-command presentation choice that overrides `[output] format` for that run.
+
+The `config` group is the only writer of the file, and it runs before a configuration exists:
+
+| Command | Effect |
+|---|---|
+| `config init [--force]` | Write the complete commented template (0600) at the resolved path; refuse to run as root, and refuse to overwrite without `--force` |
+| `config path` | Print the resolved path and whether it exists |
+| `config list` | Print every dotted key and its value; the password is `***` unless `--show-secrets` |
+| `config get <key>` | Print one value; an unknown key is a usage error with a near match |
+| `config set <key> [<value>] [--stdin]` | Coerce to the key's type, validate the whole document, save atomically at 0600, then ask a running daemon to reload |
+| `config migrate [--from DIR] [--force] [--import-env-file PATH]` | Map the old `cli.toml`/`daemon.toml` onto the new file and report `carried`, `dropped`, `added` |
+| `config doctor` | Print a checklist of the file, its mode, the values, the required keys, the socket, the grant and the service unit; exit 8 for a configuration problem, 5 for an unreachable socket |
+
+`config set` is the only durable mutation. It reads the file, applies one dotted key through
+`sagemcom-config::keys::set_partial` (so a new file's other empty required keys do not block the
+edit), validates the result, re-renders the canonical template and saves it atomically at 0600.
+The re-render replaces operator comments in the file; only the values survive.
 
 `sagemcom daemon …` is **new surface**, not saltrouter parity:
 
@@ -1168,17 +1287,14 @@ target-only surface (the oracle exposes only `verify_ssl`), and neither changes 
 |---|---|
 | `daemon status` | `GET /v1/status` |
 | `daemon config show` | `GET /v1/config` |
-| `daemon config set <key> <value>` | `PUT /v1/config` |
+| `daemon reload` | `POST /v1/reload` |
 | `daemon check-now` | `POST /v1/check` |
 | `daemon reboot --yes` | `POST /v1/reboot` |
 | `daemon stop` | `POST /v1/stop` |
 
-`daemon config set KEY VALUE` sends a one-key `PUT /v1/config` built from a dotted key: `KEY` is
-`section.key` (for example `daemon.interval_secs` or `modem.host`), and `VALUE` is coerced to the
-key's actual schema type: an integer, a string taken verbatim, or a comma-separated list for
-`probes.sites`. The schema has no float or bool key, so no such coercion exists. A key outside the
-`daemon.toml` schema or a value that fails its coercion is a usage error (exit 2) and sends nothing;
-a valid value prints the returned config and `restart_required`.
+`daemon config show` prints the redacted view and accepts no value. A setting changes through
+`sagemcom config set`, which writes the file and posts `/v1/reload`; `daemon reload` is the explicit
+equivalent when something else changed the file. Both require the file to load and validate first.
 
 ### 12.2 Output pipeline
 
@@ -1217,6 +1333,7 @@ must not change user-visible output.
 | 5 | network | `cli.py:37` |
 | 6 | confirmation required | `cli.py:37` |
 | 7 | not found | `cli.py:37` |
+| 8 | configuration | this workspace; no oracle code |
 
 Mapping from `ApiError`:
 
@@ -1226,14 +1343,16 @@ Mapping from `ApiError`:
 - `Connection`, `Timeout`, `LoginTimeout`, `Tls` → 5.
 - `NotSupportedInRest` → 2: the requested method is legacy-only and REST is active.
 - Clap usage errors → 2.
+- A configuration failure (`CliError::Config`: path, load, parse, validation, save) → 8, and the
+  same code from the daemon binary and from `DaemonError::SocketPathMissing`.
 - A destructive command without `--yes` → 6.
 - A named-entity lookup miss (the oracle's `_not_found` helper) → 7.
 - The `sagemcom daemon` group: a 400 from the daemon is `usage` (2) with type `validation`; every
   other status (403/409/500/502) is `router` (4) with the daemon's own error type
-  (`forbidden`/`busy`/`cap`/`stuck`/`internal`/`modem`); an unreachable or missing socket is
-  `network` (5).
-  An unusable `daemon.toml` (unreadable, malformed, an unknown `[control]` key, or a non-string
-  `control.socket_path`) is `usage` (2) and names the file. A 409 from `check-now` is not retried.
+  (`forbidden`/`busy`/`cap`/`stuck`/`internal`/`modem`); an unreachable socket is `network` (5).
+  An unusable `config.toml` (missing, loose, unreadable, malformed, unknown key, unsupported
+  `schema_version`, empty required key, or an unresolved socket path) is `configuration` (8) and
+  names the file and the key. A 409 from `check-now` is not retried.
 
 Errors go to stderr as compact JSON `{"error":{"type":"…","message":"…"}}` (`output.py:141-142`),
 with ASCII escaping.
@@ -1256,42 +1375,56 @@ against a live modem.
 - `describe`/`tree` defaults must be enumerated in `source-inventory.md` before implementation;
   do not implement them from memory.
 
-### 12.6 `cli.toml`
+### 12.6 `config.toml`
 
 ```toml
+schema_version = 1
+
 [modem]
-host = "192.168.1.1"   # host or URL, e.g. "https://192.168.1.1:8443"
-user = "admin"
+host = ""              # host or URL, e.g. "https://192.0.2.10:8443"; required
+port = 80
+user = ""              # required
+password = ""          # required; prefer `config set modem.password --stdin`
+protocol = "auto"      # legacy | rest | auto
+
+[connection]
+timeout_secs = 30.0
+min_request_interval_ms = 500
+ca_cert = ""           # optional extra PEM trust anchor
+verify_tls = true
+saltrouter_compat = false
 
 [output]
 format = "json"        # json | pretty | jsonl | tsv | raw
-
-[tls]
-ca_cert = "/path/to/root.pem"   # optional extra PEM trust anchor
-insecure = false                # disable verification; target-only, never shipped true
 ```
+
+The other sections (`[daemon]`, `[probes]`, `[control]`, `[logging]`) are in §10.1; `config init`
+writes the complete commented template. This excerpt shows the part a CLI-only operator touches.
 
 Resolution:
 
-1. Flags (`--host`, `--user`, `--password`, `--output`, `--ca-cert`, `--insecure`).
-2. Real environment: `SAGEMCOM_HOST`, `SAGEMCOM_USER`, `SAGEMCOM_PASSWORD`/`SAGEMCOM_PW`;
-   legacy `SALTROUTER_*` names are read as a fallback during migration.
-3. `.env`: `--env-file`, then `./.env`, then `~/.config/sagemcom/.env`, then the legacy
-   `~/.config/saltrouter/.env` (the oracle's path, kept as a migration fallback). Values do not
-   override existing environment variables (`config.py:6`, `:9-25`).
-4. `cli.toml` (default `$XDG_CONFIG_HOME/sagemcom/cli.toml`, or `--config`), whose `[output]` table
-   sets `format` and whose `[tls]` table sets `ca_cert`/`insecure`. Flags beat `cli.toml`, which
-   beats the built-in `json` default.
+1. `--config <path>`.
+2. `$XDG_CONFIG_HOME/sagemcom/config.toml`.
+3. `$HOME/.config/sagemcom/config.toml`.
 
-Defaults match the oracle: host `192.168.1.1`, user `admin` (`sr_client.py:134-147`).
-A missing `cli.toml` is not an error when the flags/env supply host and user.
+There is no environment layer and no `.env`: no environment variable sets a setting. The only
+per-run overrides are `--host`, `--user` and `--password`, which never write the file. Every other
+value comes from the file: `[output] format` is the default that `-o` overrides for one command,
+and `[connection]` drives the transport.
 
-A `./.env` in the working directory is read by default, so a cloned or downloaded directory can set
-the host (and credentials) for a run started inside it. In an untrusted directory, prefer `--host`
-or `--env-file` (or run from a directory you control) over the implicit `./.env` layer.
+The environment variables that survive are not settings: `HOME` and `XDG_CONFIG_HOME` locate the
+file, `XDG_CACHE_HOME` locates the session cache, `XDG_RUNTIME_DIR` supplies the Linux default
+socket, `XDG_DATA_DIRS` locates the packaging templates, `AGENT`/`SAGEMCOM_ALLOW_AGENT` drive the
+daemon's refusal, and `SAGEMCOM_DATA_DIR`/`SAGEMCOM_DAEMON_BINARY` are install-time seams.
 
-`--password` on argv is visible in the process list. Prefer `SAGEMCOM_PASSWORD` or `.env`; the
-flag exists for oracle parity.
+The file is written 0600 in a 0700 directory. A mode that grants group or other access is a
+configuration error, not a warning, and `config doctor` flags any mode other than 0600. A missing
+file is an error that names `sagemcom config init`, not a set of defaults.
+`modem.host`, `modem.user` and `modem.password` must be non-empty before any command reaches the
+modem; the `config` group itself still runs on an incomplete file.
+
+`--password` on argv is visible in the process list. Prefer
+`sagemcom config set modem.password --stdin`, which reads the value from standard input instead.
 
 ### 12.7 Session cache
 
@@ -1403,10 +1536,10 @@ pub enum TransportError {
 
 ## 14. Logging and redaction
 
-- Daemon: `tracing`. Default `info`; `RUST_LOG` overrides. Fields: cycle outcome, step, failure
-  count, cooldown, reboot reason, socket path. Never: password, auth key, cnonce, session id,
-  cookie value.
-- The rotating sink, its paths, `--log-file`/`SAGEMCOM_LOG_FILE`, and the event list are §10.9.
+- Daemon: `tracing`. `logging.filter` sets the level (default `info`); `RUST_LOG` is not read.
+  Fields: cycle outcome, step, failure count, cooldown, reboot reason, socket path. Never: password,
+  auth key, cnonce, session id, cookie value.
+- The rotating sink, its paths, the `[logging]` fields, and the event list are §10.9.
   macOS tees to stdout and its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600, five files of
   10 MiB); launchd keeps `StandardErrorPath` for stderr and sets no `StandardOutPath`. Linux writes
   to journald unless a file is selected explicitly.
@@ -1535,7 +1668,9 @@ Each epic is one PR series on a `topic/*` branch, squash-merged. Tests come firs
 
 - The Rust CLI installs as `sagemcom`; the Python tool stays as `saltrouter`. They do not share
   a session cache or config file.
-- The Rust CLI accepts `SALTROUTER_*` environment names during migration, then deprecates them.
+- The Rust CLI imports the old files once, through `sagemcom config migrate` (and
+  `--import-env-file` for the password); afterwards it reads only `config.toml` and no environment
+  setting.
 - Rollback is uninstall: stop and remove the service, delete the binaries. No data migration, no
   destructive change. The modem is untouched.
 - **Distribution and update.** macOS installs and updates through a Homebrew cask

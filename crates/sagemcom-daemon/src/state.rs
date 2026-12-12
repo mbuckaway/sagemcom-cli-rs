@@ -14,7 +14,7 @@
 //!
 //! 1. `cycle_lock`: one cycle at a time. The loop `try_lock`s it and skips the
 //!    tick when a control request holds it.
-//! 2. `config_lock`: one `PUT /v1/config` read-merge-persist-replace at a time.
+//! 2. `config_lock`: one `POST /v1/reload` read-validate-replace at a time.
 //! 3. `config`: a short read that clones the configuration, then releases it.
 //! 4. `policy`: a short synchronous update, never held across an `.await`.
 //! 5. `scheduled_next` and `scheduled_weekly_next`: short synchronous timer
@@ -37,13 +37,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 use sagemcom_api::{ApiError, WanStatus};
+use sagemcom_config::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::Instant;
 
 use crate::client::ModemClient;
-use crate::config::DaemonConfig;
 use crate::ladder::{self, LadderInput, LadderOutcome, WanOutcome, outcome_from_status};
 use crate::policy::{self, Decision, Policy, PolicyConfig};
 use crate::probes::{LinkStatus, Probes};
@@ -179,6 +179,8 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const MAX_RFC3339_SECS: i64 = 253_402_300_799;
 /// Set the fallback periodic-reboot interval, the 30-day schema ceiling.
 const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_secs(2_592_000);
+/// Set the time-zone spelling that selects the system zone.
+const SYSTEM_TIME_ZONE: &str = "system";
 
 /// Format one instant as the UTC RFC 3339 timestamp of the status body.
 ///
@@ -328,7 +330,7 @@ pub struct Shared {
     /// Hold the host probes; the control plane shares them across tasks.
     probes: Box<dyn Probes + Send + Sync>,
     /// Hold the live configuration that a control request may replace.
-    config: RwLock<DaemonConfig>,
+    config: RwLock<Config>,
     /// Hold the failures and reboots that the cycle observed.
     policy: Mutex<Policy>,
     /// Hold the next instant at which the periodic timer may reboot.
@@ -365,7 +367,7 @@ impl Shared {
     pub fn new(
         client: Box<dyn ModemClient + Send>,
         probes: Box<dyn Probes + Send + Sync>,
-        config: DaemonConfig,
+        config: Config,
         config_path: PathBuf,
         shutdown: watch::Sender<bool>,
     ) -> Self {
@@ -390,7 +392,7 @@ impl Shared {
 
     /// Return a clone of the live configuration.
     #[must_use]
-    pub fn config(&self) -> DaemonConfig {
+    pub fn config(&self) -> Config {
         read(&self.config).clone()
     }
 
@@ -401,7 +403,7 @@ impl Shared {
     /// occurrence from then instead of waiting for a deadline that the old
     /// value fixed. A stuck cooldown that the new configuration disables ends
     /// at once, so the operator's off switch works without a restart.
-    pub(crate) fn replace_config(&self, config: DaemonConfig) {
+    pub(crate) fn replace_config(&self, config: Config) {
         let (interval_changed, weekly_changed) = {
             let current = read(&self.config);
             (
@@ -846,7 +848,7 @@ impl Shared {
     )]
     async fn run_steps(
         &self,
-        config: &DaemonConfig,
+        config: &Config,
         at: SystemTime,
         now: Instant,
         origin: CycleOrigin,
@@ -900,7 +902,7 @@ impl Shared {
     }
 
     /// Read the link, or report that the probe cannot run.
-    fn link_state(&self, config: &DaemonConfig) -> Option<LinkStatus> {
+    fn link_state(&self, config: &Config) -> Option<LinkStatus> {
         match self.probes.link(&config.daemon.interface) {
             Ok(link) => Some(link),
             Err(error) => {
@@ -911,7 +913,7 @@ impl Shared {
     }
 
     /// Return whether the modem answers on its configured port.
-    async fn modem_reachable(&self, config: &DaemonConfig) -> bool {
+    async fn modem_reachable(&self, config: &Config) -> bool {
         self.probes
             .modem(
                 &config.modem.host,
@@ -931,7 +933,7 @@ impl Shared {
     }
 
     /// Run the site step, or report that the probe cannot run.
-    async fn sites_step(&self, config: &DaemonConfig) -> Option<bool> {
+    async fn sites_step(&self, config: &Config) -> Option<bool> {
         match self
             .probes
             .sites(&config.probes.sites, probe_timeout(config))
@@ -1304,7 +1306,7 @@ fn api_unresponsive(error: &ApiError) -> bool {
 /// configuration: a threshold or cap that does not fit `u32` becomes `u32::MAX`
 /// rather than a small number. `probe_timeout` keeps its positive clamp,
 /// because zero would disable the guard it configures.
-pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
+pub(crate) fn policy_config(config: &Config) -> PolicyConfig {
     PolicyConfig {
         failure_threshold: u32::try_from(config.daemon.failure_threshold).unwrap_or(u32::MAX),
         cooldown: Duration::from_secs(
@@ -1318,7 +1320,7 @@ pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
 ///
 /// A negative value in a directly built daemon also disables it, because no
 /// cooldown is more permissive than the configuration.
-pub(crate) fn stuck_cooldown(config: &DaemonConfig) -> Duration {
+pub(crate) fn stuck_cooldown(config: &Config) -> Duration {
     Duration::from_secs(u64::try_from(config.daemon.stuck_modem_cooldown_secs).unwrap_or(0))
 }
 
@@ -1333,19 +1335,41 @@ fn resume_epoch_secs(cooldown: Duration) -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// Return the parsed weekly schedule and its system time zone, or `None`.
+/// Return the parsed weekly schedule and its configured time zone, or `None`.
 ///
 /// A configuration that omits either key disables the weekly timer. A pair that
 /// the schema would reject also disables it, so a directly built daemon cannot
 /// panic here.
-fn weekly_schedule(config: &DaemonConfig) -> Option<(WeeklySchedule, TimeZone)> {
+fn weekly_schedule(config: &Config) -> Option<(WeeklySchedule, TimeZone)> {
     let weekday = config.daemon.scheduled_reboot_weekday.trim();
     let time = config.daemon.scheduled_reboot_time.trim();
     if weekday.is_empty() || time.is_empty() {
         return None;
     }
     let schedule = WeeklySchedule::parse(weekday, time).ok()?;
-    Some((schedule, system_time_zone()))
+    Some((
+        schedule,
+        configured_time_zone(&config.daemon.schedule_timezone),
+    ))
+}
+
+/// Return the time zone that the weekly schedule resolves in.
+///
+/// `system` selects the system zone. Any other value resolves through the
+/// bundled `jiff` database. Validation already rejects an unknown zone at load
+/// and at `config set`, so an unresolvable value here is defence in depth: it
+/// falls back to the system zone and logs one warning.
+fn configured_time_zone(name: &str) -> TimeZone {
+    if name == SYSTEM_TIME_ZONE {
+        return system_time_zone();
+    }
+    match TimeZone::get(name) {
+        Ok(time_zone) => time_zone,
+        Err(error) => {
+            warn_unknown_time_zone(&UNKNOWN_TIME_ZONE_WARNED, name, &error.to_string());
+            system_time_zone()
+        }
+    }
 }
 
 /// Return the next occurrence that is strictly after `now`, or `None`.
@@ -1364,6 +1388,8 @@ fn weekly_occurrence(
 
 /// Report whether the daemon has already logged its UTC fallback warning.
 static UTC_FALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
+/// Report whether the daemon has already logged its unknown-zone warning.
+static UNKNOWN_TIME_ZONE_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Return the system time zone, or UTC when the system supplies none.
 ///
@@ -1390,6 +1416,18 @@ fn warn_utc_fallback(warned: &AtomicBool, detail: &str) {
     );
 }
 
+/// Warn once that the daemon falls back to the system time zone.
+fn warn_unknown_time_zone(warned: &AtomicBool, name: &str, detail: &str) {
+    if warned.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!(
+        timezone = %name,
+        %detail,
+        "cannot resolve the configured time zone; falling back to the system time zone"
+    );
+}
+
 /// Return the next periodic-reboot deadline, kept representable.
 ///
 /// The validated range is at most 30 days, but a directly built daemon may hold
@@ -1403,14 +1441,14 @@ fn scheduled_deadline(now: Instant, secs: i64) -> Instant {
 }
 
 /// Return the probe timeout, kept positive for a directly built daemon.
-fn probe_timeout(config: &DaemonConfig) -> Duration {
+fn probe_timeout(config: &Config) -> Duration {
     let secs = u64::try_from(config.daemon.probe_timeout_secs).unwrap_or(1);
     Duration::from_secs(secs.max(1))
 }
 
-/// Return the modem port, kept in range for a directly built daemon.
-fn modem_port(config: &DaemonConfig) -> u16 {
-    u16::try_from(config.modem.port).unwrap_or(u16::MAX)
+/// Return the configured modem port.
+fn modem_port(config: &Config) -> u16 {
+    config.modem.port
 }
 
 /// Build the report of a cycle that the link stopped.

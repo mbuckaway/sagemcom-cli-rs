@@ -1,57 +1,39 @@
 // SPDX-License-Identifier: MIT
 
-//! Resolve the CLI settings from flags, environment, `.env` and `cli.toml`.
+//! Resolve the one `config.toml` that every run reads.
 //!
-//! Precedence, highest first: flags, the real environment, `.env`, `cli.toml`,
-//! then the oracle defaults (`cli.py:237-238`). The legacy `SALTROUTER_*` names
-//! are read only when the matching `SAGEMCOM_*` key is absent. A `.env` value
-//! never overrides a variable that is already set. `cli.toml` is a new layer
-//! with no oracle row (`DESIGN.md` §12.6, `PARITY.md` §4.4).
+//! The path is `--config`, then `$XDG_CONFIG_HOME/sagemcom/config.toml`, then
+//! `$HOME/.config/sagemcom/config.toml`. The file must be a private regular
+//! file, parse with [`sagemcom_config::load::parse`] and pass
+//! [`sagemcom_config::validate::validate`]. Only then do the three surviving
+//! flags override the modem host, user and password for this run. The module
+//! never writes the file.
 
-use std::collections::HashMap;
 use std::fmt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use sagemcom_config::{
+    Config, HiddenString, ParseError, ValidationError, load, template, validate,
+};
 
 use crate::cli::{CliError, Format};
 
-/// Set the host used when no layer supplies one (`cli.py:237`).
-pub const DEFAULT_HOST: &str = "192.168.1.1";
-/// Set the user used when no layer supplies one (`cli.py:238`).
-pub const DEFAULT_USER: &str = "admin";
+/// Set the directory name under the XDG or home configuration root.
+const CONFIG_DIRECTORY: &str = "sagemcom";
+/// Set the home-relative configuration directory.
+const HOME_CONFIG_DIRECTORY: &str = ".config";
+/// Set the permission bits that the configuration file must not grant.
+const GROUP_AND_OTHER: u32 = 0o077;
+/// Set the dotted key that names the login password.
+const PASSWORD_KEY: &str = "modem.password";
 
-/// List the environment keys for the host, highest priority first.
-const HOST_KEYS: [&str; 2] = ["SAGEMCOM_HOST", "SALTROUTER_HOST"];
-/// List the environment keys for the user, highest priority first.
-const USER_KEYS: [&str; 2] = ["SAGEMCOM_USER", "SALTROUTER_USER"];
-/// List the environment keys for the password, highest priority first.
-const PASSWORD_KEYS: [&str; 4] = [
-    "SAGEMCOM_PASSWORD",
-    "SAGEMCOM_PW",
-    "SALTROUTER_PASSWORD",
-    "SALTROUTER_PW",
-];
-
-/// Hold the connection settings of one run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Config {
-    /// Set the modem host, either a bare address or a full URL.
-    pub host: String,
-    /// Set the login user.
-    pub user: String,
-}
-
-/// Hold the settings that one run resolved from every layer.
+/// Hold one loaded configuration and the path it came from.
 pub struct ResolvedConfig {
-    /// Hold the host and user pair.
+    /// Hold the validated configuration.
     pub config: Config,
-    /// Hold the resolved password; the type never prints it.
-    pub password: Option<String>,
-    /// Hold the output format, or `None` for the built-in `json` default.
-    pub output_format: Option<Format>,
-    /// Hold the extra certificate authority PEM path, if any.
-    pub ca_cert: Option<PathBuf>,
-    /// Set whether TLS verification is disabled.
-    pub insecure: bool,
+    /// Set the file that supplied the configuration.
+    pub path: PathBuf,
 }
 
 impl fmt::Debug for ResolvedConfig {
@@ -59,10 +41,7 @@ impl fmt::Debug for ResolvedConfig {
         formatter
             .debug_struct("ResolvedConfig")
             .field("config", &self.config)
-            .field("password", &self.password.as_ref().map(|_| "redacted"))
-            .field("output_format", &self.output_format)
-            .field("ca_cert", &self.ca_cert)
-            .field("insecure", &self.insecure)
+            .field("path", &self.path)
             .finish()
     }
 }
@@ -70,273 +49,50 @@ impl fmt::Debug for ResolvedConfig {
 /// Hold the values that came from the command line.
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct ConfigFlags {
+    /// Set the `--config` path.
+    pub config: Option<PathBuf>,
     /// Set the `--host` value.
     pub host: Option<String>,
     /// Set the `--user` value.
     pub user: Option<String>,
     /// Set the `--password` value.
     pub password: Option<String>,
-    /// Set the `--output` format.
+    /// Set the `--output` format for this run.
     pub output: Option<Format>,
-    /// Set the `--ca-cert` path.
-    pub ca_cert: Option<PathBuf>,
-    /// Set the `--insecure` flag.
-    pub insecure: bool,
 }
 
 impl fmt::Debug for ConfigFlags {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ConfigFlags")
+            .field("config", &self.config)
             .field("host", &self.host)
             .field("user", &self.user)
-            .field("password", &HiddenPassword(self.password.as_deref()))
+            .field("password", &self.password.as_ref().map(|_value| "***"))
             .field("output", &self.output)
-            .field("ca_cert", &self.ca_cert)
-            .field("insecure", &self.insecure)
             .finish()
     }
 }
 
-/// Format an optional password without printing its value.
-pub(crate) struct HiddenPassword<'a>(pub(crate) Option<&'a str>);
-
-impl fmt::Debug for HiddenPassword<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Some(_) => formatter.write_str("\"***\""),
-            None => formatter.write_str("None"),
-        }
-    }
-}
-
-/// Hold the default `.env` paths and `cli.toml` path of one run.
-#[derive(Debug, Default)]
-struct DefaultPaths {
-    env_files: Vec<PathBuf>,
-    cli_toml: Option<PathBuf>,
-}
-
-/// Hold the non-flag sources of one run.
-///
-/// The environment is a function so a unit test supplies it without touching
-/// the process environment.
-#[derive(Clone)]
-pub struct LayeredSources<'a> {
-    env: &'a dyn Fn(&str) -> Option<String>,
-    env_files: Vec<PathBuf>,
-    cli_toml: Option<PathBuf>,
-}
-
-impl fmt::Debug for LayeredSources<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("LayeredSources")
-            .field("env_files", &self.env_files)
-            .field("cli_toml", &self.cli_toml)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'a> LayeredSources<'a> {
-    /// Build the source set for one run.
-    #[must_use]
-    pub fn new(
-        env: &'a dyn Fn(&str) -> Option<String>,
-        env_file: Option<&Path>,
-        cli_toml: Option<&Path>,
-    ) -> Self {
-        Self::from_paths(
-            env,
-            env_file.map(Path::to_path_buf).into_iter().collect(),
-            cli_toml.map(Path::to_path_buf),
-        )
-    }
-
-    /// Build the source set from explicit paths.
-    fn from_paths(
-        env: &'a dyn Fn(&str) -> Option<String>,
-        env_files: Vec<PathBuf>,
-        cli_toml: Option<PathBuf>,
-    ) -> Self {
-        Self {
-            env,
-            env_files,
-            cli_toml,
-        }
-    }
-
-    /// Read every `.env` file and the `cli.toml` file.
-    ///
-    /// # Errors
-    ///
-    /// Return [`CliError::Usage`] when an explicit `cli.toml` path is
-    /// unreadable or malformed. A missing file is an absent layer, and a
-    /// malformed `.env` file is not an error (`config.py:14-15`).
-    fn load(&self) -> Result<Layers<'_>, CliError> {
-        let env_file = read_env_files(&self.env_files);
-        let toml = match &self.cli_toml {
-            Some(path) => read_cli_toml(path)?,
-            None => CliToml::default(),
-        };
-        Ok(Layers {
-            env: self.env,
-            env_file,
-            toml_host: toml.modem.host,
-            toml_user: toml.modem.user,
-            toml_output_format: toml.output.format,
-            toml_ca_cert: toml.tls.ca_cert,
-            toml_insecure: toml.tls.insecure,
-        })
-    }
-}
-
-impl LayeredSources<'static> {
-    /// Build the source set for the binary from the process environment.
-    ///
-    /// The `.env` files load in order: the `--env-file` value, `./.env`,
-    /// `~/.config/sagemcom/.env` and the legacy `~/.config/saltrouter/.env`.
-    /// The `cli.toml` path is the `--config` value, else
-    /// `$XDG_CONFIG_HOME/sagemcom/cli.toml`, else
-    /// `~/.config/sagemcom/cli.toml`.
-    #[must_use]
-    pub fn from_process(env_file: Option<&Path>, cli_toml: Option<&Path>) -> Self {
-        let paths = default_paths(&process_env, env_file, cli_toml);
-        let env: &'static dyn Fn(&str) -> Option<String> = &process_env;
-        Self::from_paths(env, paths.env_files, paths.cli_toml)
-    }
-}
-
-/// Discover the default `.env` paths and `cli.toml` path from one lookup.
-fn default_paths(
-    env: &dyn Fn(&str) -> Option<String>,
-    flag_env_file: Option<&Path>,
-    flag_cli_toml: Option<&Path>,
-) -> DefaultPaths {
-    let home = env("HOME");
-    let mut env_files = Vec::new();
-    if let Some(path) = flag_env_file {
-        env_files.push(path.to_path_buf());
-    }
-    env_files.push(PathBuf::from(".env"));
-    if let Some(home) = home.as_deref() {
-        env_files.push(PathBuf::from(home).join(".config/sagemcom/.env"));
-        env_files.push(PathBuf::from(home).join(".config/saltrouter/.env"));
-    }
-    let xdg_cli = env("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(|dir| PathBuf::from(dir).join("sagemcom/cli.toml"));
-    let home_cli = home
-        .as_deref()
-        .map(|home| PathBuf::from(home).join(".config/sagemcom/cli.toml"));
-    DefaultPaths {
-        env_files,
-        cli_toml: flag_cli_toml
-            .map(Path::to_path_buf)
-            .or(xdg_cli)
-            .or(home_cli),
-    }
-}
-
-/// Hold the loaded lower-priority layers.
-struct Layers<'a> {
-    env: &'a dyn Fn(&str) -> Option<String>,
-    env_file: HashMap<String, String>,
-    toml_host: Option<String>,
-    toml_user: Option<String>,
-    toml_output_format: Option<Format>,
-    toml_ca_cert: Option<PathBuf>,
-    toml_insecure: bool,
-}
-
-impl Layers<'_> {
-    /// Return the real environment value, else the `.env` value for the key.
-    fn value(&self, key: &str) -> Option<String> {
-        (self.env)(key).or_else(|| self.env_file.get(key).cloned())
-    }
-
-    /// Return the first key from `keys` that has a value.
-    fn first(&self, keys: &[&str]) -> Option<String> {
-        keys.iter().find_map(|key| self.value(key))
-    }
-}
-
-/// Read the modem, output and TLS sections of `cli.toml` (`DESIGN.md` §12.6).
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CliToml {
-    /// Hold the `[modem]` table.
-    #[serde(default)]
-    modem: ModemSection,
-    /// Hold the `[output]` table.
-    #[serde(default)]
-    output: OutputSection,
-    /// Hold the `[tls]` table.
-    #[serde(default)]
-    tls: TlsSection,
-}
-
-/// Hold the host and user keys of the `[modem]` table.
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ModemSection {
-    host: Option<String>,
-    user: Option<String>,
-}
-
-/// Hold the `[output]` table.
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct OutputSection {
-    format: Option<Format>,
-}
-
-/// Hold the `[tls]` table.
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct TlsSection {
-    ca_cert: Option<PathBuf>,
-    insecure: bool,
-}
-
-/// Resolve the settings for one run.
+/// Load one configuration and apply the flags of this run.
 ///
 /// # Errors
 ///
-/// Return [`CliError::Usage`] when an explicit `cli.toml` path is unreadable
-/// or malformed. A missing file is an absent layer.
+/// Return [`CliError::Config`] when the path cannot be resolved, the file is
+/// missing, unreadable, not a regular file, grants group or other access, does
+/// not parse, or does not validate. Return [`CliError::Usage`] when `--host`
+/// carries an invalid scheme or port.
 pub fn resolve(
-    flags: ConfigFlags,
-    sources: &LayeredSources<'_>,
+    flags: &ConfigFlags,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ResolvedConfig, CliError> {
-    let layers = sources.load()?;
-    let ConfigFlags {
-        host,
-        user,
-        password,
-        output,
-        ca_cert,
-        insecure,
-    } = flags;
-    let host = host
-        .or_else(|| layers.first(&HOST_KEYS))
-        .or_else(|| layers.toml_host.clone())
-        .unwrap_or_else(|| DEFAULT_HOST.to_owned());
-    let user = user
-        .or_else(|| layers.first(&USER_KEYS))
-        .or_else(|| layers.toml_user.clone())
-        .unwrap_or_else(|| DEFAULT_USER.to_owned());
-    let password = password.or_else(|| layers.first(&PASSWORD_KEYS));
-    Ok(ResolvedConfig {
-        config: Config { host, user },
-        password,
-        output_format: output.or(layers.toml_output_format),
-        ca_cert: ca_cert.or(layers.toml_ca_cert),
-        insecure: insecure || layers.toml_insecure,
-    })
+    let path = resolve_path(flags.config.as_deref(), env)?;
+    let mut config = load_config(&path)?;
+    apply_flags(&mut config, flags)?;
+    Ok(ResolvedConfig { config, path })
 }
 
-/// Read one value from the process environment.
+/// Read one environment variable.
 ///
 /// This is the only function in the CLI that reads the environment, as the
 /// workspace `clippy.toml` asks.
@@ -345,45 +101,281 @@ pub fn resolve(
     clippy::disallowed_methods,
     reason = "the config module is the single environment reader"
 )]
-pub fn process_env(key: &str) -> Option<String> {
+pub(crate) fn env_var(key: &str) -> Option<String> {
     std::env::var_os(key).and_then(|value| value.into_string().ok())
 }
 
-/// Read the `.env` files without changing the process environment.
-///
-/// The first file that supplies a key wins, matching
-/// `os.environ.setdefault` in `config.py:25`.
-fn read_env_files(paths: &[PathBuf]) -> HashMap<String, String> {
-    let mut values = HashMap::new();
-    for path in paths {
-        let Ok(entries) = dotenvy::from_path_iter(path) else {
-            continue;
-        };
-        for (key, value) in entries.flatten() {
-            values.entry(key).or_insert(value);
-        }
+/// Resolve the configuration path from the flag and the environment.
+pub(crate) fn resolve_path(
+    explicit: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<PathBuf, CliError> {
+    if let Some(path) = explicit {
+        return Ok(path.to_path_buf());
     }
-    values
+    if let Some(root) = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return Ok(Path::new(&root)
+            .join(CONFIG_DIRECTORY)
+            .join(template::FILE_NAME));
+    }
+    let home = env("HOME").filter(|value| !value.is_empty());
+    home.map(|home| {
+        Path::new(&home)
+            .join(HOME_CONFIG_DIRECTORY)
+            .join(CONFIG_DIRECTORY)
+            .join(template::FILE_NAME)
+    })
+    .ok_or_else(|| {
+        CliError::Config(format!(
+            "cannot resolve the configuration path: set --config <path>, or set HOME so that \
+             $HOME/.config/{CONFIG_DIRECTORY}/{} names the file",
+            template::FILE_NAME
+        ))
+    })
 }
 
-/// Read and parse one `cli.toml` file.
+/// Read and parse one configuration file without validating its values.
+pub(crate) fn read_config(path: &Path) -> Result<Config, CliError> {
+    let text = read_source(path)?;
+    load::parse(&text).map_err(|error| CliError::Config(parse_message(path, &error)))
+}
+
+/// Read, parse and validate one configuration file.
+pub(crate) fn load_config(path: &Path) -> Result<Config, CliError> {
+    let config = read_config(path)?;
+    validate::validate(&config)
+        .map_err(|error| CliError::Config(validation_message(path, &error)))?;
+    Ok(config)
+}
+
+/// Read one private regular file.
+fn read_source(path: &Path) -> Result<String, CliError> {
+    let metadata = std::fs::metadata(path).map_err(|error| read_error(path, &error))?;
+    if !metadata.is_file() {
+        return Err(CliError::Config(format!(
+            "configuration path {} is not a regular file; set --config to a {} file",
+            path.display(),
+            template::FILE_NAME
+        )));
+    }
+    ensure_private(path, &metadata)?;
+    std::fs::read_to_string(path)
+        .map_err(|error| CliError::Config(format!("cannot read {}: {error}", path.display())))
+}
+
+/// Return the configuration error for a file that cannot be opened.
+fn read_error(path: &Path, error: &std::io::Error) -> CliError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        CliError::Config(format!(
+            "cannot read {}: the file does not exist; run `sagemcom config init` to create it",
+            path.display()
+        ))
+    } else {
+        CliError::Config(format!("cannot read {}: {error}", path.display()))
+    }
+}
+
+/// Reject a configuration file that a group or other user can read.
+fn ensure_private(path: &Path, metadata: &std::fs::Metadata) -> Result<(), CliError> {
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & GROUP_AND_OTHER == 0 {
+        return Ok(());
+    }
+    Err(CliError::Config(format!(
+        "configuration file {} grants group or other access (mode {mode:03o}); run `chmod 600 {}`",
+        path.display(),
+        path.display()
+    )))
+}
+
+/// Format one parse error with the file and the operator fix.
+fn parse_message(path: &Path, error: &ParseError) -> String {
+    match error {
+        ParseError::MissingKey { key } | ParseError::Field { key, .. } => format!(
+            "invalid configuration {}: {error}; run `sagemcom config set {key} <value>`",
+            path.display()
+        ),
+        ParseError::UnknownSection { key } => format!(
+            "invalid configuration {}: {error}; remove the unknown section `{key}`",
+            path.display()
+        ),
+        ParseError::Syntax { .. } | ParseError::UnsupportedVersion { .. } => {
+            format!("invalid configuration {}: {error}", path.display())
+        }
+    }
+}
+
+/// Format one validation error with the file and the operator fix.
+fn validation_message(path: &Path, error: &ValidationError) -> String {
+    if let ValidationError::Required { key } = error {
+        let value = if *key == PASSWORD_KEY {
+            "--stdin"
+        } else {
+            "<value>"
+        };
+        return format!(
+            "invalid configuration {}: required key `{key}` is empty; run \
+             `sagemcom config set {key} {value}`",
+            path.display()
+        );
+    }
+    let hint = validation_key(error).map_or_else(String::new, |key| {
+        format!("; run `sagemcom config set {key} <value>`")
+    });
+    format!("invalid configuration {}: {error}{hint}", path.display())
+}
+
+/// Return the dotted key that one validation error names.
+fn validation_key(error: &ValidationError) -> Option<&'static str> {
+    match error {
+        ValidationError::Required { key }
+        | ValidationError::Range { key, .. }
+        | ValidationError::Timeout { key, .. }
+        | ValidationError::SiteCount { key, .. }
+        | ValidationError::SiteTooLong { key, .. }
+        | ValidationError::SiteUrl { key, .. }
+        | ValidationError::WeeklyPairIncomplete { key, .. }
+        | ValidationError::WeeklyPairConflict { key }
+        | ValidationError::Timezone { key, .. }
+        | ValidationError::Interface { key, .. } => Some(key),
+        ValidationError::SocketParentMode { .. } | ValidationError::SocketParentRead { .. } => None,
+    }
+}
+
+/// Apply the flags that survive the unified configuration for this run.
+fn apply_flags(config: &mut Config, flags: &ConfigFlags) -> Result<(), CliError> {
+    if let Some(host) = flags.host.as_deref() {
+        let parsed = parse_host(host)?;
+        config.modem.host = parsed.host;
+        if let Some(port) = parsed.port {
+            config.modem.port = port;
+        }
+    }
+    if let Some(user) = &flags.user {
+        user.clone_into(&mut config.modem.user);
+    }
+    if let Some(password) = &flags.password {
+        config.modem.password = HiddenString::from(password.clone());
+    }
+    Ok(())
+}
+
+/// Hold one parsed `--host` value.
+#[derive(Debug, PartialEq, Eq)]
+struct HostOverride {
+    /// Set the host spelling to store in the configuration.
+    host: String,
+    /// Set the embedded port, when the value names one.
+    port: Option<u16>,
+}
+
+/// Parse one `--host` value.
 ///
-/// A missing file is an absent layer, not an error.
-fn read_cli_toml(path: &Path) -> Result<CliToml, CliError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CliToml::default());
-        }
-        Err(error) => {
-            return Err(CliError::Usage(format!(
-                "cannot read config {}: {error}",
-                path.display()
-            )));
-        }
+/// A bare host keeps its spelling, a `host:port` value splits the port, and a
+/// full `http(s)://` URL keeps its scheme because the API client accepts one.
+fn parse_host(value: &str) -> Result<HostOverride, CliError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(CliError::Usage("--host cannot be empty".to_owned()));
+    }
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return parse_bare_host(value);
     };
-    toml::from_str(&text)
-        .map_err(|error| CliError::Usage(format!("invalid config {}: {error}", path.display())))
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(CliError::Usage(format!(
+            "--host scheme must be http or https: {value}"
+        )));
+    }
+    let authority = authority(rest);
+    if authority.is_empty() {
+        return Err(CliError::Usage(format!("--host has no host name: {value}")));
+    }
+    let port = embedded_port(authority, value)?;
+    Ok(HostOverride {
+        host: value.trim_end_matches('/').to_owned(),
+        port,
+    })
+}
+
+/// Parse one bare `host` or `host:port` value.
+fn parse_bare_host(value: &str) -> Result<HostOverride, CliError> {
+    let Some((host, port)) = split_port(value) else {
+        return Ok(HostOverride {
+            host: value.to_owned(),
+            port: None,
+        });
+    };
+    let port = parse_port(port, value)?;
+    Ok(HostOverride {
+        host: host.to_owned(),
+        port: Some(port),
+    })
+}
+
+/// Return the authority of one URL rest, without its path or query.
+fn authority(rest: &str) -> &str {
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+/// Return the embedded port of one authority, when it names one.
+fn embedded_port(authority: &str, value: &str) -> Result<Option<u16>, CliError> {
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    split_port(authority)
+        .map(|(_host, port)| parse_port(port, value))
+        .transpose()
+}
+
+/// Split one authority into its host and port text, bracketed IPv6 included.
+fn split_port(authority: &str) -> Option<(&str, &str)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        return Some((host, after.strip_prefix(':')?));
+    }
+    let (host, port) = authority.rsplit_once(':')?;
+    if host.contains(':') {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// Parse one port text.
+fn parse_port(port: &str, value: &str) -> Result<u16, CliError> {
+    port.parse::<u16>().map_err(|_| {
+        CliError::Usage(format!(
+            "--host has an invalid port `{port}`; use a number from 0 to 65535: {value}"
+        ))
+    })
+}
+
+/// Return whether one authority already names a port.
+fn authority_has_port(authority: &str) -> bool {
+    split_port(authority).is_some_and(|(_host, port)| port.parse::<u16>().is_ok())
+}
+
+/// Combine the configured host and port into the API client address.
+///
+/// A host that already names a port keeps it. A host with an `http` or `https`
+/// scheme keeps its scheme and gains the port after its authority. A bare host
+/// gains `:port`, and a bare IPv6 address gains brackets.
+#[must_use]
+pub(crate) fn modem_address(host: &str, port: u16) -> String {
+    if let Some((scheme, rest)) = host.split_once("://") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(end);
+        if authority_has_port(authority) {
+            return host.to_owned();
+        }
+        return format!("{scheme}://{authority}:{port}{suffix}");
+    }
+    if authority_has_port(host) {
+        return host.to_owned();
+    }
+    if host.contains(':') && !host.starts_with('[') {
+        return format!("[{host}]:{port}");
+    }
+    format!("{host}:{port}")
 }
 
 #[cfg(test)]

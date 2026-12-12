@@ -2,9 +2,10 @@
 
 //! Run the daemon startup and the monitor loop.
 //!
-//! [`run`] loads the strict configuration, loads the password, builds the API
-//! client, binds the control socket, starts the control server and runs one
-//! cycle per interval through the shared runtime in [`crate::state`]. The loop
+//! [`run`] loads the one `config.toml`, takes its password, installs the log
+//! subscriber, builds the API client, binds the control socket, starts the
+//! control server and runs one cycle per interval through the shared runtime in
+//! [`crate::state`]. The loop
 //! re-logs in after an auth or session error and logs out inside the shutdown
 //! deadline (`DESIGN.md` §10.6-§10.7). A bind failure exits 2 before the loop
 //! starts.
@@ -15,20 +16,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sagemcom_api::{
-    ApiError, ApiMode, Client, ClientConfig, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod,
-    RandNonceSource, ReqwestTransport,
+    ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
+    TransportError,
 };
-use secrecy::{ExposeSecret, SecretString};
+use sagemcom_config::paths::Platform;
+use sagemcom_config::{Config, Protocol};
+use secrecy::ExposeSecret;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::{LoginFailure, ModemClient, classify_login_error};
-use crate::config::{self, DaemonConfig};
+use crate::config::{self, Prepared};
 use crate::control;
 use crate::logging;
-use crate::probes::{Probes, RealProbes};
+use crate::probes::{self, Probes, RealProbes};
 use crate::state::{CycleOrigin, Shared, policy_config, stuck_cooldown};
+use sagemcom_config::grant::{self, BundleIdentity, GrantStatus};
 
 /// Set the cap on the logout request at shutdown (`DESIGN.md` §10.7).
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -44,16 +48,6 @@ const MIN_INTERVAL_SECS: u64 = 1;
 const MAX_INTERVAL_SECS: u64 = 86_400;
 /// Hold the clamped fallback interval of [`next_deadline`].
 const MAX_INTERVAL: Duration = Duration::from_secs(MAX_INTERVAL_SECS);
-
-/// Hold the loaded startup inputs.
-struct Prepared {
-    /// Hold the validated configuration.
-    config: DaemonConfig,
-    /// Hold the password until the client settings copy it.
-    password: SecretString,
-    /// Hold the resolved configuration path that the control plane persists.
-    path: PathBuf,
-}
 
 /// Report whether startup may continue or must stop.
 enum PreparedOutcome {
@@ -89,7 +83,7 @@ impl Daemon {
     pub fn new<C: ModemClient + 'static, P: Probes + Sync + 'static>(
         client: C,
         probes: P,
-        config: DaemonConfig,
+        config: Config,
         shutdown: watch::Sender<bool>,
     ) -> Self {
         Self::with_config_path(client, probes, config, PathBuf::new(), shutdown)
@@ -104,7 +98,7 @@ impl Daemon {
     pub fn with_config_path<C: ModemClient + 'static, P: Probes + Sync + 'static>(
         client: C,
         probes: P,
-        config: DaemonConfig,
+        config: Config,
         config_path: PathBuf,
         shutdown: watch::Sender<bool>,
     ) -> Self {
@@ -170,67 +164,200 @@ impl Daemon {
     }
 }
 
-/// Load and validate the configuration, then load the password.
+/// Load and validate the one configuration file, then take its password.
 fn prepare(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<PreparedOutcome> {
-    let Some(path) = config::resolve_config_path(cli.config.as_deref(), context.env) else {
-        writeln!(
-            context.stderr,
-            "error: cannot resolve the config path: set --config or HOME"
-        )?;
-        return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-    };
-    let loaded = match config::load_config(&path) {
-        Ok(loaded) => loaded,
+    match config::prepare(cli.config.as_deref(), context.env) {
+        Ok(prepared) => Ok(PreparedOutcome::Ready(Box::new(prepared))),
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
-            return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-        }
-    };
-    if loaded.used_defaults {
-        writeln!(
-            context.stderr,
-            "warning: {} not found; using the built-in defaults",
-            path.display()
-        )?;
-    }
-    if let Err(error) = loaded.config.validate() {
-        writeln!(context.stderr, "error: {error}")?;
-        return Ok(PreparedOutcome::Exit(ExitStatus::Usage));
-    }
-    match config::load_secret(context.env, cli.env_file.as_deref()) {
-        Ok(password) => Ok(PreparedOutcome::Ready(Box::new(Prepared {
-            config: loaded.config,
-            password,
-            path,
-        }))),
-        Err(error) => {
-            writeln!(context.stderr, "error: {error}")?;
-            Ok(PreparedOutcome::Exit(ExitStatus::Authentication))
+            Ok(PreparedOutcome::Exit(ExitStatus::Config))
         }
     }
 }
 
+/// Report whether the startup checks continue or stop with a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupVerdict {
+    /// Report that the daemon may continue.
+    Continue,
+    /// Report that startup stops with this status.
+    Exit(ExitStatus),
+}
+
+/// Hold the inputs of the startup checks.
+struct StartupInputs<'a> {
+    /// Set the running bundle identity.
+    bundle: Option<&'a BundleIdentity>,
+    /// Hold the grant record bytes, or `None` when the record is absent.
+    record: Option<&'a [u8]>,
+    /// Report whether the startup LAN probe reached the modem.
+    reachable: bool,
+}
+
+/// Check the Local Network grant, then log the startup LAN probe.
+///
+/// The grant refusal exits 8. The LAN probe never stops startup: a powered-off
+/// modem, an unreachable host and a missing Local Network permission all look
+/// the same at the socket layer.
+fn startup_checks(
+    prepared: &Prepared,
+    inputs: &StartupInputs<'_>,
+    stderr: &mut dyn io::Write,
+) -> io::Result<StartupVerdict> {
+    match grant::evaluate(
+        &prepared.config,
+        prepared.platform,
+        inputs.bundle,
+        inputs.record,
+    ) {
+        Ok(GrantStatus::NotRequired) => {
+            tracing::info!("the local network grant is not required");
+        }
+        Ok(GrantStatus::Allowed) => {
+            tracing::debug!("the local network grant record matches the running bundle");
+        }
+        Err(error) => {
+            writeln!(stderr, "error: {error}")?;
+            return Ok(StartupVerdict::Exit(ExitStatus::Config));
+        }
+    }
+    log_startup_probe(&prepared.config, inputs.reachable);
+    Ok(StartupVerdict::Continue)
+}
+
+/// Log the startup LAN probe result and never stop startup.
+fn log_startup_probe(config: &Config, reachable: bool) {
+    let host_port = format!("{}:{}", config.modem.host, config.modem.port);
+    if reachable {
+        tracing::debug!(host_port = %host_port, "the modem answered the startup probe");
+        return;
+    }
+    tracing::warn!(
+        host_port = %host_port,
+        "the modem did not answer at startup; the modem may be off, the host may be unreachable, \
+         or the Local Network permission may not be granted"
+    );
+}
+
+/// Resolve the app bundle that holds the running daemon binary.
+fn current_bundle(env: &dyn Fn(&str) -> Option<String>) -> Option<BundleIdentity> {
+    let exe = std::env::current_exe().unwrap_or_default();
+    grant::bundle_identity(&exe, env)
+}
+
+/// Read the grant record, probe the modem and run the startup checks.
+async fn check_startup(
+    prepared: &Prepared,
+    env: &dyn Fn(&str) -> Option<String>,
+    stderr: &mut dyn io::Write,
+) -> io::Result<StartupVerdict> {
+    let bundle = current_bundle(env);
+    let record = match grant::read_record_at(Path::new(&prepared.config.control.socket_path)) {
+        Ok(record) => record,
+        Err(error) => {
+            writeln!(stderr, "error: {error}")?;
+            return Ok(StartupVerdict::Exit(ExitStatus::Config));
+        }
+    };
+    let reachable = probes::tcp_reachable(
+        &prepared.config.modem.host,
+        prepared.config.modem.port,
+        probes::probe_timeout(prepared.config.daemon.probe_timeout_secs),
+    )
+    .await;
+    let inputs = StartupInputs {
+        bundle: bundle.as_ref(),
+        record: record.as_deref(),
+        reachable,
+    };
+    startup_checks(prepared, &inputs, stderr)
+}
+
 /// Build the API client settings from the daemon configuration and password.
-fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
+fn client_config(config: &Config, password: &str) -> ClientConfig {
     ClientConfig {
         host: format!("{}:{}", config.modem.host, config.modem.port),
         user: config.modem.user.clone(),
         password: password.to_owned(),
-        saltrouter_compat: false,
+        saltrouter_compat: config.connection.saltrouter_compat,
         authentication_method: EncryptionMethod::Sha512,
-        api_mode: ApiMode::Auto,
-        min_request_interval: u64::try_from(config.daemon.api_min_interval_ms)
-            .map_or(DEFAULT_MIN_REQUEST_INTERVAL, Duration::from_millis),
+        api_mode: api_mode(config.modem.protocol),
+        min_request_interval: Duration::from_millis(config.connection.min_request_interval_ms),
+    }
+}
+
+/// Map one configured protocol to the API client mode.
+fn api_mode(protocol: Protocol) -> ApiMode {
+    match protocol {
+        Protocol::Legacy => ApiMode::Legacy,
+        Protocol::Rest => ApiMode::Rest,
+        Protocol::Auto => ApiMode::Auto,
+    }
+}
+
+/// Report a connection setting that cannot build a transport.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+enum TransportBuildError {
+    /// Report a timeout that no duration can represent.
+    #[error(
+        "invalid configuration: `connection.timeout_secs` cannot be represented as a \
+         duration; run `sagemcom config set connection.timeout_secs <seconds>` (found {found})"
+    )]
+    Timeout {
+        /// Set the rejected value.
+        found: f64,
+    },
+    /// Report a CA file or HTTP client that the TLS settings cannot build.
+    #[error("cannot build the HTTP transport: {message}")]
+    Transport {
+        /// Set the transport error message.
+        message: String,
+    },
+}
+
+/// Build the HTTP transport from the configured connection settings.
+///
+/// Apply the configured timeout, the certificate authority and the insecure
+/// flag exactly as the CLI does, so the `connection.*` keys take effect when
+/// the daemon builds its transport.
+///
+/// # Errors
+///
+/// Return [`TransportBuildError::Timeout`] when `connection.timeout_secs`
+/// cannot be represented as a duration, and [`TransportBuildError::Transport`]
+/// when the CA file or the HTTP client cannot be built.
+fn build_transport(config: &Config) -> Result<ReqwestTransport, TransportBuildError> {
+    let connection = &config.connection;
+    let timeout = Duration::try_from_secs_f64(connection.timeout_secs).map_err(|_| {
+        TransportBuildError::Timeout {
+            found: connection.timeout_secs,
+        }
+    })?;
+    let mut transport = ReqwestTransport::new().map_err(|error| transport_error(&error))?;
+    if !connection.ca_cert.is_empty() {
+        transport = transport
+            .with_ca_cert(Path::new(&connection.ca_cert))
+            .map_err(|error| transport_error(&error))?;
+    }
+    if !connection.verify_tls {
+        transport = transport.with_insecure(true);
+    }
+    Ok(transport.with_timeout(timeout))
+}
+
+/// Map one API transport error to the build error.
+fn transport_error(error: &TransportError) -> TransportBuildError {
+    TransportBuildError::Transport {
+        message: error.to_string(),
     }
 }
 
 /// Return the log path that startup reports.
 ///
-/// The process sink resolves the same path from the flag, the environment and
-/// the platform default, so the startup summary names the file that is really
-/// written, not only an explicit `--log-file`.
-fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    logging::resolve_log_path(cli.log_file.as_deref(), env, config::current_platform())
+/// The sink resolves the same path from the configuration and the platform
+/// default, so the startup summary names the file that is really written.
+fn resolve_log_file(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    logging::resolve_log_path(&config.logging, env, Platform::current())
 }
 
 /// Log the startup fields that are safe to share.
@@ -240,12 +367,12 @@ fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<P
 )]
 fn log_startup(
     settings: &ClientConfig,
-    config: &DaemonConfig,
+    config: &Config,
     interval: Duration,
     log_file: Option<&Path>,
 ) {
     let log_file = log_file.map_or_else(|| "none".to_owned(), |path| path.display().to_string());
-    let socket_path = config.control.socket_path.display().to_string();
+    let socket_path = config.control.socket_path.clone();
     tracing::info!(
         host = %settings.host,
         user = %settings.user,
@@ -270,6 +397,7 @@ const fn shutdown_reason(status: ExitStatus) -> &'static str {
         ExitStatus::Usage => "usage",
         ExitStatus::Authentication => "relogin_limit",
         ExitStatus::Network => "network",
+        ExitStatus::Config => "config",
     }
 }
 
@@ -283,7 +411,7 @@ fn log_shutdown(shared: &Shared, reason: &str) {
 }
 
 /// Return the cycle interval, kept positive for a directly built daemon.
-fn interval_from(config: &DaemonConfig) -> Duration {
+fn interval_from(config: &Config) -> Duration {
     let secs = u64::try_from(config.daemon.interval_secs).unwrap_or(MIN_INTERVAL_SECS);
     Duration::from_secs(secs.max(MIN_INTERVAL_SECS))
 }
@@ -640,14 +768,19 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         PreparedOutcome::Ready(prepared) => *prepared,
         PreparedOutcome::Exit(status) => return Ok(status),
     };
-    let transport = match ReqwestTransport::new() {
+    // Install the subscriber only after the configuration loads, so a config
+    // error goes to stderr where launchd and systemd capture it.
+    logging::install(&prepared.config, context.env);
+    if let StartupVerdict::Exit(status) =
+        check_startup(&prepared, context.env, context.stderr).await?
+    {
+        return Ok(status);
+    }
+    let transport = match build_transport(&prepared.config) {
         Ok(transport) => transport,
         Err(error) => {
-            writeln!(
-                context.stderr,
-                "error: cannot reach a usable modem: {error}"
-            )?;
-            return Ok(ExitStatus::Network);
+            writeln!(context.stderr, "error: {error}")?;
+            return Ok(ExitStatus::Config);
         }
     };
     let settings = client_config(&prepared.config, prepared.password.expose_secret());
@@ -655,9 +788,9 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         &settings,
         &prepared.config,
         interval_from(&prepared.config),
-        resolve_log_file(cli, context.env).as_deref(),
+        resolve_log_file(&prepared.config, context.env).as_deref(),
     );
-    let socket_path = prepared.config.control.socket_path.clone();
+    let socket_path = PathBuf::from(&prepared.config.control.socket_path);
     let client = Client::new(transport, settings, RandNonceSource);
     let (shutdown, _receiver) = watch::channel(false);
     // Hold one receiver from the first moment, so a signal that arrives before

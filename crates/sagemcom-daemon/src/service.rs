@@ -20,8 +20,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sagemcom_config::paths::Platform;
+
 use crate::cli::ExitStatus;
-use crate::config::{self, Platform};
+use crate::config;
 
 /// Set the `LaunchAgent` label and the systemd instance name.
 const LABEL: &str = "ca.buckaway.sagemcom-daemon";
@@ -33,11 +35,6 @@ const PLIST_FILE: &str = "ca.buckaway.sagemcom-daemon.plist";
 const UNIT_TEMPLATE: &str = "sagemcom-daemon.service.in";
 /// Set the installed systemd unit file name.
 const UNIT_FILE: &str = "sagemcom-daemon.service";
-/// Set the environment variable that overrides the daemon binary path.
-const BINARY_ENV: &str = "SAGEMCOM_DAEMON_BINARY";
-/// Set the app-bundle executable path relative to the binary directory.
-const BUNDLE_BINARY: &str =
-    "../libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon";
 /// Set the systemd instance name that `start` passes to `systemctl`.
 const SYSTEMD_SERVICE: &str = "sagemcom-daemon";
 /// Set the data directories that Linux searches when `$XDG_DATA_DIRS` is unset.
@@ -46,9 +43,9 @@ const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 const LINUX_ENABLE: &str =
     "systemctl --user daemon-reload && systemctl --user enable --now sagemcom-daemon";
 /// Set the config suffix that the home default uses.
-const HOME_CONFIG_SUFFIX: &str = ".config/sagemcom/daemon.toml";
+const HOME_CONFIG_SUFFIX: &str = ".config/sagemcom/config.toml";
 /// Set the home config form that the systemd unit uses.
-const LINUX_CONFIG_PATH: &str = "%h/.config/sagemcom/daemon.toml";
+const LINUX_CONFIG_PATH: &str = "%h/.config/sagemcom/config.toml";
 /// Set the mode of the written service file.
 const FILE_MODE: u32 = 0o644;
 
@@ -242,53 +239,17 @@ pub fn install(
     Ok(InstallReport { target, enable })
 }
 
-/// Return the daemon binary that the service file should run.
-///
-/// `$SAGEMCOM_DAEMON_BINARY` wins when it is set and non-empty. Otherwise the
-/// app bundle beside the running binary wins when its executable exists, so
-/// macOS records a Local Network grant against a bundle identity. A source
-/// build without the bundle runs the running binary itself. The returned path
-/// is not canonicalized; [`install`] canonicalizes a binary that exists.
-#[must_use]
-pub(crate) fn resolve_daemon_binary(exe: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(path) = env(BINARY_ENV).filter(|value| !value.is_empty()) {
-        return PathBuf::from(path);
-    }
-    if let Some(parent) = exe.parent() {
-        let candidate = parent.join(BUNDLE_BINARY);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    exe.to_path_buf()
-}
-
 /// Return the app bundle that holds the resolved daemon binary.
 ///
-/// The function resolves the binary with [`resolve_daemon_binary`] and then
-/// reads the bundle from a binary at `<bundle>.app/Contents/MacOS/<name>`. A
-/// source build returns `None`.
+/// The function resolves the binary with the shared
+/// [`sagemcom_config::paths::resolve_daemon_binary`] and then reads the bundle
+/// from a binary at `<bundle>.app/Contents/MacOS/<name>`. A source build
+/// returns `None`.
 #[must_use]
 pub(crate) fn resolve_bundle(exe: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let bundle = bundle_root(&resolve_daemon_binary(exe, env))?;
+    let binary = sagemcom_config::paths::resolve_daemon_binary(exe, env);
+    let bundle = sagemcom_config::paths::bundle_root(&binary)?;
     Some(bundle.canonicalize().unwrap_or(bundle))
-}
-
-/// Return the `.app` ancestor of a binary under `Contents/MacOS`.
-fn bundle_root(binary: &Path) -> Option<PathBuf> {
-    let macos = binary.parent()?;
-    if macos.file_name()?.to_str()? != "MacOS" {
-        return None;
-    }
-    let contents = macos.parent()?;
-    if contents.file_name()?.to_str()? != "Contents" {
-        return None;
-    }
-    let bundle = contents.parent()?;
-    if bundle.extension()?.to_str()? != "app" {
-        return None;
-    }
-    Some(bundle.to_path_buf())
 }
 
 /// Stop the platform service, remove the user service file, then reload.

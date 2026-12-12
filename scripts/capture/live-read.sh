@@ -4,17 +4,19 @@
 #
 # Operator procedure:
 #   1. Build the CLI: `cargo build --locked` or `cargo build --release`.
-#   2. Put a rotated test password in SAGEMCOM_PASSWORD (or SAGEMCOM_PW).
+#   2. Create the one config file and set a rotated test password:
+#      `sagemcom config init` and `sagemcom config set modem.password --stdin`.
 #   3. Keep the default non-secret XPath, or pass another non-secret one.
 #   4. Run this script from the repo root.
 #   5. Commit the redacted transcript under docs/captures/.
 #
-# The script logs in (SHA512) and reads the firmware/software XPath, the
-# requested XPath and the WAN XPath. It never prints the password, an auth key,
-# the login user or an IP address in the transcript. It only reads values; it
-# never issues a reboot or a write. `--dry-run` prints the commands and sends
-# nothing. Agents must not run the live mode; the operator runs it
-# (`PARITY.md` §5.4-§5.7).
+# The script reads $XDG_CONFIG_HOME/sagemcom/config.toml (else
+# ~/.config/sagemcom/config.toml) through the binary for modem.host,
+# modem.user and modem.password; --host and --user override them for one run.
+# It never prints the password, an auth key, the login user or an IP address
+# in the transcript. It only reads values; it never issues a reboot or a
+# write. `--dry-run` prints the commands and sends nothing. Agents must not
+# run the live mode; the operator runs it (`PARITY.md` §5.4-§5.7).
 #
 # The defaults target a Sagemcom F@st 5689 on firmware 2.14.1. XMO resolves an
 # alias predicate as [Alias="..."] (no @), and the leaf set is firmware-specific
@@ -24,8 +26,8 @@
 # Usage: live-read.sh [options]
 #
 # Options:
-#   --host URL           Set the modem URL (default http://192.168.1.1).
-#   --user NAME          Set the login user (default admin).
+#   --host URL           Set the modem URL (default: config.toml modem.host).
+#   --user NAME          Set the login user (default: config.toml modem.user).
 #   --xpath PATH         Set the non-secret read path
 #                        (default Device/DeviceInfo/ModelName).
 #   --wan-xpath PATH      Set the WAN path
@@ -92,8 +94,8 @@ Capture one redacted live-read transcript. The operator runs the live mode;
 agents run --help, --dry-run and --selftest only.
 
 Options:
-  --host URL            Set the modem URL (default http://192.168.1.1).
-  --user NAME           Set the login user (default admin).
+  --host URL            Set the modem URL (default: config.toml modem.host).
+  --user NAME           Set the login user (default: config.toml modem.user).
   --xpath PATH          Set the non-secret read path
                         (default Device/DeviceInfo/ModelName).
   --wan-xpath PATH      Set the WAN path
@@ -110,9 +112,16 @@ Defaults target a Sagemcom F@st 5689 on firmware 2.14.1. XMO resolves an alias
 predicate as [Alias="..."] (no @), and the leaf set is firmware-specific (that
 DeviceInfo has no plain SerialNumber), so use --xpath/--wan-xpath to override.
 
+Configuration:
+  The script reads \$XDG_CONFIG_HOME/sagemcom/config.toml (else
+  ~/.config/sagemcom/config.toml) through the binary. Create it with
+  \`sagemcom config init\`, then set modem.host, modem.user and
+  \`modem.password\` with \`sagemcom config set\`.
+
 Environment:
-  SAGEMCOM_PASSWORD     Set the login password (or use SAGEMCOM_PW).
-                        The live mode refuses to run without one.
+  SAGEMCOM_PASSWORD     Optional: replace an exact echo of this value (or of
+                        SAGEMCOM_PW) with *** in the transcript. The login
+                        password itself comes from config.toml.
 
 The transcript redacts every string value whose key ends with password,
 passphrase, secret, presharedkey, wepkey, pin or token, plus any 128-hex
@@ -320,7 +329,7 @@ redact_transcript() {
 }
 
 #######################################
-# Print one command with a redacted password.
+# Print one command; the password is never on the command line.
 # Arguments:
 #   Label, then the command and its arguments
 # Outputs:
@@ -331,7 +340,8 @@ print_command() {
   local arg
   shift
   printf '[dry-run] %s\n' "${label}"
-  printf '  SAGEMCOM_PASSWORD=<redacted>'
+  printf '  %q' "$1"
+  shift
   for arg in "$@"; do
     printf ' %q' "${arg}"
   done
@@ -423,6 +433,26 @@ resolve_binary() {
 }
 
 #######################################
+# Read one value from config.toml through the binary.
+# Arguments:
+#   Binary path, dotted key
+# Outputs:
+#   Writes the value to stdout
+# Returns:
+#   0 on success, 1 when the file cannot be read
+#######################################
+config_value() {
+  local bin="$1"
+  local key="$2"
+  local value
+  if ! value="$("${bin}" config get "${key}")"; then
+    err "cannot read ${key} from config.toml; run 'sagemcom config doctor'"
+    return 1
+  fi
+  printf '%s' "${value}"
+}
+
+#######################################
 # Print the commands for a dry run.
 # Globals:
 #   host, user, xpath, wan_xpath, firmware_xpath, out
@@ -433,13 +463,17 @@ resolve_binary() {
 #######################################
 show_dry_run() {
   local bin="$1"
+  local -a base=("${bin}")
+  if [[ -n "${host}" ]]; then base+=(--host "${host}"); fi
+  if [[ -n "${user}" ]]; then base+=(--user "${user}"); fi
   printf 'dry-run: no network call; the binary is not invoked\n'
+  printf 'password: <redacted> (config.toml)\n'
   print_command 'step 1: login (SHA512) + firmware/software read' \
-    "${bin}" --host "${host}" --user "${user}" get "${firmware_xpath}"
+    "${base[@]}" get "${firmware_xpath}"
   print_command 'step 2: login (SHA512) + requested xpath read' \
-    "${bin}" --host "${host}" --user "${user}" get "${xpath}"
+    "${base[@]}" get "${xpath}"
   print_command 'step 3: login (SHA512) + WAN xpath read' \
-    "${bin}" --host "${host}" --user "${user}" get "${wan_xpath}"
+    "${base[@]}" get "${wan_xpath}"
   printf 'dry-run: transcript would be written to %s\n' "${out}"
 }
 
@@ -448,20 +482,23 @@ show_dry_run() {
 # Globals:
 #   host, user, xpath, wan_xpath, firmware_xpath, out, WORK_DIR
 # Arguments:
-#   Binary path, password
+#   Binary path
 # Returns:
 #   0 when every step succeeds, 1 otherwise
 #######################################
 run_live() {
   local bin="$1"
-  local pw="$2"
   local transcript status i overall
   local out_file err_file stdout stderr cmd_text
   local -a labels=()
   local -a xpaths=()
+  local -a base=("${bin}")
+  local -a cmd=()
 
   labels=('firmware/software version' 'requested xpath' 'WAN xpath')
   xpaths=("${firmware_xpath}" "${xpath}" "${wan_xpath}")
+  if [[ -n "${host}" ]]; then base+=(--host "${host}"); fi
+  if [[ -n "${user}" ]]; then base+=(--user "${user}"); fi
 
   if ! WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/live-read.XXXXXX")"; then
     err 'cannot create a temporary directory'
@@ -473,9 +510,10 @@ oracle pins (docs/PINS.md):
   python-sagemcom-api ${ORACLE_API_PIN}
   saltrouter-cli ${ORACLE_CLI_PIN}
 run (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)
-host: ${host}
-user: ${user}
+host: ${host:-<from config.toml>}
+user: ${user:-<from config.toml>}
 binary: ${bin}
+password: <redacted> (config.toml)
 note: each step runs logIn (SHA512) then getValue.
 "
   overall=0
@@ -483,9 +521,8 @@ note: each step runs logIn (SHA512) then getValue.
     out_file="${WORK_DIR}/out.${i}"
     err_file="${WORK_DIR}/err.${i}"
     status=0
-    if SAGEMCOM_PASSWORD="${pw}" "${bin}" --host "${host}" \
-      --user "${user}" get "${xpaths[$i]}" \
-      >"${out_file}" 2>"${err_file}"; then
+    cmd=("${base[@]}" get "${xpaths[$i]}")
+    if "${cmd[@]}" >"${out_file}" 2>"${err_file}"; then
       status=0
     else
       status=$?
@@ -507,12 +544,11 @@ note: each step runs logIn (SHA512) then getValue.
     if ! stderr="$(redact_text "${stderr}")"; then
       return 1
     fi
-    cmd_text="$(format_command "${bin}" --host "${host}" \
-      --user "${user}" get "${xpaths[$i]}")"
+    cmd_text="$(format_command "${cmd[@]}")"
     transcript="${transcript}
 step $((i + 1)): ${labels[$i]}
 xpath: ${xpaths[$i]}
-command: SAGEMCOM_PASSWORD=<redacted> ${cmd_text}
+command: ${cmd_text}
 exit status: ${status}
 stdout:
 ${stdout}
@@ -683,6 +719,14 @@ run_selftest() {
     '--dry-run drops the SerialNumber default'; then
     failures=$((failures + 1))
   fi
+  if ! selftest_contains "${output}" 'config.toml' \
+    '--dry-run names the config file'; then
+    failures=$((failures + 1))
+  fi
+  if ! selftest_not_contains "${output}" 'SAGEMCOM_PASSWORD' \
+    '--dry-run reads no password from the environment'; then
+    failures=$((failures + 1))
+  fi
 
   status=0
   if "${SCRIPT_PATH}" --dry-run --binary /nonexistent/sagemcom \
@@ -693,32 +737,6 @@ run_selftest() {
   fi
   if ! selftest_status "${status}" \
     '--dry-run works with a missing binary'; then
-    failures=$((failures + 1))
-  fi
-
-  rm -f "${tmp_dir}/invoked"
-  status=0
-  if env -u SAGEMCOM_PASSWORD -u SAGEMCOM_PW "${SCRIPT_PATH}" \
-    --binary "${fake}" >"${tmp_dir}/nopw.out" 2>&1; then
-    status=0
-  else
-    status=$?
-  fi
-  if (( status == 0 )); then
-    printf 'FAIL: missing password exits non-zero\n' >&2
-    failures=$((failures + 1))
-  else
-    printf 'ok: missing password exits non-zero\n'
-  fi
-  output="$(<"${tmp_dir}/nopw.out")"
-  if ! selftest_contains "${output}" 'SAGEMCOM_PASSWORD' \
-    'missing password names the variable'; then
-    failures=$((failures + 1))
-  fi
-  if [[ ! -e "${tmp_dir}/invoked" ]]; then
-    printf 'ok: missing password does not invoke the binary\n'
-  else
-    printf 'FAIL: missing password invoked the binary\n' >&2
     failures=$((failures + 1))
   fi
 
@@ -792,15 +810,16 @@ token=_XMO_UNDEFINED_WRITE_ONLY_"
   fi
 
   # Addresses and the login user: a device whose password equals the user name
-  # must not leak either, and a WAN payload carries public addresses.
-  sample='{"IPv4Addresses":[{"IPAddress":"192.168.1.10"}'
-  sample="${sample}"',"IPGateway":"192.168.2.1"}'
+  # must not leak either, and a WAN payload carries public addresses. The
+  # values are documentation ranges (RFC 5737), never a real LAN.
+  sample='{"IPv4Addresses":[{"IPAddress":"192.0.2.10"}'
+  sample="${sample}"',"IPGateway":"198.51.100.1"}'
   sample="${sample}"',"IPv6Addresses":[{"IPAddress":"2001:db8::1"}'
   sample="${sample}"',{"IPAddress":"fe80::1"}]}'
   sample="${sample}
 user: admin
-host: http://192.168.1.1
-command: sagemcom --host http://192.168.1.1 --user admin get X
+host: http://192.0.2.1
+command: sagemcom --host http://192.0.2.1 --user admin get X
 run (UTC): 2026-12-06T21:01:25Z
 lifetime: 2026-12-12T15:34:19-0500
 version: 2.14.1
@@ -815,7 +834,7 @@ pin: v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1"
       'transcript masks the host IPv4 address'; then
       failures=$((failures + 1))
     fi
-    if ! selftest_not_contains "${redacted}" '192.168.1.10' \
+    if ! selftest_not_contains "${redacted}" '192.0.2.10' \
       'transcript removes an IPv4 address'; then
       failures=$((failures + 1))
     fi
@@ -867,7 +886,7 @@ pin: v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1"
 
   redacted=''
   if ! redacted="$(SAGEMCOM_PASSWORD='' SAGEMCOM_PW='' redact_text \
-    '"IPAddress":"10.133.18.145","IPGateway":"10.133.0.1"')"; then
+    '"IPAddress":"198.51.100.145","IPGateway":"198.51.100.1"')"; then
     printf 'FAIL: value address redaction function\n' >&2
     failures=$((failures + 1))
   else
@@ -875,7 +894,7 @@ pin: v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1"
       'value redaction masks an IPv4 address'; then
       failures=$((failures + 1))
     fi
-    if ! selftest_not_contains "${redacted}" '10.133.18.145' \
+    if ! selftest_not_contains "${redacted}" '198.51.100.145' \
       'value redaction removes an IPv4 address'; then
       failures=$((failures + 1))
     fi
@@ -898,8 +917,8 @@ pin: v1.6.0 @ 3759c4c7c9d17a7d104587655f59173128aa16d1"
 #   0 on success, 1 on a runtime failure, 2 on a usage error
 #######################################
 main() {
-  local host='http://192.168.1.1'
-  local user='admin'
+  local host=''
+  local user=''
   local xpath="${DEFAULT_XPATH}"
   local wan_xpath="${DEFAULT_WAN_XPATH}"
   local firmware_xpath="${DEFAULT_FIRMWARE_XPATH}"
@@ -907,7 +926,7 @@ main() {
   local binary=''
   local do_dry_run=false
   local do_selftest=false
-  local pw bin
+  local bin
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1003,15 +1022,16 @@ main() {
     return 0
   fi
 
-  pw="${SAGEMCOM_PASSWORD:-${SAGEMCOM_PW:-}}"
-  if [[ -z "${pw}" ]]; then
-    err 'no password: set SAGEMCOM_PASSWORD (or SAGEMCOM_PW); refusing to run'
-    return 1
-  fi
   if ! bin="$(resolve_binary "${binary}")"; then
     return 1
   fi
-  if ! run_live "${bin}" "${pw}"; then
+  if [[ -z "${host}" ]]; then
+    host="$(config_value "${bin}" modem.host)" || return 1
+  fi
+  if [[ -z "${user}" ]]; then
+    user="$(config_value "${bin}" modem.user)" || return 1
+  fi
+  if ! run_live "${bin}"; then
     return 1
   fi
   return 0

@@ -14,26 +14,8 @@ use sagemcom_api::{
 use serde_json::{Value, json};
 
 use crate::cache::{self, CacheIdentity, CachedSession, SessionCache};
-use crate::config::{self, ConfigFlags, HiddenPassword, LayeredSources, ResolvedConfig};
+use crate::config::{self, ConfigFlags, ResolvedConfig};
 use crate::output::{self, OutputOptions};
-
-/// Set the timeout that applies when `--timeout` is absent.
-const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
-
-/// Set the fallback for a hand-built [`GlobalArgs`] with an invalid timeout.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Set the minimum request spacing that applies when the flag is absent.
-///
-/// This mirrors [`sagemcom_api::DEFAULT_MIN_REQUEST_INTERVAL`]; a unit test
-/// pins the two values together.
-const DEFAULT_MIN_REQUEST_INTERVAL_MS: u64 = 500;
-
-/// Set the longest request spacing that the flag accepts.
-///
-/// The ceiling matches the daemon schema's `daemon.api_min_interval_ms` bound,
-/// so a huge value cannot overflow the pacer's sleep.
-const MAX_MIN_REQUEST_INTERVAL_MS: u64 = 86_400_000;
 
 /// Select one output format.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize)]
@@ -75,24 +57,6 @@ pub enum LedsMode {
     On,
     /// Turn the LEDs off, which enables power saving.
     Off,
-}
-
-/// Parse one positive, finite number of seconds.
-fn parse_timeout(value: &str) -> Result<f64, String> {
-    let seconds: f64 = value
-        .parse()
-        .map_err(|_| format!("`{value}` is not a number of seconds"))?;
-    if !seconds.is_finite() || seconds <= 0.0 {
-        return Err(format!(
-            "the timeout must be a positive finite number of seconds, got `{value}`"
-        ));
-    }
-    if Duration::try_from_secs_f64(seconds).is_err() {
-        return Err(format!(
-            "the timeout is too large to represent, got `{value}`"
-        ));
-    }
-    Ok(seconds)
 }
 
 /// Hold one secret command-line value so `Debug` never prints it.
@@ -428,17 +392,16 @@ pub enum Command {
     /// Inspect and control the local daemon.
     #[command(about = "Inspect and control the local daemon over its Unix socket.")]
     Daemon {
-        /// Set the daemon Unix socket path.
-        #[arg(
-            long,
-            value_name = "PATH",
-            global = true,
-            help = "Set the daemon Unix socket path."
-        )]
-        socket: Option<PathBuf>,
         /// Select one daemon command.
         #[command(subcommand)]
         command: DaemonCommand,
+    },
+    /// Create, inspect and change the one configuration file.
+    #[command(about = "Create, inspect and change the one configuration file.")]
+    Config {
+        /// Select one configuration command.
+        #[command(subcommand)]
+        command: ConfigCommand,
     },
 }
 
@@ -464,26 +427,83 @@ pub enum DaemonCommand {
     /// Stop the daemon.
     #[command(about = "Stop the daemon and wait for its socket to disappear.")]
     Stop,
+    /// Ask the daemon to re-read the configuration file.
+    #[command(about = "Ask the daemon to re-read the configuration file.")]
+    Reload,
+}
+
+/// Select one configuration command.
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Write the complete configuration template.
+    #[command(about = "Write the complete configuration template.")]
+    Init {
+        /// Overwrite an existing configuration file.
+        #[arg(long, help = "Overwrite an existing configuration file.")]
+        force: bool,
+    },
+    /// Print the resolved configuration path.
+    #[command(about = "Print the resolved configuration path.")]
+    Path,
+    /// Print every configuration key and its value.
+    #[command(about = "Print every configuration key and its value.")]
+    List,
+    /// Print one configuration value.
+    #[command(about = "Print one configuration value by its dotted key.")]
+    Get {
+        /// Set the dotted `section.field` key.
+        #[arg(value_name = "KEY", help = "Set the dotted section.field key.")]
+        key: String,
+    },
+    /// Change one configuration value and save the file.
+    #[command(about = "Change one configuration value and save the file.")]
+    Set {
+        /// Set the dotted `section.field` key.
+        #[arg(value_name = "KEY", help = "Set the dotted section.field key.")]
+        key: String,
+        /// Set the value. Omit it when `--stdin` supplies the value.
+        #[arg(value_name = "VALUE", help = "Set the value; use --stdin to read it.")]
+        value: Option<String>,
+        /// Read the value from standard input.
+        #[arg(
+            long,
+            conflicts_with = "value",
+            help = "Read the value from standard input and trim one trailing newline."
+        )]
+        stdin: bool,
+    },
+    /// Migrate the old `cli.toml` and `daemon.toml`.
+    #[command(about = "Migrate the old cli.toml and daemon.toml onto config.toml.")]
+    Migrate {
+        /// Set the directory that holds the old files.
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Set the directory that holds cli.toml and daemon.toml; default is the config directory."
+        )]
+        from: Option<PathBuf>,
+        /// Overwrite an existing configuration file.
+        #[arg(long, help = "Overwrite an existing configuration file.")]
+        force: bool,
+        /// Read the password from this environment file.
+        #[arg(
+            long = "import-env-file",
+            value_name = "PATH",
+            help = "Read SAGEMCOM_PASSWORD or a related name from PATH for modem.password."
+        )]
+        import_env_file: Option<PathBuf>,
+    },
+    /// Run the configuration checklist.
+    #[command(about = "Check the configuration file, its modes and the daemon socket.")]
+    Doctor,
 }
 
 /// Select one daemon configuration command.
 #[derive(Debug, Subcommand)]
 pub enum DaemonConfigCommand {
-    /// Return the effective daemon configuration.
-    #[command(about = "Return the effective daemon configuration.")]
+    /// Return the redacted effective daemon configuration.
+    #[command(about = "Return the redacted effective daemon configuration.")]
     Show,
-    /// Change one or more daemon configuration values in one request.
-    #[command(about = "Change one or more daemon configuration values in one request.")]
-    Set {
-        /// Set one or more `KEY VALUE` pairs.
-        #[arg(
-            required = true,
-            num_args = 2..,
-            value_name = "KEY VALUE",
-            help = "Set one or more KEY VALUE pairs, so a pair that validates together is sent in one request."
-        )]
-        pairs: Vec<String>,
-    },
 }
 
 /// Select one host command.
@@ -551,11 +571,16 @@ pub enum WifiCommand {
         #[arg(long, value_name = "SSID", help = "Set the new network name.")]
         ssid: Option<String>,
         /// Set the new WPA passphrase.
-        #[arg(long, value_name = "PASSPHRASE", help = "Set the new WPA passphrase.")]
+        #[arg(
+            id = "wifi_password",
+            long = "password",
+            value_name = "PASSPHRASE",
+            help = "Set the new WPA passphrase."
+        )]
         password: Option<HiddenValue>,
         /// Hold the blocker for the root `--password` global.
         #[arg(
-            id = "gui_password",
+            id = "password",
             long = "gui-password",
             value_name = "PASSWORD",
             hide = true,
@@ -991,11 +1016,16 @@ pub enum DdnsCommand {
         #[arg(long, value_name = "NAME", help = "Set the user name.")]
         username: Option<String>,
         /// Set the password.
-        #[arg(long, value_name = "PASSWORD", help = "Set the password.")]
+        #[arg(
+            id = "ddns_password",
+            long = "password",
+            value_name = "PASSWORD",
+            help = "Set the password."
+        )]
         password: Option<HiddenValue>,
         /// Hold the blocker for the root `--password` global.
         #[arg(
-            id = "gui_password",
+            id = "password",
             long = "gui-password",
             value_name = "PASSWORD",
             hide = true,
@@ -1196,7 +1226,7 @@ fn parse_proto(raw: &str) -> Result<String, String> {
     clippy::struct_excessive_bools,
     reason = "the root flags mirror the oracle options and stay flat for `--help`"
 )]
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct GlobalArgs {
     /// Set the modem host or URL.
     #[arg(long, value_name = "ADDRESS", global = true)]
@@ -1207,9 +1237,9 @@ pub struct GlobalArgs {
     pub user: Option<String>,
 
     /// Set the GUI password. The value is visible in the process list. Prefer
-    /// an environment variable or a .env file.
+    /// `sagemcom config set modem.password --stdin`.
     #[arg(
-        id = "gui_password",
+        id = "password",
         long = "password",
         short = 'p',
         value_name = "PASSWORD",
@@ -1220,18 +1250,6 @@ pub struct GlobalArgs {
     /// Read settings from this TOML file.
     #[arg(long, value_name = "PATH", global = true)]
     pub config: Option<PathBuf>,
-
-    /// Read secrets from this .env file.
-    #[arg(long, value_name = "PATH", global = true)]
-    pub env_file: Option<PathBuf>,
-
-    /// Trust the certificate authority in this PEM file.
-    #[arg(long, value_name = "PATH", global = true)]
-    pub ca_cert: Option<PathBuf>,
-
-    /// Disable TLS certificate verification.
-    #[arg(long, global = true)]
-    pub insecure: bool,
 
     /// Set the output format.
     #[arg(short = 'o', long, value_name = "FORMAT", global = true)]
@@ -1261,54 +1279,9 @@ pub struct GlobalArgs {
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
 
-    /// Set the HTTP timeout in seconds.
-    #[arg(
-        long,
-        value_name = "SECONDS",
-        default_value_t = DEFAULT_TIMEOUT_SECS,
-        value_parser = parse_timeout,
-        global = true
-    )]
-    pub timeout: f64,
-
-    /// Set the minimum spacing between modem API requests in milliseconds.
-    ///
-    /// The limit applies to every request, including retries. `0` disables it.
-    #[arg(
-        long,
-        value_name = "MILLISECONDS",
-        default_value_t = DEFAULT_MIN_REQUEST_INTERVAL_MS,
-        global = true
-    )]
-    pub min_request_interval_ms: u64,
-
     /// Do not reuse the cached modem session.
     #[arg(long, global = true)]
     pub no_cache: bool,
-}
-
-impl Default for GlobalArgs {
-    fn default() -> Self {
-        Self {
-            host: None,
-            user: None,
-            password: None,
-            config: None,
-            env_file: None,
-            ca_cert: None,
-            insecure: false,
-            output: None,
-            fields: None,
-            where_: Vec::new(),
-            limit: None,
-            show_secrets: false,
-            dry_run: false,
-            yes: false,
-            timeout: DEFAULT_TIMEOUT_SECS,
-            min_request_interval_ms: DEFAULT_MIN_REQUEST_INTERVAL_MS,
-            no_cache: false,
-        }
-    }
 }
 
 impl fmt::Debug for GlobalArgs {
@@ -1317,14 +1290,8 @@ impl fmt::Debug for GlobalArgs {
             .debug_struct("GlobalArgs")
             .field("host", &self.host)
             .field("user", &self.user)
-            .field(
-                "password",
-                &HiddenPassword(self.password.as_ref().map(HiddenValue::expose)),
-            )
+            .field("password", &self.password.as_ref().map(|_value| "***"))
             .field("config", &self.config)
-            .field("env_file", &self.env_file)
-            .field("ca_cert", &self.ca_cert)
-            .field("insecure", &self.insecure)
             .field("output", &self.output)
             .field("fields", &self.fields)
             .field("where_", &self.where_)
@@ -1332,18 +1299,17 @@ impl fmt::Debug for GlobalArgs {
             .field("show_secrets", &self.show_secrets)
             .field("dry_run", &self.dry_run)
             .field("yes", &self.yes)
-            .field("timeout", &self.timeout)
-            .field("min_request_interval_ms", &self.min_request_interval_ms)
             .field("no_cache", &self.no_cache)
             .finish()
     }
 }
 
 impl GlobalArgs {
-    /// Collect the credential flags for the configuration resolver.
+    /// Collect the flags for the configuration resolver.
     #[must_use]
     pub fn config_flags(&self) -> ConfigFlags {
         ConfigFlags {
+            config: self.config.clone(),
             host: self.host.clone(),
             user: self.user.clone(),
             password: self
@@ -1351,34 +1317,7 @@ impl GlobalArgs {
                 .as_ref()
                 .map(|value| value.expose().to_owned()),
             output: self.output,
-            ca_cert: self.ca_cert.clone(),
-            insecure: self.insecure,
         }
-    }
-
-    /// Return the HTTP timeout as a duration.
-    ///
-    /// The value parser rejects a non-finite or non-positive value, so the
-    /// fallback only covers a [`GlobalArgs`] built by code without the parser.
-    #[must_use]
-    pub fn duration(&self) -> Duration {
-        match Duration::try_from_secs_f64(self.timeout) {
-            Ok(duration) if !duration.is_zero() => duration,
-            _ => DEFAULT_TIMEOUT,
-        }
-    }
-
-    /// Return the minimum spacing between two modem API requests.
-    ///
-    /// The value clamps to [`MAX_MIN_REQUEST_INTERVAL_MS`], the same one-day
-    /// bound that the daemon schema enforces, so an enormous flag cannot
-    /// overflow the pacer's sleep.
-    #[must_use]
-    pub fn min_request_interval(&self) -> Duration {
-        Duration::from_millis(
-            self.min_request_interval_ms
-                .min(MAX_MIN_REQUEST_INTERVAL_MS),
-        )
     }
 }
 
@@ -1388,6 +1327,9 @@ pub enum CliError {
     /// Report that the caller used the command line incorrectly.
     #[error("{0}")]
     Usage(String),
+    /// Report that the configuration cannot be loaded or validated.
+    #[error("{0}")]
+    Config(String),
     /// Report a failure returned by the modem API.
     #[error(transparent)]
     Api(#[from] ApiError),
@@ -1423,9 +1365,9 @@ impl CliError {
     }
 }
 
-/// Report a run without any password (`cli.py:115-117`).
-const NO_PASSWORD: &str =
-    "no password: set SALTROUTER_PASSWORD (or SALTROUTER_PW), a .env file, or --password";
+/// Report a run without any password.
+const NO_PASSWORD: &str = "no password: run `sagemcom config set modem.password --stdin`, check \
+                           `modem.password` in the config file, or pass --password";
 
 /// Hold the rendered result of one command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1434,6 +1376,8 @@ pub struct RunOutput {
     pub text: String,
     /// Hold the warnings to write to standard error first.
     pub warnings: Vec<String>,
+    /// Set the process exit code that this output reports.
+    pub exit_code: u8,
 }
 
 /// Run the parsed command and return its rendered output.
@@ -1445,14 +1389,20 @@ pub struct RunOutput {
 /// available, or the modem request fails.
 pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
     let Cli { global, command } = cli;
-    let resolved = resolve_config(&global)?;
-    let options = output_options(&global, &resolved)?;
-    let context = RunContext {
-        global: &global,
-        resolved: &resolved,
-        options: &options,
-    };
-    execute(&context, command).await
+    match command {
+        // The configuration group must run before a configuration file exists.
+        Command::Config { command } => crate::commands::config::run(&global, command).await,
+        command => {
+            let resolved = resolve_config(&global)?;
+            let options = output_options(&global, &resolved)?;
+            let context = RunContext {
+                global: &global,
+                resolved: &resolved,
+                options: &options,
+            };
+            execute(&context, command).await
+        }
+    }
 }
 
 /// Hold the settings that every command shares.
@@ -1528,29 +1478,19 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Ddns { command } => run_ddns_command(context, command).await,
         Command::Diag { command } => run_diag_command(context, command).await,
         Command::System { command } => run_system_command(context, command).await,
-        Command::Daemon { socket, command } => match command {
-            DaemonCommand::Status => {
-                crate::commands::run_daemon_status(context, socket.as_deref()).await
-            }
+        Command::Daemon { command } => match command {
+            DaemonCommand::Status => crate::commands::run_daemon_status(context).await,
             DaemonCommand::Config { command } => match command {
-                DaemonConfigCommand::Show => {
-                    crate::commands::run_daemon_config_show(context, socket.as_deref()).await
-                }
-                DaemonConfigCommand::Set { pairs } => {
-                    let set = crate::commands::DaemonSetArgs { pairs: &pairs };
-                    crate::commands::run_daemon_config_set(context, socket.as_deref(), set).await
-                }
+                DaemonConfigCommand::Show => crate::commands::run_daemon_config_show(context).await,
             },
-            DaemonCommand::CheckNow => {
-                crate::commands::run_daemon_check_now(context, socket.as_deref()).await
-            }
-            DaemonCommand::Reboot => {
-                crate::commands::run_daemon_reboot(context, socket.as_deref()).await
-            }
-            DaemonCommand::Stop => {
-                crate::commands::run_daemon_stop(context, socket.as_deref()).await
-            }
+            DaemonCommand::CheckNow => crate::commands::run_daemon_check_now(context).await,
+            DaemonCommand::Reboot => crate::commands::run_daemon_reboot(context).await,
+            DaemonCommand::Stop => crate::commands::run_daemon_stop(context).await,
+            DaemonCommand::Reload => crate::commands::run_daemon_reload(context).await,
         },
+        // `run` routes this arm before it resolves a configuration, so a
+        // configuration command still works when no file exists.
+        Command::Config { command } => crate::commands::config::run(context.global, command).await,
     }
 }
 
@@ -1895,8 +1835,7 @@ async fn run_system_command(
 
 /// Build the output options from the global flags and the resolved config.
 ///
-/// A flag wins over `cli.toml`, and `cli.toml` wins over the built-in `json`
-/// default (`DESIGN.md` §12.6).
+/// A `--output` flag wins over `output.format` for this run.
 ///
 /// # Errors
 ///
@@ -1905,12 +1844,53 @@ fn output_options(
     global: &GlobalArgs,
     resolved: &ResolvedConfig,
 ) -> Result<OutputOptions, CliError> {
+    let format = global
+        .output
+        .unwrap_or_else(|| format_from_config(resolved.config.output.format));
     Ok(OutputOptions {
-        format: global.output.or(resolved.output_format).unwrap_or_default(),
+        format,
         fields: split_fields(global.fields.as_deref()),
         where_: output::parse_where(&global.where_)?,
         limit: global.limit,
         show_secrets: global.show_secrets,
+    })
+}
+
+/// Map one configuration output format to the presentation format.
+pub(crate) fn format_from_config(format: sagemcom_config::OutputFormat) -> Format {
+    match format {
+        sagemcom_config::OutputFormat::Json => Format::Json,
+        sagemcom_config::OutputFormat::Pretty => Format::Pretty,
+        sagemcom_config::OutputFormat::Jsonl => Format::Jsonl,
+        sagemcom_config::OutputFormat::Tsv => Format::Tsv,
+        sagemcom_config::OutputFormat::Raw => Format::Raw,
+    }
+}
+
+/// Map one configuration protocol to the API mode.
+pub(crate) fn api_mode(protocol: sagemcom_config::Protocol) -> ApiMode {
+    match protocol {
+        sagemcom_config::Protocol::Legacy => ApiMode::Legacy,
+        sagemcom_config::Protocol::Rest => ApiMode::Rest,
+        sagemcom_config::Protocol::Auto => ApiMode::Auto,
+    }
+}
+
+/// Return the configured request timeout as a duration.
+///
+/// # Errors
+///
+/// Return [`CliError::Config`] when `connection.timeout_secs` cannot be
+/// represented as a duration.
+pub(crate) fn connection_timeout(
+    config: &sagemcom_config::ConnectionConfig,
+) -> Result<Duration, CliError> {
+    Duration::try_from_secs_f64(config.timeout_secs).map_err(|_| {
+        CliError::Config(format!(
+            "invalid configuration: `connection.timeout_secs` cannot be represented as a \
+             duration; run `sagemcom config set connection.timeout_secs <seconds>` (found {})",
+            config.timeout_secs
+        ))
     })
 }
 
@@ -1953,25 +1933,29 @@ pub(crate) fn build_client(
 /// # Errors
 ///
 /// Return [`CliError::Api`] with [`ApiError::Authentication`] when no password
-/// is available, or [`CliError::Usage`] when the transport cannot be built.
+/// is available, [`CliError::Usage`] when the transport cannot be built, or
+/// [`CliError::Config`] when the timeout cannot be represented.
 fn build_client_with_cache_dir(
     global: &GlobalArgs,
     resolved: &ResolvedConfig,
     cache_dir: Option<&Path>,
 ) -> Result<BuiltClient, CliError> {
-    let Some(password) = resolved.password.as_deref() else {
+    let password = resolved.config.modem.password.expose();
+    if password.is_empty() {
         return Err(CliError::Api(ApiError::Authentication(
             NO_PASSWORD.to_owned(),
         )));
-    };
+    }
+    let connection = &resolved.config.connection;
+    let ca_cert = (!connection.ca_cert.is_empty()).then_some(Path::new(&connection.ca_cert));
     let transport = build_transport(
-        resolved.ca_cert.as_deref(),
-        resolved.insecure,
-        global.duration(),
+        ca_cert,
+        !connection.verify_tls,
+        connection_timeout(connection)?,
     )?;
     let mut client = Client::new(
         transport,
-        client_config(resolved, password, global.min_request_interval()),
+        client_config(resolved, password),
         RandNonceSource,
     );
     let (cache, warning) = if global.no_cache {
@@ -1979,7 +1963,7 @@ fn build_client_with_cache_dir(
     } else if let Some(dir) = cache_dir {
         let identity = CacheIdentity {
             base_url: client.base_url(),
-            user: resolved.config.user.clone(),
+            user: resolved.config.modem.user.clone(),
             password: password.to_owned(),
         };
         match cache::open(dir, &identity) {
@@ -2000,19 +1984,17 @@ fn build_client_with_cache_dir(
 }
 
 /// Return the client configuration for one resolved run.
-fn client_config(
-    resolved: &ResolvedConfig,
-    password: &str,
-    min_request_interval: Duration,
-) -> ClientConfig {
+fn client_config(resolved: &ResolvedConfig, password: &str) -> ClientConfig {
+    let modem = &resolved.config.modem;
+    let connection = &resolved.config.connection;
     ClientConfig {
-        host: resolved.config.host.clone(),
-        user: resolved.config.user.clone(),
+        host: config::modem_address(&modem.host, modem.port),
+        user: modem.user.clone(),
         password: password.to_owned(),
-        saltrouter_compat: false,
+        saltrouter_compat: connection.saltrouter_compat,
         authentication_method: EncryptionMethod::Sha512,
-        api_mode: ApiMode::Legacy,
-        min_request_interval,
+        api_mode: api_mode(modem.protocol),
+        min_request_interval: Duration::from_millis(connection.min_request_interval_ms),
     }
 }
 
@@ -2036,7 +2018,7 @@ async fn run_login(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     let value = json!({
         "ok": true,
         "host": client.base_url(),
-        "user": context.resolved.config.user.clone(),
+        "user": context.resolved.config.modem.user.clone(),
         "session_id": state.session_id,
     });
     finish(&value, warnings, context.options)
@@ -2199,6 +2181,7 @@ pub(crate) fn finish(
     Ok(RunOutput {
         text: output::emit(value, options)?,
         warnings,
+        exit_code: 0,
     })
 }
 
@@ -2209,17 +2192,14 @@ fn now_secs() -> f64 {
         .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
-/// Resolve the settings from the global flags and the process environment.
+/// Resolve the one configuration from the global flags.
 ///
 /// # Errors
 ///
-/// Return [`CliError::Usage`] when the explicit `--config` file cannot be read
-/// or parsed.
+/// Return [`CliError::Config`] when the file cannot be loaded or validated, or
+/// [`CliError::Usage`] when `--host` is malformed.
 fn resolve_config(global: &GlobalArgs) -> Result<ResolvedConfig, CliError> {
-    config::resolve(
-        global.config_flags(),
-        &LayeredSources::from_process(global.env_file.as_deref(), global.config.as_deref()),
-    )
+    config::resolve(&global.config_flags(), &config::env_var)
 }
 
 /// Build the HTTP transport from the resolved TLS settings and the timeout.

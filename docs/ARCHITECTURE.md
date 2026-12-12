@@ -35,6 +35,8 @@ The product replaces two Python tools with one Rust workspace:
 - **`sagemcom`** — a CLI with command-level parity to `saltrouter-cli`.
 - **`sagemcom-daemon`** — a connectivity monitor that reboots the modem after sustained
   failure, and exposes a local control plane the CLI can drive.
+- **`sagemcom-config`** — the one configuration schema, its loader, validator, template,
+  atomic writer and dotted-key store, shared by both binaries.
 
 The must-have operations are **reading the modem configuration** and **rebooting the modem**.
 
@@ -43,14 +45,16 @@ In scope:
 - Full API parity with `python-sagemcom-api` v1.6.0, all four `EncryptionMethod` values,
   legacy `/cgi/json-req` and REST `/api/v1`, `ApiMode::AUTO`.
 - Full command-surface parity with `saltrouter-cli` (70 leaf commands, 10 groups), including
-  output formats, exit codes, redaction and config resolution.
+  output formats, exit codes and redaction.
+- One configuration file, `config.toml`, as the only setting source for both binaries, with
+  `sagemcom config` as its only writer.
 - A daemon ladder (link → modem → WAN → sites), cooldown, in-memory rolling reboot cap (per
   daemon lifetime), and a REST control plane over a Unix socket.
 
 Out of scope:
 
 - ICMP probes, root privileges, a root LaunchDaemon or system unit by default.
-- crates.io publication of `sagemcom-api`.
+- crates.io publication of `sagemcom-api` or `sagemcom-config`.
 - gRPC. It was investigated and rejected (ADR-005).
 - A GUI or a hosted service.
 
@@ -62,11 +66,12 @@ These are not preferences; they shape the design.
 |---|---|---|
 | C1 | **No agent may reboot the modem.** Live reboots are operator-only. | Every agent-run test mocks the reboot. The live reboot test is operator-gated, disruptive, and outside CI (`PINS.md:42-47`). The daemon, once the operator starts it, is the only automatic rebooter. |
 | C2 | The CLI↔daemon control plane is **REST (axum) over a Unix socket**. | No `.proto`, no codegen, no HTTP/2 on a local channel. Debuggable with `curl --unix-socket`. |
-| C3 | `sagemcom-api` is an **internal workspace crate**. | No crates.io metadata, no semver promise to outsiders, one repository. |
+| C3 | `sagemcom-api` and `sagemcom-config` are **internal workspace crates**. | No crates.io metadata, no semver promise to outsiders, one repository. |
 | C4 | Rust **edition 2024**, `resolver = "3"`, virtual-root workspace with members in `crates/*`. | Matches `CODINGSTANDARDS-RUST.md:162` and `:387`. |
 | C5 | Platforms: **macOS ARM only**, **Linux ARM and x86**. | No Windows code paths. Unix permissions and UDS are assumed. |
 | C6 | No `unsafe`, no `unwrap`/`expect`/panic in production code. | `#![forbid(unsafe_code)]`; errors propagate; tests may panic. |
-| C7 | Password stays in the environment or `.env`, never in a config file or log. | Config holds `host`/`user` (and `port` for the daemon) only; daemon wraps the secret in `SecretString`. |
+| C7 | **One `config.toml` is the only setting source.** | No environment variable sets a setting, and `modem.host`, `modem.user` and `modem.password` have no compiled default. A missing, loose, unknown-keyed or incomplete file stops both binaries with exit 8. `sagemcom config set` is the only way a setting changes. |
+| C8 | The password lives in that 0600 file and in `SecretString` in memory; it never reaches a log, an error message or the control plane. | `GET /v1/config` redacts it; `--password` is a documented, process-list-visible one-run exception. |
 
 ## 3. Quality attributes
 
@@ -77,7 +82,7 @@ to be measured, not yet proven.
 |---|---|---|---|
 | Functional parity | Operator runs any oracle command with the same inputs | Byte-exact where the three tier conditions hold; otherwise semantic equality | Typed models, fixture tests, oracle-exact redaction, parity tiers (`DESIGN.md` §5.6) |
 | Correctness of auth | Login against SHA512, MD5, MD5_NONCE and NONE firmware | Digest and envelope accepted on hardware or fixture | One auth module with an explicit formula per method; Kani proofs on the pure digest functions |
-| Security: secrets | Password and auth key appear in output, logs or cache | Password and auth key never in plaintext on disk or in a log | Redaction by key suffix; `SecretString` in the daemon; cache file 0600; keyed-HMAC cache name. The session id and nonce live only in the 0600 cache and the oracle-parity `login` output. |
+| Security: secrets | Password and auth key appear in output, logs or cache | Never in a log, an error message or the control plane; only the 0600 config file and an explicit `--password` hold it | One 0600 config file; redaction by key suffix; `SecretString` in the daemon; cache file 0600; keyed-HMAC cache name. The session id and nonce live only in the 0600 cache and the oracle-parity `login` output. |
 | Security: local control | Another local user tries to drive the daemon | Request refused | Socket mode 0600 plus peer-uid check where the OS exposes it |
 | Reliability: no false reboot | Local cable/Wi-Fi unplugged | No reboot, ever | Link probe gates the ladder; link-down skips the cycle and leaves the counter unchanged |
 | Reliability: bounded damage | Modem is genuinely down | At most one reboot per cooldown, at most 12 per rolling 24 h **per daemon lifetime** | Consecutive-failure counter, cooldown freeze, rolling cap (in-memory; cleared on restart) |
@@ -93,10 +98,17 @@ to be measured, not yet proven.
   daemon and to mirror the oracle's `aiohttp` behaviour. Accepted: one implementation, not two.
 - **Parity keeps legacy quirks.** String-keyed error descriptions, `humps`-style decamelize,
   and compact JSON are carried forward. Accepted: parity is the product.
-- **Three crates add manifest overhead.** Accepted: the boundary is enforced by the compiler,
-  and the user asked for a reusable API.
-- **Two config files duplicate `host`/`user`.** Accepted: the daemon is a separate package and
-  must be configurable without the CLI. The password is shared through the environment.
+- **Four crates add manifest overhead.** Accepted: the boundaries are enforced by the compiler,
+  and the user asked for a reusable API plus one shared schema.
+- **One config file is shared.** Accepted: `host`/`user`/`password` are entered once, both
+  binaries validate the same document, and a setting changes only through `sagemcom config set`.
+  The cost is that the daemon and the CLI ship together and share one schema version.
+- **A missing file is fatal.** Accepted: a fresh install must run `config init` and set the three
+  required keys before any command reaches the modem. A silent default host, user or password
+  would hide a misconfigured machine behind a plausible error.
+- **No environment override for a setting.** Accepted: a container or a second site mounts a
+  different file (`--config`) instead. One precedence order, no hidden second source, and no
+  secret in an environment block that another process can read.
 - **User-level services are not 24/7.** A LaunchAgent or `systemd --user` unit stops at logout.
   Accepted as the default; a root service is documented as the opt-in alternative.
 - **A local REST channel is not authenticated by token.** Accepted: the socket is 0600 and
@@ -118,11 +130,13 @@ Actors and external systems:
 - **Internet hosts** — the daemon's site probes (`https://www.google.com/generate_204`,
   `https://cloudflare.com/cdn-cgi/trace`, `https://example.com`).
 - **OS service manager** — `launchd` on macOS, `systemd --user` on Linux.
-- **Local filesystem** — `cli.toml`, `daemon.toml`, session cache, control socket, logs.
+- **Local filesystem** — `config.toml` (0600), session cache, control socket, the macOS
+  Local Network grant record, logs.
 
 Trust boundaries:
 
-1. **Operator ↔ CLI/daemon** — same user account. No elevation.
+1. **Operator ↔ CLI/daemon** — same user account. No elevation. Every setting comes from the
+   operator's 0600 `config.toml`; nothing is inherited from the environment.
 2. **CLI ↔ daemon** — Unix socket, mode 0600, peer uid must match.
 3. **CLI/daemon ↔ modem** — LAN HTTP by default; HTTPS verifies certificates by default.
 4. **Modem ↔ internet** — outside our control; the daemon observes it only through probes.
@@ -137,27 +151,32 @@ Trust boundaries:
 
 ```
 sagemcom-api      <- no internal dependency
-sagemcom-cli      -> sagemcom-api
-sagemcom-daemon   -> sagemcom-api
+sagemcom-config   <- no internal dependency
+sagemcom-cli      -> sagemcom-api, sagemcom-config
+sagemcom-daemon   -> sagemcom-api, sagemcom-config
 ```
 
-The two binaries never depend on each other. The only shared code is the library. If the CLI
-needs daemon behaviour, it calls the daemon's HTTP control plane, not its Rust code. This keeps
-the daemon and CLI independently deployable and keeps the library free of CLI concerns.
+The two binaries never depend on each other. Shared code is the API library and the
+configuration schema. If the CLI needs daemon behaviour, it calls the daemon's HTTP control
+plane, not its Rust code. This keeps the daemon and CLI independently deployable and keeps the
+library free of CLI concerns.
 
-Build order is `sagemcom-api` → `sagemcom-cli` → `sagemcom-daemon`. The API crate must compile
-and pass its tests before either binary starts.
+Build order is `sagemcom-api` → `sagemcom-config` → `sagemcom-cli` → `sagemcom-daemon`. The API
+and config crates must compile and pass their tests before either binary starts.
 
-### 5.2 Why three crates
+### 5.2 Why four crates
 
 - The **API crate** is the reusable unit. It has a present second consumer (the daemon), so it
   is not speculative.
+- The **config crate** is the single schema. Both binaries read the same document, so a key
+  cannot mean two things or default differently in the CLI and the daemon. It has two present
+  consumers and no dependency on either.
 - The **CLI crate** owns user-facing output and `clap`. Keeping it out of the library means the
   library never depends on terminal formatting or process exit.
 - The **daemon crate** owns scheduling, probes, policy and the control plane. Keeping it out of
   the CLI means a long-running service does not link the command tree.
 
-There is no fourth crate, no `xtask` crate and no generated crate in this phase. SIMPLECODE:
+There is no fifth crate, no `xtask` crate and no generated crate in this phase. SIMPLECODE:
 add one only when a present task needs it.
 
 ## 6. Components
@@ -189,10 +208,12 @@ usable by any Rust program.
 |---|---|
 | Commands | One `commands` module over a `clap` derive tree; all 70 leaves + 10 groups |
 | Output | `json`, `pretty`, `jsonl`, `tsv`, `raw`; redact → filter → limit → project → render |
-| Config | Flags → environment → `.env` → `cli.toml` |
+| Config | `--config`, then `$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`; one validated file |
+| Configuration commands | `sagemcom config` with `init`, `path`, `list`, `get`, `set`, `migrate` and `doctor`; `set` is the only way a setting changes |
+| Per-run overrides | `--host`, `--user`, `--password`; they never write the file |
 | Session cache | XDG cache file, mode 0600, keyed-HMAC name, no TTL |
-| Daemon client | `reqwest` over a Unix socket; `sagemcom daemon status`, `config`, `check-now`, `reboot`, `stop` |
-| Exit mapping | `0..7` per `cli.py:37` |
+| Daemon client | `reqwest` over a Unix socket; `sagemcom daemon status`, `config show`, `reload`, `check-now`, `reboot`, `stop` |
+| Exit mapping | `0..8`; 8 is a configuration failure |
 
 The CLI owns the user-facing contract. It does not implement the XMO protocol; it calls the
 library.
@@ -201,6 +222,7 @@ library.
 
 | Component | Responsibility |
 |---|---|
+| Configuration | Loads the one `config.toml` through `sagemcom-config`; startup gate, `POST /v1/reload`, never writes the file |
 | Scheduler | Ticks every `daemon.interval_secs`; runs one cycle at a time |
 | Ladder | Link gate, modem TCP probe, WAN via API, site probes |
 | Policy | Failure counter, cooldown, in-memory rolling 24 h reboot cap (cleared on restart) |
@@ -280,9 +302,10 @@ reboot ladder. The full rules are in `DESIGN.md` §10.
 
 *Source: [`architecture/fig-07-control-plane.mmd`](architecture/fig-07-control-plane.mmd).*
 
-The CLI reads `[control] socket_path` from `daemon.toml` (or `--socket`), opens a `reqwest`
-request against the Unix socket, and decodes a JSON response. The daemon never listens on TCP.
-The endpoint table is in `DESIGN.md` §11.
+The CLI reads `[control] socket_path` from the one `config.toml`, opens a `reqwest` request
+against the Unix socket, and decodes a JSON response. `sagemcom daemon reload` asks a running
+daemon to re-read that file; the daemon never writes it and never listens on TCP. The endpoint
+table is in `DESIGN.md` §11.
 
 ## 8. Deployment
 
@@ -306,7 +329,15 @@ The endpoint table is in `DESIGN.md` §11.
 - Logs: `StandardErrorPath` under `~/Library/Logs/`, mode 0600; the daemon writes its own
   rotating `~/Library/Logs/sagemcom-daemon.log` (0600).
 - Socket: `~/Library/Application Support/sagemcom/daemon.sock`, mode 0600.
-- Config: `~/.config/sagemcom/daemon.toml`.
+- Config: `~/.config/sagemcom/config.toml`.
+- Configure: `sagemcom config init`, then `sagemcom config set modem.host|modem.user|modem.password`.
+  The pkg cannot do this: its scripts run as root, `config init` refuses to run as root, and root
+  is exempt from the Local Network privacy check, so the per-user file and the grant must come
+  from the operator's account.
+- Grant record: `local-network-grant` beside the socket, mode 0600, holding `v1 <epoch>
+  <bundle-id> <bundle-path>`. The daemon refuses to start (exit 8) when the record is missing,
+  malformed, or names another bundle id or path. The record proves that `authorize` ran on this
+  machine; it cannot prove that the permission is active, because macOS exposes no API for that.
 - Install/authorize/start: `sagemcom-daemon install`, then `sagemcom-daemon authorize` (answer the
   one-time Local Network prompt), then `sagemcom-daemon start` (or
   `launchctl bootstrap gui/$UID <plist>`). Uninstall:
@@ -318,7 +349,8 @@ The endpoint table is in `DESIGN.md` §11.
 - Package: the signed apt repository on GitHub Pages (`amd64`, `arm64`, `armhf`); `install.sh` adds
   the keyring and the deb822 source.
 - Unit: `~/.config/systemd/user/sagemcom-daemon.service`.
-- `ExecStart` = binary + `--config %h/.config/sagemcom/daemon.toml`.
+- `ExecStart` = binary + `--config %h/.config/sagemcom/config.toml`.
+- Configure: `sagemcom config init` plus the three `config set` keys, then `sagemcom-daemon install`.
 - `Restart=on-failure`, `TimeoutStopSec=10`, `Type=simple` (no notify socket).
 - Logs: journald (`journalctl --user -u sagemcom-daemon`); no file by default.
 - Socket: `$XDG_RUNTIME_DIR/sagemcom-daemon.sock`, mode 0600.
@@ -330,8 +362,9 @@ The endpoint table is in `DESIGN.md` §11.
 
 | Path | Mode | Why |
 |---|---|---|
-| `cli.toml`, `daemon.toml` | 0644 | Contains no secret |
-| `.env` | 0600 | Contains the password |
+| `config.toml` | 0600 | Holds the modem password |
+| `sagemcom` config directory | 0700 | No other user may read or replace the file |
+| Local Network grant record | 0600 | Names the bundle and path that earned the grant |
 | Session cache file | 0600 | Contains a session id and nonce |
 | Cache HMAC key | 0600 | Derives the cache file name |
 | Control socket | 0600 | Same-user only |
@@ -347,18 +380,18 @@ system unit; that is documented as an alternative, not the default.
 
 Each record is an ADR in miniature: context, decision, options, consequences.
 
-### ADR-001 — One repository, three crates, no crates.io
+### ADR-001 — One repository, four crates, no crates.io
 
 - **Context:** The library, CLI and daemon share a protocol and a release cadence. The user asked
   for one repository.
 - **Decision:** A virtual-root Cargo workspace with `crates/sagemcom-api` (lib),
-  `crates/sagemcom-cli` (bin `sagemcom`), `crates/sagemcom-daemon` (bin `sagemcom-daemon`).
-  The API crate is internal.
+  `crates/sagemcom-config` (lib), `crates/sagemcom-cli` (bin `sagemcom`),
+  `crates/sagemcom-daemon` (bin `sagemcom-daemon`). The API and config crates are internal.
 - **Options:** Three repositories with `sagemcom-api` on crates.io — rejected: release
   coordination and a semver promise for a single-user tool. One crate with three binaries —
   rejected: the library boundary would not be enforced.
-- **Consequences:** One `cargo test`, one lockfile, one CI. The API crate cannot be reused
-  outside this repo without a later publish decision.
+- **Consequences:** One `cargo test`, one lockfile, one CI. The API and config crates cannot be
+  reused outside this repo without a later publish decision.
 
 ### ADR-002 — Async runtime with tokio and reqwest
 
@@ -394,7 +427,8 @@ Each record is an ADR in miniature: context, decision, options, consequences.
 
 ### ADR-005 — REST over a Unix socket, not gRPC
 
-- **Context:** The CLI must read status and change daemon setup on the same machine.
+- **Context:** The CLI must read status, and ask the daemon to re-read its configuration, on the
+  same machine.
 - **Decision:** `axum` JSON REST over a `UnixListener`, versioned `/v1`.
 - **Options:** gRPC (`tonic` + `prost`) — rejected: a `.proto`, codegen, HTTP/2 and generated
   stubs are more moving parts with no benefit when JSON never leaves localhost. A bespoke
@@ -422,15 +456,27 @@ Each record is an ADR in miniature: context, decision, options, consequences.
 - **Consequences:** The service stops at logout. `loginctl enable-linger` mitigates it on Linux;
   macOS has no exact equivalent without a root agent.
 
-### ADR-008 — Two config files, one secret source
+### ADR-008 — One configuration file, no environment setting source
 
-- **Context:** The CLI and daemon are separate artifacts with different parameter sets.
-- **Decision:** `cli.toml` (`[modem] host`, `user`; optional `[output] format` and `[tls] ca_cert`/
-  `insecure`) and `daemon.toml` (the full daemon schema). The password comes from `SAGEMCOM_PASSWORD` /
-  `SAGEMCOM_PW` in the environment or `.env`.
-- **Options:** One shared file — rejected: a daemon config change could break CLI commands and
-  vice versa. Password in the file — rejected: secrets on disk.
-- **Consequences:** `host`/`user` are entered twice if both tools are used. Acceptable.
+- **Context:** The first design split settings across `cli.toml`, `daemon.toml` and the
+  environment (`.env` for the password). The CLI and the daemon described the same modem twice,
+  and an operator could not see in one place what a run would use.
+- **Decision:** One `config.toml` at `$XDG_CONFIG_HOME/sagemcom/config.toml` (else
+  `~/.config/sagemcom/config.toml`), mode 0600, with seven sections and a `schema_version`. Both
+  binaries link `sagemcom-config` and validate the same document. `modem.host`, `modem.user` and
+  `modem.password` have no defaults. `sagemcom config set` is the only way a setting changes; the
+  daemon re-reads the file on `POST /v1/reload`. No environment variable sets a setting; `--host`,
+  `--user` and `--password` are one-run overrides only.
+- **Options:** Keep the two files and the environment password — rejected: two schemas drift, the
+  host and user are entered twice, and an environment secret is invisible to an audit. One file
+  that keeps environment overrides — rejected: two precedence rules and a hidden second source. A
+  per-user file that the installer writes — rejected: the macOS pkg runs as root, and root is
+  exempt from the Local Network privacy check, so it can neither create the operator's file nor
+  earn the grant.
+- **Consequences:** This **reverses** the earlier two-file decision. A fresh install is an operator
+  sequence (`config init` plus three `config set` commands), and both binaries exit 8 on a missing,
+  loose, unknown-keyed or incomplete file. The password is now on disk, protected by mode 0600 and
+  the redaction rules instead of by absence.
 
 ### ADR-009 — No agent-issued reboot
 
@@ -476,5 +522,5 @@ Each record is an ADR in miniature: context, decision, options, consequences.
 | 4 Repo governed by runbook | Out of this document; the new-cli-repo runbook |
 | 5 Unprivileged daemon | ADR-006, ADR-007, §8 |
 | 6 One repo, no crates.io | ADR-001, §5 |
-| 7 REST/UDS control plane, two configs | ADR-005, ADR-008, §7.6, `DESIGN.md` §11–12 |
+| 7 REST/UDS control plane, one config | ADR-005, ADR-008, §7.6, `DESIGN.md` §11–12 |
 | 8 Agent never reboots | C1, ADR-009, §7.4, `DESIGN.md` §15.4 |

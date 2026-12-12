@@ -1,830 +1,557 @@
 // SPDX-License-Identifier: MIT
 
+//! Unit tests for the one-file configuration resolver.
+
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{
-    ConfigFlags, DEFAULT_HOST, DEFAULT_USER, LayeredSources, default_paths, process_env, resolve,
-};
-use crate::cli::{CliError, Format};
+use sagemcom_config::{Config, HiddenString, OutputFormat, Protocol, template};
 
-/// Return no environment value.
-fn no_env(_key: &str) -> Option<String> {
-    None
-}
+use super::{ConfigFlags, modem_address, resolve};
 
-/// Hold one temporary directory that removes itself on drop.
-struct TempDir {
-    path: PathBuf,
-}
+/// Set a socket parent that never exists, so validation stays independent of
+/// the developer's home directory.
+const SOCKET_PATH: &str = "/sagemcom-cli-test-does-not-exist/daemon.sock";
 
-impl TempDir {
-    fn new(name: &str) -> Result<Self, std::io::Error> {
-        let path =
-            std::env::temp_dir().join(format!("sagemcom-cli-config-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
+/// Return an environment lookup over the given key-value pairs.
+fn env_with<'a, const N: usize>(
+    pairs: [(&'a str, &'a str); N],
+) -> impl Fn(&str) -> Option<String> + 'a {
+    move |name| {
+        pairs
+            .iter()
+            .find(|pair| pair.0 == name)
+            .map(|pair| pair.1.to_owned())
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
+/// Build one valid configuration with the given host.
+fn config_with_host(host: &str) -> Config {
+    let mut config = Config::default();
+    config.modem.host = host.to_owned();
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("fixture-input");
+    config.control.socket_path = SOCKET_PATH.to_owned();
+    config
 }
 
-fn write_temp_file(name: &str, contents: &str) -> Result<PathBuf, std::io::Error> {
-    let path =
-        std::env::temp_dir().join(format!("sagemcom-cli-config-{}-{name}", std::process::id()));
-    std::fs::write(&path, contents)?;
+/// Write one configuration with mode 0600 and return its path.
+fn write_config(dir: &Path, name: &str, config: &Config) -> Result<PathBuf, std::io::Error> {
+    let path = dir.join(name);
+    std::fs::write(&path, template::render(config))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     Ok(path)
 }
 
-fn remove_temp_file(path: &Path) -> Result<(), std::io::Error> {
-    std::fs::remove_file(path)
+/// Write one configuration under `<root>/sagemcom/config.toml`.
+fn write_xdg_config(root: &Path, config: &Config) -> Result<PathBuf, std::io::Error> {
+    let directory = root.join("sagemcom");
+    std::fs::create_dir_all(&directory)?;
+    write_config(&directory, template::FILE_NAME, config)
+}
+
+/// Write one configuration under `<home>/.config/sagemcom/config.toml`.
+fn write_home_config(home: &Path, config: &Config) -> Result<PathBuf, std::io::Error> {
+    let directory = home.join(".config").join("sagemcom");
+    std::fs::create_dir_all(&directory)?;
+    write_config(&directory, template::FILE_NAME, config)
 }
 
 #[test]
-fn test_config_defaults_are_the_oracle_values() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_explicit_path_loads_config() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let sources = LayeredSources::new(&no_env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.host, DEFAULT_HOST);
-    assert_eq!(resolved.config.user, DEFAULT_USER);
-    assert_eq!(resolved.password, None);
-    Ok(())
-}
-
-#[test]
-fn test_config_flags_host_beats_environment() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| (key == "SAGEMCOM_HOST").then(|| "env-host".to_owned());
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
     let flags = ConfigFlags {
-        host: Some("flag-host".to_owned()),
+        config: Some(path.clone()),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&env, None, None);
+    let env = env_with([]);
 
     // Act
-    let resolved = resolve(flags, &sources)?;
+    let resolved = resolve(&flags, &env)?;
 
     // Assert
-    assert_eq!(resolved.config.host, "flag-host");
+    assert_eq!(resolved.config.modem.host, "file-host");
+    assert_eq!(resolved.path, path);
     Ok(())
 }
 
 #[test]
-fn test_config_flags_user_beats_environment() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_missing_file_is_configuration_error() {
     // Arrange
-    let env = |key: &str| (key == "SAGEMCOM_USER").then(|| "env-user".to_owned());
+    let path = PathBuf::from("/sagemcom-cli-test-does-not-exist/config.toml");
     let flags = ConfigFlags {
-        user: Some("flag-user".to_owned()),
+        config: Some(path),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&env, None, None);
+    let env = env_with([]);
 
     // Act
-    let resolved = resolve(flags, &sources)?;
+    let result = resolve(&flags, &env);
 
     // Assert
-    assert_eq!(resolved.config.user, "flag-user");
-    Ok(())
+    assert_eq!(
+        result.as_ref().err().map(super::CliError::exit_code),
+        Some(8)
+    );
+    assert!(matches!(result, Err(super::CliError::Config(_))));
 }
 
 #[test]
-fn test_config_flags_password_beats_environment() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_missing_file_message_names_the_file_and_fix() {
     // Arrange
-    let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "env-password".to_owned());
+    let path = PathBuf::from("/sagemcom-cli-test-does-not-exist/config.toml");
     let flags = ConfigFlags {
-        password: Some("flag-password".to_owned()),
+        config: Some(path),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&env, None, None);
+    let env = env_with([]);
 
     // Act
-    let resolved = resolve(flags, &sources)?;
+    let message = resolve(&flags, &env)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
 
     // Assert
-    assert_eq!(resolved.password.as_deref(), Some("flag-password"));
-    Ok(())
+    assert!(message.contains("/sagemcom-cli-test-does-not-exist/config.toml"));
+    assert!(message.contains("sagemcom config init"));
 }
 
 #[test]
-fn test_config_environment_host_beats_env_file() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file("env-host.env", "SAGEMCOM_HOST=file-host\n")?;
-    let env = |key: &str| (key == "SAGEMCOM_HOST").then(|| "env-host".to_owned());
-    let sources = LayeredSources::new(&env, Some(path.as_path()), None);
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "env-host");
-    Ok(())
-}
-
-#[test]
-fn test_config_environment_user_beats_env_file() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file("env-user.env", "SAGEMCOM_USER=file-user\n")?;
-    let env = |key: &str| (key == "SAGEMCOM_USER").then(|| "env-user".to_owned());
-    let sources = LayeredSources::new(&env, Some(path.as_path()), None);
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.user, "env-user");
-    Ok(())
-}
-
-#[test]
-fn test_config_environment_password_beats_env_file() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file("env-password.env", "SAGEMCOM_PASSWORD=file-password\n")?;
-    let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "env-password".to_owned());
-    let sources = LayeredSources::new(&env, Some(path.as_path()), None);
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.password.as_deref(), Some("env-password"));
-    Ok(())
-}
-
-#[test]
-fn test_config_env_file_fills_missing_environment() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file(
-        "fill.env",
-        "SAGEMCOM_HOST=file-host\nSAGEMCOM_USER=file-user\n",
-    )?;
-    let sources = LayeredSources::new(&no_env, Some(path.as_path()), None);
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "file-host");
-    assert_eq!(resolved.config.user, "file-user");
-    Ok(())
-}
-
-#[test]
-fn test_config_sagemcom_key_beats_legacy_saltrouter_key() -> Result<(), Box<dyn std::error::Error>>
+fn test_config_resolve_directory_is_configuration_error() -> Result<(), Box<dyn std::error::Error>>
 {
     // Arrange
-    let env = |key: &str| match key {
-        "SAGEMCOM_HOST" => Some("new-host".to_owned()),
-        "SALTROUTER_HOST" => Some("legacy-host".to_owned()),
-        _ => None,
-    };
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "new-host");
-    Ok(())
-}
-
-#[test]
-fn test_config_saltrouter_host_is_a_fallback() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| (key == "SALTROUTER_HOST").then(|| "legacy-host".to_owned());
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "legacy-host");
-    Ok(())
-}
-
-#[test]
-fn test_config_saltrouter_user_is_a_fallback() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| (key == "SALTROUTER_USER").then(|| "legacy-user".to_owned());
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.user, "legacy-user");
-    Ok(())
-}
-
-#[test]
-fn test_config_password_prefers_sagemcom_password() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| match key {
-        "SAGEMCOM_PASSWORD" => Some("primary".to_owned()),
-        "SAGEMCOM_PW" => Some("short".to_owned()),
-        "SALTROUTER_PASSWORD" => Some("legacy".to_owned()),
-        "SALTROUTER_PW" => Some("legacy-short".to_owned()),
-        _ => None,
-    };
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.password.as_deref(), Some("primary"));
-    Ok(())
-}
-
-#[test]
-fn test_config_password_falls_back_to_sagemcom_pw() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| match key {
-        "SAGEMCOM_PW" => Some("short".to_owned()),
-        "SALTROUTER_PASSWORD" => Some("legacy".to_owned()),
-        _ => None,
-    };
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.password.as_deref(), Some("short"));
-    Ok(())
-}
-
-#[test]
-fn test_config_password_falls_back_to_saltrouter_password() -> Result<(), Box<dyn std::error::Error>>
-{
-    // Arrange
-    let env = |key: &str| match key {
-        "SALTROUTER_PASSWORD" => Some("legacy".to_owned()),
-        "SALTROUTER_PW" => Some("legacy-short".to_owned()),
-        _ => None,
-    };
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.password.as_deref(), Some("legacy"));
-    Ok(())
-}
-
-#[test]
-fn test_config_password_falls_back_to_saltrouter_pw() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let env = |key: &str| (key == "SALTROUTER_PW").then(|| "legacy-short".to_owned());
-    let sources = LayeredSources::new(&env, None, None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.password.as_deref(), Some("legacy-short"));
-    Ok(())
-}
-
-#[test]
-fn test_config_environment_beats_cli_toml() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file(
-        "env-vs-toml.toml",
-        "[modem]\nhost = \"toml-host\"\nuser = \"toml-user\"\n",
-    )?;
-    let env = |key: &str| (key == "SAGEMCOM_HOST").then(|| "env-host".to_owned());
-    let sources = LayeredSources::new(&env, None, Some(path.as_path()));
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "env-host");
-    assert_eq!(resolved.config.user, "toml-user");
-    Ok(())
-}
-
-#[test]
-fn test_config_env_file_beats_cli_toml() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let toml = write_temp_file(
-        "file-vs-toml.toml",
-        "[modem]\nhost = \"toml-host\"\nuser = \"toml-user\"\n",
-    )?;
-    let env_file = write_temp_file("file-vs-toml.env", "SAGEMCOM_USER=file-user\n")?;
-    let sources = LayeredSources::new(&no_env, Some(env_file.as_path()), Some(toml.as_path()));
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&toml)?;
-    remove_temp_file(&env_file)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.user, "file-user");
-    assert_eq!(resolved.config.host, "toml-host");
-    Ok(())
-}
-
-#[test]
-fn test_config_cli_toml_host_and_user_are_used() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = write_temp_file(
-        "toml-only.toml",
-        "[modem]\nhost = \"toml-host\"\nuser = \"toml-user\"\n",
-    )?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-    let resolved = result?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "toml-host");
-    assert_eq!(resolved.config.user, "toml-user");
-    Ok(())
-}
-
-#[test]
-fn test_config_missing_cli_toml_is_not_an_error() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
+    let dir = tempfile::TempDir::new()?;
     let flags = ConfigFlags {
-        host: Some("flag-host".to_owned()),
-        user: Some("flag-user".to_owned()),
-        password: Some("flag-password".to_owned()),
+        config: Some(dir.path().to_path_buf()),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&no_env, None, None);
+    let env = env_with([]);
 
     // Act
-    let resolved = resolve(flags, &sources)?;
+    let result = resolve(&flags, &env);
 
     // Assert
-    assert_eq!(resolved.config.host, "flag-host");
-    assert_eq!(resolved.config.user, "flag-user");
-    assert_eq!(resolved.output_format, None);
-    assert_eq!(resolved.ca_cert, None);
-    assert!(!resolved.insecure);
+    assert_eq!(
+        result.as_ref().err().map(super::CliError::exit_code),
+        Some(8)
+    );
+    assert!(matches!(result, Err(super::CliError::Config(_))));
     Ok(())
 }
 
 #[test]
-fn test_config_missing_explicit_cli_toml_is_an_absent_layer()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_loose_mode_names_chmod_fix() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let path = PathBuf::from("/nonexistent/sagemcom-cli/cli.toml");
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
     let flags = ConfigFlags {
-        host: Some("flag-host".to_owned()),
-        user: Some("flag-user".to_owned()),
+        config: Some(path.clone()),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+    let env = env_with([]);
 
     // Act
-    let resolved = resolve(flags, &sources)?;
+    let message = resolve(&flags, &env)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
 
     // Assert
-    assert_eq!(resolved.config.host, "flag-host");
-    assert_eq!(resolved.config.user, "flag-user");
+    assert!(message.contains("chmod 600"));
+    assert!(message.contains(&path.display().to_string()));
     Ok(())
 }
 
 #[test]
-fn test_config_unreadable_cli_toml_is_usage_error() {
-    // Arrange: a directory is not a readable TOML file.
-    let path = std::env::temp_dir();
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-
-    // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
-}
-
-#[test]
-fn test_config_invalid_cli_toml_is_usage_error() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_parse_error_names_key_and_fix() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let path = write_temp_file("invalid.toml", "modem = [\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
-
-    // Act
-    let result = resolve(ConfigFlags::default(), &sources);
-    remove_temp_file(&path)?;
-
-    // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
-    Ok(())
-}
-
-#[test]
-fn test_config_missing_env_file_is_not_an_error() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let path = PathBuf::from("/nonexistent/sagemcom-cli/creds.env");
-    let sources = LayeredSources::new(&no_env, Some(path.as_path()), None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.host, DEFAULT_HOST);
-    assert_eq!(resolved.password, None);
-    Ok(())
-}
-
-#[test]
-fn test_config_flags_debug_redacts_password() {
-    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "schema_version = 1\n")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let flags = ConfigFlags {
-        password: Some("fixture-input".to_owned()),
+        config: Some(path),
         ..ConfigFlags::default()
     };
+    let env = env_with([]);
 
     // Act
-    let debug = format!("{flags:?}");
+    let message = resolve(&flags, &env)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
 
     // Assert
-    assert!(!debug.contains("fixture-input"));
-    assert!(debug.contains("password: \"***\""));
+    assert!(message.contains("sagemcom config set modem"));
+    Ok(())
 }
 
 #[test]
-fn test_config_flags_debug_prints_none_password() {
+fn test_config_resolve_empty_password_names_stdin_fix() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let mut config = config_with_host("file-host");
+    config.modem.password = HiddenString::from("");
+    let path = write_config(dir.path(), "config.toml", &config)?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let message = resolve(&flags, &env)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+
+    // Assert
+    assert!(message.contains("modem.password"));
+    assert!(message.contains("sagemcom config set modem.password --stdin"));
+    Ok(())
+}
+
+#[test]
+fn test_config_resolve_without_env_names_home() {
     // Arrange
     let flags = ConfigFlags::default();
+    let env = env_with([]);
 
     // Act
-    let debug = format!("{flags:?}");
+    let message = resolve(&flags, &env)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
 
     // Assert
-    assert!(debug.contains("password: None"));
+    assert!(message.contains("HOME"));
 }
 
 #[test]
-fn test_config_resolved_debug_redacts_password() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_uses_xdg_before_home() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let env = |key: &str| (key == "SAGEMCOM_PASSWORD").then(|| "fixture-input".to_owned());
-    let sources = LayeredSources::new(&env, None, None);
+    let xdg = tempfile::TempDir::new()?;
+    let home = tempfile::TempDir::new()?;
+    write_xdg_config(xdg.path(), &config_with_host("xdg-host"))?;
+    write_home_config(home.path(), &config_with_host("home-host"))?;
+    let xdg_text = xdg.path().to_string_lossy().into_owned();
+    let home_text = home.path().to_string_lossy().into_owned();
+    let env = env_with([
+        ("XDG_CONFIG_HOME", xdg_text.as_str()),
+        ("HOME", home_text.as_str()),
+    ]);
 
     // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-    let debug = format!("{resolved:?}");
+    let resolved = resolve(&ConfigFlags::default(), &env)?;
 
     // Assert
-    assert!(!debug.contains("fixture-input"));
-    assert!(debug.contains("redacted"));
+    assert_eq!(resolved.config.modem.host, "xdg-host");
     Ok(())
 }
 
 #[test]
-fn test_config_resolved_debug_prints_none_password() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_falls_back_to_home() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let sources = LayeredSources::new(&no_env, None, None);
+    let home = tempfile::TempDir::new()?;
+    write_home_config(home.path(), &config_with_host("home-host"))?;
+    let home_text = home.path().to_string_lossy().into_owned();
+    let env = env_with([("HOME", home_text.as_str())]);
 
     // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-    let debug = format!("{resolved:?}");
+    let resolved = resolve(&ConfigFlags::default(), &env)?;
 
     // Assert
-    assert!(debug.contains("password: None"));
+    assert_eq!(resolved.config.modem.host, "home-host");
     Ok(())
 }
 
 #[test]
-fn test_config_layered_sources_debug_names_the_type() {
+fn test_config_resolve_empty_xdg_falls_back_to_home() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let sources = LayeredSources::new(&no_env, None, None);
+    let home = tempfile::TempDir::new()?;
+    write_home_config(home.path(), &config_with_host("home-host"))?;
+    let home_text = home.path().to_string_lossy().into_owned();
+    let env = env_with([("XDG_CONFIG_HOME", ""), ("HOME", home_text.as_str())]);
 
     // Act
-    let debug = format!("{sources:?}");
+    let resolved = resolve(&ConfigFlags::default(), &env)?;
 
     // Assert
-    assert!(debug.contains("LayeredSources"));
-}
-
-#[test]
-fn test_config_process_env_returns_none_for_unset_key() {
-    // Act
-    let value = process_env("SAGEMCOM_CLI_TEST_UNSET_KEY");
-
-    // Assert
-    assert_eq!(value, None);
-}
-
-#[test]
-fn test_config_process_env_returns_set_value() {
-    // Act
-    let value = process_env("PATH");
-
-    // Assert
-    assert!(matches!(value, Some(text) if !text.is_empty()));
-}
-
-#[test]
-fn test_config_default_env_paths() {
-    // Arrange
-    let env = |key: &str| (key == "HOME").then(|| "/home/ada".to_owned());
-
-    // Act
-    let paths = default_paths(&env, None, None);
-
-    // Assert
-    assert_eq!(
-        paths.env_files,
-        vec![
-            PathBuf::from(".env"),
-            PathBuf::from("/home/ada").join(".config/sagemcom/.env"),
-            PathBuf::from("/home/ada").join(".config/saltrouter/.env"),
-        ]
-    );
-}
-
-#[test]
-fn test_config_legacy_saltrouter_env_path() {
-    // Arrange
-    let env = |key: &str| (key == "HOME").then(|| "/home/ada".to_owned());
-
-    // Act
-    let paths = default_paths(&env, None, None);
-
-    // Assert
-    assert_eq!(
-        paths.env_files.last().cloned(),
-        Some(PathBuf::from("/home/ada").join(".config/saltrouter/.env"))
-    );
-}
-
-#[test]
-fn test_config_default_cli_toml_path() {
-    // Arrange
-    let env = |key: &str| match key {
-        "XDG_CONFIG_HOME" => Some("/xdg/config".to_owned()),
-        "HOME" => Some("/home/ada".to_owned()),
-        _ => None,
-    };
-
-    // Act
-    let paths = default_paths(&env, None, None);
-
-    // Assert
-    assert_eq!(
-        paths.cli_toml,
-        Some(PathBuf::from("/xdg/config").join("sagemcom/cli.toml"))
-    );
-}
-
-#[test]
-fn test_config_default_cli_toml_uses_home_without_xdg() {
-    // Arrange
-    let env = |key: &str| (key == "HOME").then(|| "/home/ada".to_owned());
-
-    // Act
-    let paths = default_paths(&env, None, None);
-
-    // Assert
-    assert_eq!(
-        paths.cli_toml,
-        Some(PathBuf::from("/home/ada").join(".config/sagemcom/cli.toml"))
-    );
-}
-
-#[test]
-fn test_config_empty_xdg_falls_back_to_home() {
-    // Arrange
-    let env = |key: &str| match key {
-        "XDG_CONFIG_HOME" => Some(String::new()),
-        "HOME" => Some("/home/ada".to_owned()),
-        _ => None,
-    };
-
-    // Act
-    let paths = default_paths(&env, None, None);
-
-    // Assert
-    assert_eq!(
-        paths.cli_toml,
-        Some(PathBuf::from("/home/ada").join(".config/sagemcom/cli.toml"))
-    );
-}
-
-#[test]
-fn test_config_missing_home_skips_home_paths() {
-    // Act
-    let paths = default_paths(&no_env, None, None);
-
-    // Assert
-    assert_eq!(paths.env_files, vec![PathBuf::from(".env")]);
-    assert_eq!(paths.cli_toml, None);
-}
-
-#[test]
-fn test_config_flag_paths_lead_the_defaults() {
-    // Arrange
-    let env = |key: &str| match key {
-        "XDG_CONFIG_HOME" => Some("/xdg/config".to_owned()),
-        "HOME" => Some("/home/ada".to_owned()),
-        _ => None,
-    };
-
-    // Act
-    let paths = default_paths(
-        &env,
-        Some(Path::new("/flag/creds.env")),
-        Some(Path::new("/flag/cli.toml")),
-    );
-
-    // Assert
-    assert_eq!(
-        paths.env_files.first().cloned(),
-        Some(PathBuf::from("/flag/creds.env"))
-    );
-    assert_eq!(paths.cli_toml, Some(PathBuf::from("/flag/cli.toml")));
-}
-
-#[test]
-fn test_config_env_files_merge_first_wins() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("merge-env")?;
-    let first = dir.path().join("first.env");
-    let second = dir.path().join("second.env");
-    std::fs::write(
-        &first,
-        "SAGEMCOM_HOST=first-host\nSAGEMCOM_USER=first-user\n",
-    )?;
-    std::fs::write(
-        &second,
-        "SAGEMCOM_HOST=second-host\nSAGEMCOM_PASSWORD=second-password\n",
-    )?;
-    let sources = LayeredSources::from_paths(&no_env, vec![first, second], None);
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.config.host, "first-host");
-    assert_eq!(resolved.config.user, "first-user");
-    assert_eq!(resolved.password.as_deref(), Some("second-password"));
+    assert_eq!(resolved.config.modem.host, "home-host");
     Ok(())
 }
 
-#[test]
-fn test_cli_toml_output_and_tls_defaults() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("output-tls")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(
-        &path,
-        "[output]\nformat = \"jsonl\"\n\n[tls]\nca_cert = \"/etc/sagemcom/root.pem\"\ninsecure = true\n",
-    )?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
-
-    // Act
-    let resolved = resolve(ConfigFlags::default(), &sources)?;
-
-    // Assert
-    assert_eq!(resolved.output_format, Some(Format::Jsonl));
-    assert_eq!(
-        resolved.ca_cert,
-        Some(PathBuf::from("/etc/sagemcom/root.pem"))
-    );
-    assert!(resolved.insecure);
-    Ok(())
-}
-
-#[test]
-fn test_config_flags_beat_cli_toml_output_and_tls() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("flags-beat")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(
-        &path,
-        "[output]\nformat = \"jsonl\"\n\n[tls]\nca_cert = \"/toml/root.pem\"\ninsecure = false\n",
-    )?;
+/// Resolve one file with a host flag set and return the modem settings.
+fn resolve_with_host_flag(
+    host: &str,
+    config: &Config,
+) -> Result<Config, Box<dyn std::error::Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", config)?;
     let flags = ConfigFlags {
-        output: Some(Format::Raw),
-        ca_cert: Some(PathBuf::from("/flag/root.pem")),
-        insecure: true,
+        config: Some(path),
+        host: Some(host.to_owned()),
         ..ConfigFlags::default()
     };
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
-
-    // Act
-    let resolved = resolve(flags, &sources)?;
-
-    // Assert
-    assert_eq!(resolved.output_format, Some(Format::Raw));
-    assert_eq!(resolved.ca_cert, Some(PathBuf::from("/flag/root.pem")));
-    assert!(resolved.insecure);
-    Ok(())
+    let env = env_with([]);
+    Ok(resolve(&flags, &env)?.config)
 }
 
 #[test]
-fn test_cli_toml_invalid_format_is_usage_error() -> Result<(), Box<dyn std::error::Error>> {
+fn test_config_resolve_host_flag_bare_host_keeps_port() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let dir = TempDir::new("invalid-format")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(&path, "[output]\nformat = \"yaml\"\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+    let mut config = config_with_host("file-host");
+    config.modem.port = 8080;
 
     // Act
-    let result = resolve(ConfigFlags::default(), &sources);
+    let resolved = resolve_with_host_flag("other-host", &config)?;
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(resolved.modem.host, "other-host");
+    assert_eq!(resolved.modem.port, 8080);
     Ok(())
 }
 
 #[test]
-fn test_cli_toml_unknown_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a misspelled `[output]` key would otherwise be ignored.
-    let dir = TempDir::new("unknown-key")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(&path, "[output]\nformat = \"json\"\nfrmat = \"tsv\"\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+fn test_config_resolve_host_flag_embedded_port_sets_port() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let config = config_with_host("file-host");
 
     // Act
-    let result = resolve(ConfigFlags::default(), &sources);
+    let resolved = resolve_with_host_flag("other-host:9443", &config)?;
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(resolved.modem.host, "other-host");
+    assert_eq!(resolved.modem.port, 9443);
     Ok(())
 }
 
 #[test]
-fn test_cli_toml_unknown_top_level_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — an unknown top-level table is not a `cli.toml` section.
-    let dir = TempDir::new("unknown-table")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(&path, "[proxy]\nhost = \"proxy\"\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+fn test_config_resolve_host_flag_url_keeps_scheme_and_sets_port()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let config = config_with_host("file-host");
 
     // Act
-    let result = resolve(ConfigFlags::default(), &sources);
+    let resolved = resolve_with_host_flag("https://other-host:8443", &config)?;
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(resolved.modem.host, "https://other-host:8443");
+    assert_eq!(resolved.modem.port, 8443);
     Ok(())
 }
 
 #[test]
-fn test_cli_toml_unknown_modem_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a misspelled `[modem]` key would otherwise be ignored.
-    let dir = TempDir::new("unknown-modem-key")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(&path, "[modem]\nhost = \"192.168.1.1\"\nusr = \"admin\"\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+fn test_config_resolve_host_flag_url_without_port_keeps_config_port()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let mut config = config_with_host("file-host");
+    config.modem.port = 8080;
 
     // Act
-    let result = resolve(ConfigFlags::default(), &sources);
+    let resolved = resolve_with_host_flag("https://other-host", &config)?;
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(resolved.modem.host, "https://other-host");
+    assert_eq!(resolved.modem.port, 8080);
     Ok(())
 }
 
 #[test]
-fn test_cli_toml_unknown_tls_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — the finding's example: `insecure_` instead of `insecure`.
-    let dir = TempDir::new("unknown-tls-key")?;
-    let path = dir.path().join("cli.toml");
-    std::fs::write(&path, "[tls]\ninsecure_ = true\n")?;
-    let sources = LayeredSources::new(&no_env, None, Some(path.as_path()));
+fn test_config_resolve_host_flag_rejects_unknown_scheme() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        host: Some("ftp://other-host".to_owned()),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
 
     // Act
-    let result = resolve(ConfigFlags::default(), &sources);
+    let result = resolve(&flags, &env);
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(
+        result.as_ref().err().map(super::CliError::exit_code),
+        Some(2)
+    );
+    assert!(matches!(result, Err(super::CliError::Usage(_))));
     Ok(())
+}
+
+#[test]
+fn test_config_resolve_host_flag_rejects_bad_port() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        host: Some("other-host:not-a-port".to_owned()),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let result = resolve(&flags, &env);
+
+    // Assert
+    assert_eq!(
+        result.as_ref().err().map(super::CliError::exit_code),
+        Some(2)
+    );
+    assert!(matches!(result, Err(super::CliError::Usage(_))));
+    Ok(())
+}
+
+#[test]
+fn test_config_resolve_user_and_password_flags_override() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        user: Some("other-user".to_owned()),
+        password: Some("other-password".to_owned()),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let resolved = resolve(&flags, &env)?;
+
+    // Assert
+    assert_eq!(resolved.config.modem.user, "other-user");
+    assert_eq!(resolved.config.modem.password.expose(), "other-password");
+    Ok(())
+}
+
+#[test]
+fn test_config_resolve_never_writes_the_file() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_config(dir.path(), "config.toml", &config_with_host("file-host"))?;
+    let before = std::fs::read(&path)?;
+    let flags = ConfigFlags {
+        config: Some(path.clone()),
+        host: Some("other-host".to_owned()),
+        user: Some("other-user".to_owned()),
+        password: Some("other-password".to_owned()),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let _resolved = resolve(&flags, &env)?;
+    let after = std::fs::read(&path)?;
+
+    // Assert
+    assert_eq!(after, before);
+    Ok(())
+}
+
+#[test]
+fn test_config_resolve_output_flag_is_not_written_to_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let mut config = config_with_host("file-host");
+    config.output.format = OutputFormat::Jsonl;
+    let path = write_config(dir.path(), "config.toml", &config)?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        output: Some(super::Format::Tsv),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let resolved = resolve(&flags, &env)?;
+
+    // Assert
+    assert_eq!(resolved.config.output.format, OutputFormat::Jsonl);
+    Ok(())
+}
+
+#[test]
+fn test_config_protocol_round_trips_through_the_file() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let mut config = config_with_host("file-host");
+    config.modem.protocol = Protocol::Rest;
+    let path = write_config(dir.path(), "config.toml", &config)?;
+    let flags = ConfigFlags {
+        config: Some(path),
+        ..ConfigFlags::default()
+    };
+    let env = env_with([]);
+
+    // Act
+    let resolved = resolve(&flags, &env)?;
+
+    // Assert
+    assert_eq!(resolved.config.modem.protocol, Protocol::Rest);
+    Ok(())
+}
+
+#[test]
+fn test_config_modem_address_bare_host_adds_port() {
+    // Act
+    let address = modem_address("192.0.2.1", 80);
+
+    // Assert
+    assert_eq!(address, "192.0.2.1:80");
+}
+
+#[test]
+fn test_config_modem_address_bare_ipv6_adds_brackets() {
+    // Act
+    let address = modem_address("2001:db8::1", 8080);
+
+    // Assert
+    assert_eq!(address, "[2001:db8::1]:8080");
+}
+
+#[test]
+fn test_config_modem_address_bracketed_ipv6_keeps_brackets() {
+    // Act
+    let address = modem_address("[2001:db8::1]", 8080);
+
+    // Assert
+    assert_eq!(address, "[2001:db8::1]:8080");
+}
+
+#[test]
+fn test_config_modem_address_host_with_port_is_unchanged() {
+    // Act
+    let address = modem_address("192.0.2.1:8080", 80);
+
+    // Assert
+    assert_eq!(address, "192.0.2.1:8080");
+}
+
+#[test]
+fn test_config_modem_address_url_gains_port() {
+    // Act
+    let address = modem_address("http://192.0.2.1/cgi", 8080);
+
+    // Assert
+    assert_eq!(address, "http://192.0.2.1:8080/cgi");
+}
+
+#[test]
+fn test_config_modem_address_url_with_port_is_unchanged() {
+    // Act
+    let address = modem_address("https://192.0.2.1:8443", 80);
+
+    // Assert
+    assert_eq!(address, "https://192.0.2.1:8443");
 }
