@@ -5,12 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sagemcom_config::paths::{Platform, default_socket_path};
+use sagemcom_config::{Config, load, template};
 use serde_json::json;
 
-use super::{
-    DaemonError, DaemonKind, Platform, current_platform, decode_response, default_socket_path,
-    resolve_socket_path,
-};
+use super::{DaemonError, DaemonKind, decode_response, resolve_socket_path};
 
 /// Keep each temporary directory name unique within the process.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -55,41 +54,32 @@ fn env_with<'a, const N: usize>(
     }
 }
 
-/// Write one `daemon.toml` under `<root>/sagemcom` and return its path.
-fn write_daemon_toml(root: &Path, text: &str) -> Result<PathBuf, std::io::Error> {
-    let dir = root.join("sagemcom");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("daemon.toml");
-    std::fs::write(&path, text)?;
+/// Write one `config.toml` under `<root>` and return its path.
+fn write_config_file(root: &Path, socket_path: &str) -> Result<PathBuf, std::io::Error> {
+    let mut config = Config::default();
+    config.control.socket_path = socket_path.to_owned();
+    let path = root.join(template::FILE_NAME);
+    std::fs::write(&path, template::render(&config))?;
     Ok(path)
 }
 
-#[test]
-fn daemon_socket_flag_wins() {
-    // Arrange
-    let flag = Path::new("/run/sagemcom-daemon.sock");
-    let env = env_with([("HOME", "/home/operator")]);
-
-    // Act
-    let result = resolve_socket_path(Some(flag), &env);
-
-    // Assert
-    assert_eq!(result, Ok(PathBuf::from("/run/sagemcom-daemon.sock")));
+/// Read one configuration file and return the socket path it names.
+fn socket_path_from_config(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(path)?;
+    let config = load::parse(&text)?;
+    Ok(config.control.socket_path)
 }
 
 #[test]
-fn daemon_socket_from_toml() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("from-toml")?;
-    write_daemon_toml(
-        dir.path(),
-        "[control]\nsocket_path = \"/run/sagemcom-daemon.sock\"\n",
-    )?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str())]);
+fn daemon_socket_from_config_file() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — the CLI loads one config.toml; its control.socket_path wins.
+    let dir = TempDir::new("from-config")?;
+    let path = write_config_file(dir.path(), "/run/sagemcom-daemon.sock")?;
+    let socket_path = socket_path_from_config(&path)?;
+    let env = env_with([("HOME", "/home/operator")]);
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path(&socket_path, &env);
 
     // Assert
     assert_eq!(result, Ok(PathBuf::from("/run/sagemcom-daemon.sock")));
@@ -97,19 +87,16 @@ fn daemon_socket_from_toml() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn daemon_socket_from_toml_under_home() -> Result<(), Box<dyn std::error::Error>> {
+fn daemon_socket_from_config_file_under_home() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let dir = TempDir::new("home-toml")?;
-    let home = dir.path().join("home");
-    write_daemon_toml(
-        &home.join(".config"),
-        "[control]\nsocket_path = \"/run/from-home.sock\"\n",
-    )?;
-    let home_text = home.to_string_lossy().into_owned();
+    let dir = TempDir::new("home-config")?;
+    let path = write_config_file(dir.path(), "/run/from-home.sock")?;
+    let socket_path = socket_path_from_config(&path)?;
+    let home_text = dir.path().to_string_lossy().into_owned();
     let env = env_with([("HOME", home_text.as_str())]);
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path(&socket_path, &env);
 
     // Assert
     assert_eq!(result, Ok(PathBuf::from("/run/from-home.sock")));
@@ -117,56 +104,19 @@ fn daemon_socket_from_toml_under_home() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
-fn daemon_socket_empty_xdg_falls_back_to_home() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("empty-xdg")?;
-    let home = dir.path().join("home");
-    write_daemon_toml(
-        &home.join(".config"),
-        "[control]\nsocket_path = \"/run/from-empty-xdg.sock\"\n",
-    )?;
-    let home_text = home.to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", ""), ("HOME", home_text.as_str())]);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert_eq!(result, Ok(PathBuf::from("/run/from-empty-xdg.sock")));
-    Ok(())
-}
-
-#[test]
-fn daemon_socket_toml_without_control_falls_through() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("without-control")?;
-    write_daemon_toml(dir.path(), "[daemon]\ninterval_secs = 30\n")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let home = dir.path().join("home").to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
-    let expected = default_socket_path(current_platform(), &env);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert_eq!(result, Ok(expected));
-    Ok(())
-}
-
-#[test]
-fn daemon_socket_toml_control_without_socket_falls_through()
--> Result<(), Box<dyn std::error::Error>> {
+fn daemon_socket_empty_config_value_falls_through() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let dir = TempDir::new("empty-control")?;
-    write_daemon_toml(dir.path(), "[control]\n")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let home = dir.path().join("home").to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
-    let expected = default_socket_path(current_platform(), &env);
+    let path = write_config_file(dir.path(), "")?;
+    let socket_path = socket_path_from_config(&path)?;
+    let home = dir.path().join("home");
+    let home_text = home.to_string_lossy().into_owned();
+    let env = env_with([("HOME", home_text.as_str())]);
+    let expected = default_socket_path(Platform::current(), Some(Path::new(&home_text)), None)
+        .ok_or("the home directory resolves a socket path")?;
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path(&socket_path, &env);
 
     // Assert
     assert_eq!(result, Ok(expected));
@@ -174,183 +124,101 @@ fn daemon_socket_toml_control_without_socket_falls_through()
 }
 
 #[test]
-fn daemon_toml_unknown_control_key_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a typo under [control] must not fall back to another socket.
-    let dir = TempDir::new("unknown-control")?;
-    write_daemon_toml(dir.path(), "[control]\nsocketpath = \"/tmp/wrong.sock\"\n")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let home = dir.path().join("home").to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert!(matches!(result, Err(DaemonError::Discovery { .. })));
-    Ok(())
-}
-
-#[test]
-fn daemon_toml_control_not_a_table_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a scalar control value is a malformed file.
-    let dir = TempDir::new("scalar-control")?;
-    write_daemon_toml(dir.path(), "control = \"/tmp/wrong.sock\"\n")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let home = dir.path().join("home").to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str()), ("HOME", home.as_str())]);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert!(matches!(result, Err(DaemonError::Discovery { .. })));
-    Ok(())
-}
-
-#[test]
-fn daemon_socket_missing_toml_falls_through() -> Result<(), Box<dyn std::error::Error>> {
+fn daemon_socket_empty_config_without_home_is_missing() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let dir = TempDir::new("missing-toml")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str())]);
+    let dir = TempDir::new("empty-without-home")?;
+    let path = write_config_file(dir.path(), "")?;
+    let socket_path = socket_path_from_config(&path)?;
+    let env = env_with([]);
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path(&socket_path, &env);
 
     // Assert
-    assert_eq!(result, Ok(PathBuf::from("/tmp/sagemcom-daemon.sock")));
+    assert_eq!(result, Err(DaemonError::SocketPathMissing));
     Ok(())
 }
 
 #[test]
-fn daemon_toml_malformed_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("malformed")?;
-    let path = write_daemon_toml(dir.path(), "[control\nsocket_path = \"x\"\n")?;
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str())]);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert!(
-        matches!(result, Err(DaemonError::Discovery { path: ref found, .. }) if found == &path)
-    );
-    Ok(())
-}
-
-#[test]
-fn daemon_toml_read_error_is_usage() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let dir = TempDir::new("read-error")?;
-    let blocker = dir.path().join("sagemcom");
-    std::fs::write(&blocker, "not a directory")?;
-    let expected = blocker.join("daemon.toml");
-    let xdg = dir.path().to_string_lossy().into_owned();
-    let env = env_with([("XDG_CONFIG_HOME", xdg.as_str())]);
-
-    // Act
-    let result = resolve_socket_path(None, &env);
-
-    // Assert
-    assert!(
-        matches!(result, Err(DaemonError::Discovery { path: ref found, .. }) if found == &expected)
-    );
-    Ok(())
-}
-
-#[test]
-fn daemon_socket_no_home_uses_tmp() {
+fn daemon_socket_no_home_is_missing() {
     // Arrange
     let env = env_with([]);
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path("", &env);
 
     // Assert
-    assert_eq!(result, Ok(PathBuf::from("/tmp/sagemcom-daemon.sock")));
+    assert_eq!(result, Err(DaemonError::SocketPathMissing));
 }
 
 #[test]
-fn daemon_socket_empty_home_uses_tmp() {
+fn daemon_socket_empty_home_is_missing() {
     // Arrange
     let env = env_with([("HOME", "")]);
 
     // Act
-    let result = resolve_socket_path(None, &env);
+    let result = resolve_socket_path("", &env);
 
     // Assert
-    assert_eq!(result, Ok(PathBuf::from("/tmp/sagemcom-daemon.sock")));
+    assert_eq!(result, Err(DaemonError::SocketPathMissing));
 }
 
 #[test]
 fn daemon_socket_platform_default_macos() {
-    // Arrange
-    let env = env_with([("HOME", "/Users/operator")]);
-
     // Act
-    let result = default_socket_path(Platform::MacOs, &env);
+    let result = default_socket_path(Platform::MacOs, Some(Path::new("/Users/operator")), None);
 
     // Assert
     assert_eq!(
         result,
-        PathBuf::from("/Users/operator/Library/Application Support/sagemcom/daemon.sock")
+        Some(PathBuf::from(
+            "/Users/operator/Library/Application Support/sagemcom/daemon.sock"
+        ))
     );
 }
 
 #[test]
 fn daemon_socket_platform_default_macos_without_home() {
-    // Arrange
-    let env = env_with([]);
-
     // Act
-    let result = default_socket_path(Platform::MacOs, &env);
+    let result = default_socket_path(Platform::MacOs, None, None);
 
     // Assert
-    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+    assert_eq!(result, None);
 }
 
 #[test]
 fn daemon_socket_platform_default_linux() {
-    // Arrange
-    let env = env_with([
-        ("XDG_RUNTIME_DIR", "/run/user/501"),
-        ("HOME", "/home/operator"),
-    ]);
-
     // Act
-    let result = default_socket_path(Platform::Linux, &env);
-
-    // Assert
-    assert_eq!(result, PathBuf::from("/run/user/501/sagemcom-daemon.sock"));
-}
-
-#[test]
-fn daemon_socket_platform_default_linux_without_runtime_dir() {
-    // Arrange
-    let env = env_with([("XDG_RUNTIME_DIR", ""), ("HOME", "/home/operator")]);
-
-    // Act
-    let result = default_socket_path(Platform::Linux, &env);
+    let result = default_socket_path(Platform::Linux, None, Some("/run/user/501"));
 
     // Assert
     assert_eq!(
         result,
-        PathBuf::from("/home/operator/.local/state/sagemcom/daemon.sock")
+        Some(PathBuf::from("/run/user/501/sagemcom-daemon.sock"))
+    );
+}
+
+#[test]
+fn daemon_socket_platform_default_linux_without_runtime_dir() {
+    // Act
+    let result = default_socket_path(Platform::Linux, Some(Path::new("/home/operator")), Some(""));
+
+    // Assert
+    assert_eq!(
+        result,
+        Some(PathBuf::from(
+            "/home/operator/.local/state/sagemcom/daemon.sock"
+        ))
     );
 }
 
 #[test]
 fn daemon_socket_platform_default_linux_without_home_or_runtime() {
-    // Arrange
-    let env = env_with([]);
-
     // Act
-    let result = default_socket_path(Platform::Linux, &env);
+    let result = default_socket_path(Platform::Linux, None, None);
 
     // Assert
-    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+    assert_eq!(result, None);
 }
 
 #[test]

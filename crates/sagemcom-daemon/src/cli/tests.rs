@@ -12,7 +12,7 @@ use super::{
     process_command, remove_password_env, report_authorize, run,
 };
 use crate::authorize::AuthorizeOutcome;
-use crate::config::{self, Platform};
+use sagemcom_config::paths::Platform;
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {
@@ -89,7 +89,7 @@ fn install_env(home: &Path) -> impl Fn(&str) -> Option<String> {
 
 /// Return the service file that `install` writes for the current platform.
 fn installed_service_file(home: &Path) -> PathBuf {
-    match crate::config::current_platform() {
+    match Platform::current() {
         Platform::MacOs => home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist"),
         Platform::Linux => home.join(".config/systemd/user/sagemcom-daemon.service"),
     }
@@ -106,7 +106,7 @@ fn install_with(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(ExitStatus, String, String), Box<dyn Error>> {
     let cli = install_cli();
-    let command = operator(config::current_platform(), &cli, exe);
+    let command = operator(Platform::current(), &cli, exe);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let status = {

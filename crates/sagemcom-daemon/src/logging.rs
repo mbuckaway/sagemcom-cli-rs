@@ -18,9 +18,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use sagemcom_config::paths::{Platform, default_log_path};
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::config::{self, Platform};
+use crate::config;
 
 /// Set the default rotation threshold of one log file.
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -32,8 +33,6 @@ pub const LOG_FILE_ENV: &str = "SAGEMCOM_LOG_FILE";
 const FILE_MODE: u32 = 0o600;
 /// Set the mode of the log file's parent directory.
 const DIR_MODE: u32 = 0o700;
-/// Set the macOS log path below the home directory.
-const MACOS_LOG_SUFFIX: &str = "Library/Logs/sagemcom-daemon.log";
 
 /// Hold the open file, its path and the bytes already written.
 #[derive(Debug)]
@@ -92,7 +91,7 @@ impl LogSink {
     /// daemon.
     #[must_use]
     pub fn from_cli(cli: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Self {
-        let path = resolve_log_path(cli, env, config::current_platform());
+        let path = resolve_log_path(cli, env, Platform::current());
         match Self::new(path, DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES) {
             Ok(sink) => sink,
             Err(error) => {
@@ -245,10 +244,7 @@ pub(crate) fn resolve_log_path(
     if let Some(path) = env(LOG_FILE_ENV).filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    match platform {
-        Platform::MacOs => config::home_path(env).map(|home| home.join(MACOS_LOG_SUFFIX)),
-        Platform::Linux => None,
-    }
+    default_log_path(platform, config::home_path(env).as_deref())
 }
 
 /// Create the parent directory of one log file with mode `0700`.

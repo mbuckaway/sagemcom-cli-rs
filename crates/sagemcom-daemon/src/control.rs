@@ -31,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
+use sagemcom_config::paths::MAX_SOCKET_PATH;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::{UnixListener as TokioUnixListener, UnixStream};
@@ -259,10 +260,10 @@ pub async fn bind(path: &Path) -> Result<BoundControl, ControlError> {
 /// `$HOME` from [`config::process_env`].
 async fn bind_with_home(path: &Path, home: Option<&Path>) -> Result<BoundControl, ControlError> {
     let length = path.as_os_str().len();
-    if length > config::MAX_SOCKET_PATH {
+    if length > MAX_SOCKET_PATH {
         return Err(ControlError::PathTooLong {
             length,
-            max: config::MAX_SOCKET_PATH,
+            max: MAX_SOCKET_PATH,
         });
     }
     ensure_private_parent(path, home_uid(home)?)?;

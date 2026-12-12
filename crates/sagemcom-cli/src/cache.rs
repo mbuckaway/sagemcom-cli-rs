@@ -158,7 +158,7 @@ pub fn cache_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
 /// Return the cache directory from the process environment.
 #[must_use]
 pub fn default_cache_dir() -> Option<PathBuf> {
-    cache_dir(&config::process_env)
+    cache_dir(&config::env_var)
 }
 
 /// Open the session cache for one identity, creating the key when needed.

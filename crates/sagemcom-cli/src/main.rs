@@ -124,7 +124,9 @@ fn error_extras(error: &CliError) -> Map<String, Value> {
             extras
         }
         CliError::Daemon(error) => daemon_extras(error),
-        CliError::Usage(_) | CliError::Api(_) | CliError::NotFound { .. } => Map::new(),
+        CliError::Usage(_) | CliError::Config(_) | CliError::Api(_) | CliError::NotFound { .. } => {
+            Map::new()
+        }
     }
 }
 

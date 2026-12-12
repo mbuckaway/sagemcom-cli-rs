@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+
+//! Read and write one leaf of the configuration by its dotted key.
+
+use serde_json::Value;
+
+use crate::schema::{Config, ConfigFile};
+use crate::validate::validate;
+
+/// Set the dotted key of the password leaf.
+const PASSWORD_KEY: &str = "modem.password";
+/// Set the marker that replaces a secret in output.
+const REDACTED: &str = "***";
+
+/// Select how a read treats secret values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GetOptions {
+    /// Return the real secret value instead of the redacted marker.
+    pub reveal_secrets: bool,
+}
+
+/// Report a key that the configuration store cannot read or write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyError {
+    /// Report a key that no section or field defines.
+    #[error("unknown configuration key `{key}`")]
+    Unknown {
+        /// Set the dotted key.
+        key: String,
+    },
+    /// Report a value that the field cannot hold.
+    #[error("invalid value for `{key}`: {message}")]
+    Invalid {
+        /// Set the dotted key.
+        key: String,
+        /// Set the reason.
+        message: String,
+    },
+}
+
+/// Return one configuration value by its dotted key.
+///
+/// The password is redacted. Use [`get_with_options`] to reveal it.
+///
+/// # Errors
+///
+/// Return [`KeyError`] when the key names no leaf.
+pub fn get(config: &Config, key: &str) -> Result<Value, KeyError> {
+    get_with_options(config, key, GetOptions::default())
+}
+
+/// Return one configuration value by its dotted key with the chosen options.
+///
+/// # Errors
+///
+/// Return [`KeyError`] when the key names no leaf.
+pub fn get_with_options(
+    config: &Config,
+    key: &str,
+    options: GetOptions,
+) -> Result<Value, KeyError> {
+    let root = document(config);
+    let value = walk(&root, key)?.clone();
+    if !options.reveal_secrets && key == PASSWORD_KEY {
+        return Ok(Value::String(REDACTED.to_owned()));
+    }
+    Ok(value)
+}
+
+/// Replace one configuration value by its dotted key.
+///
+/// The value is read as the type that the leaf already holds. An integer leaf
+/// accepts a decimal integer, a boolean leaf accepts `true` or `false`, and the
+/// `probes.sites` leaf accepts a comma-separated list. The check validates the
+/// whole configuration, so a rejected set leaves the configuration unchanged.
+///
+/// # Errors
+///
+/// Return [`KeyError`] when the key names no leaf, when the text does not fit
+/// the leaf type, or when the result breaks a validation rule.
+pub fn set(config: &mut Config, key: &str, value: &str) -> Result<(), KeyError> {
+    let mut root = document(config);
+    let current = walk(&root, key)?.clone();
+    let next = coerce(&current, key, value)?;
+    *walk_mut(&mut root, key)? = next;
+    let file: ConfigFile =
+        serde_json::from_value(root).map_err(|error| invalid(key, &error.to_string()))?;
+    let next_config = Config::from(file);
+    validate(&next_config).map_err(|error| invalid(key, &error.to_string()))?;
+    *config = next_config;
+    Ok(())
+}
+
+/// List every leaf as a dotted `section.field` key and its value.
+///
+/// The password leaf is redacted. The schema version has no section and is not
+/// listed.
+#[must_use]
+pub fn list(config: &Config) -> Vec<(String, Value)> {
+    let Value::Object(sections) = document(config) else {
+        return Vec::new();
+    };
+    let mut leaves = Vec::new();
+    for (section, value) in sections {
+        let Value::Object(fields) = value else {
+            continue;
+        };
+        for (field, value) in fields {
+            let key = format!("{section}.{field}");
+            let value = if key == PASSWORD_KEY {
+                Value::String(REDACTED.to_owned())
+            } else {
+                value
+            };
+            leaves.push((key, value));
+        }
+    }
+    leaves
+}
+
+fn document(config: &Config) -> Value {
+    serde_json::to_value(ConfigFile::from(config)).unwrap_or(Value::Null)
+}
+
+fn split_key(key: &str) -> Result<(&str, &str), KeyError> {
+    let mut parts = key.split('.');
+    let section = parts.next().unwrap_or_default();
+    let Some(field) = parts.next() else {
+        return Err(KeyError::Unknown {
+            key: key.to_owned(),
+        });
+    };
+    if parts.next().is_some() || section.is_empty() || field.is_empty() {
+        return Err(KeyError::Unknown {
+            key: key.to_owned(),
+        });
+    }
+    Ok((section, field))
+}
+
+fn walk<'a>(root: &'a Value, key: &str) -> Result<&'a Value, KeyError> {
+    let (section, field) = split_key(key)?;
+    root.get(section)
+        .and_then(|value| value.get(field))
+        .ok_or_else(|| KeyError::Unknown {
+            key: key.to_owned(),
+        })
+}
+
+fn walk_mut<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Value, KeyError> {
+    let (section, field) = split_key(key)?;
+    root.get_mut(section)
+        .and_then(|value| value.get_mut(field))
+        .ok_or_else(|| KeyError::Unknown {
+            key: key.to_owned(),
+        })
+}
+
+fn coerce(current: &Value, key: &str, raw: &str) -> Result<Value, KeyError> {
+    match current {
+        Value::String(_) => Ok(Value::String(raw.to_owned())),
+        Value::Bool(_) => parse_bool(raw)
+            .map(Value::Bool)
+            .ok_or_else(|| invalid(key, "expected true or false")),
+        Value::Number(number) if number.is_f64() => {
+            let parsed = raw
+                .parse::<f64>()
+                .map_err(|_| invalid(key, "expected a number"))?;
+            let number = serde_json::Number::from_f64(parsed)
+                .ok_or_else(|| invalid(key, "expected a finite number"))?;
+            Ok(Value::Number(number))
+        }
+        Value::Number(_) => {
+            let parsed = raw
+                .parse::<i64>()
+                .map_err(|_| invalid(key, "expected an integer"))?;
+            Ok(Value::Number(serde_json::Number::from(parsed)))
+        }
+        Value::Array(_) => parse_sites(key, raw).map(Value::Array),
+        _ => Err(KeyError::Unknown {
+            key: key.to_owned(),
+        }),
+    }
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_sites(key: &str, raw: &str) -> Result<Vec<Value>, KeyError> {
+    raw.split(',')
+        .map(str::trim)
+        .map(|item| {
+            if item.is_empty() {
+                Err(invalid(key, "a site is empty"))
+            } else {
+                Ok(Value::String(item.to_owned()))
+            }
+        })
+        .collect()
+}
+
+fn invalid(key: &str, message: &str) -> KeyError {
+    KeyError::Invalid {
+        key: key.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

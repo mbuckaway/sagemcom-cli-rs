@@ -3791,15 +3791,13 @@ fn test_read_leaf_table_names_an_existing_functional_test() {
 fn test_paths_returns_the_typed_catalog_unavailable_error() {
     // Arrange — the catalog asset is a named exclusion (`PARITY.md` §7.2).
     let global = crate::cli::GlobalArgs::default();
+    let mut config = sagemcom_config::Config::default();
+    config.modem.host = String::new();
+    config.modem.user = String::new();
+    config.control.socket_path = String::new();
     let resolved = crate::config::ResolvedConfig {
-        config: crate::config::Config {
-            host: String::new(),
-            user: String::new(),
-        },
-        password: None,
-        output_format: None,
-        ca_cert: None,
-        insecure: false,
+        config,
+        path: PathBuf::from("/tmp/config.toml"),
     };
     let options = crate::output::OutputOptions {
         format: crate::cli::Format::Json,

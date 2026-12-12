@@ -17,7 +17,7 @@ use super::{
     subcommand_with, unix_now, write_marker,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
-use crate::config::Platform;
+use sagemcom_config::paths::Platform;
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {

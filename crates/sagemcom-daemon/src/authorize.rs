@@ -13,8 +13,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sagemcom_config::paths::Platform;
+
 use crate::cli::{Cli, ExitStatus, RunContext};
-use crate::config::{self, ConfigError, Platform};
+use crate::config::{self, ConfigError};
 
 /// Set the marker file name that the grant writes.
 const MARKER_NAME: &str = "local-network-grant";

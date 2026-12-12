@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use clap::{Parser, Subcommand};
+use sagemcom_config::paths::Platform;
 
 use crate::authorize::{self, AuthorizeOutcome};
-use crate::config::{self, Platform};
+use crate::config;
 use crate::service;
 
 /// Report the exit status of one daemon command.
@@ -176,7 +177,7 @@ fn run_install(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStatus
         return Ok(ExitStatus::Failure);
     };
     let command = OperatorCommand {
-        platform: config::current_platform(),
+        platform: Platform::current(),
         cli,
         exe: &exe,
     };
@@ -234,7 +235,7 @@ fn run_authorize(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
         return Ok(ExitStatus::Failure);
     };
     let command = OperatorCommand {
-        platform: config::current_platform(),
+        platform: Platform::current(),
         cli,
         exe: &exe,
     };
@@ -298,7 +299,7 @@ fn report_authorize(
 /// Stop the platform service and remove its service file.
 fn run_uninstall(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
-    match service::uninstall(config::current_platform(), context.env, run) {
+    match service::uninstall(Platform::current(), context.env, run) {
         Ok(_) => Ok(ExitStatus::Success),
         Err(error) => {
             writeln!(context.stderr, "error: {error}")?;
@@ -310,7 +311,7 @@ fn run_uninstall(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
 /// Start the installed platform service.
 fn run_start(context: &mut RunContext<'_>) -> io::Result<ExitStatus> {
     let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
-    match service::start(config::current_platform(), context.env, run) {
+    match service::start(Platform::current(), context.env, run) {
         Ok(report) => {
             writeln!(context.stdout, "started {}", report.service)?;
             Ok(ExitStatus::Success)

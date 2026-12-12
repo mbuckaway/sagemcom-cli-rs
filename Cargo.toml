@@ -1,7 +1,12 @@
 # Virtual workspace root. The crates live in crates/.
 [workspace]
 resolver = "3"
-members = ["crates/sagemcom-api", "crates/sagemcom-cli", "crates/sagemcom-daemon"]
+members = [
+  "crates/sagemcom-api",
+  "crates/sagemcom-cli",
+  "crates/sagemcom-config",
+  "crates/sagemcom-daemon",
+]
 
 [workspace.package]
 edition = "2024"
@@ -16,6 +21,7 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "tok
 clap = { version = "=4.6.10", features = ["derive"] }
 dotenvy = "=0.15.7"
 hmac = "=0.12.1"
+if-addrs = "=0.16.0"
 jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 md-5 = "=0.10.6"
 rand = "=0.9.5"

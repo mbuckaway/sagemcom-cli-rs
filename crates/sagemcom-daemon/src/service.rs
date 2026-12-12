@@ -20,8 +20,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sagemcom_config::paths::Platform;
+
 use crate::cli::ExitStatus;
-use crate::config::{self, Platform};
+use crate::config;
 
 /// Set the `LaunchAgent` label and the systemd instance name.
 const LABEL: &str = "ca.buckaway.sagemcom-daemon";

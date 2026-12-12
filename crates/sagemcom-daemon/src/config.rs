@@ -19,6 +19,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sagemcom_config::paths::{MAX_SOCKET_PATH, Platform, default_socket_path};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -69,21 +70,6 @@ const MAX_API_MIN_INTERVAL_MS: i64 = 86_400_000;
 /// Set the longest stuck-modem cooldown in seconds, 30 days.
 const MAX_STUCK_COOLDOWN_SECS: i64 = 2_592_000;
 
-/// Set the longest socket path that a Unix-domain address can hold on Linux.
-#[cfg(target_os = "linux")]
-pub(crate) const MAX_SOCKET_PATH: usize = 107;
-
-/// Set the longest socket path that a Unix-domain address can hold on macOS.
-#[cfg(not(target_os = "linux"))]
-pub(crate) const MAX_SOCKET_PATH: usize = 103;
-
-/// Set the socket path used when the platform gives no private directory.
-///
-/// The runbook tells the operator to set `control.socket_path` when neither
-/// `XDG_RUNTIME_DIR` nor `HOME` is set, because a world-writable parent is
-/// rejected.
-const FALLBACK_SOCKET_PATH: &str = "/tmp/sagemcom-daemon.sock";
-
 const FIELD_INTERVAL: &str = "daemon.interval_secs";
 const FIELD_API_MIN_INTERVAL: &str = "daemon.api_min_interval_ms";
 const FIELD_PROBE_TIMEOUT: &str = "daemon.probe_timeout_secs";
@@ -100,15 +86,6 @@ const FIELD_PORT: &str = "modem.port";
 const FIELD_USER: &str = "modem.user";
 const FIELD_SITES: &str = "probes.sites";
 const FIELD_SOCKET: &str = "control.socket_path";
-
-/// Select the operating system that fixes the platform paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Platform {
-    /// Use the macOS home-directory paths.
-    MacOs,
-    /// Use the Linux XDG paths.
-    Linux,
-}
 
 /// Hold the whole `daemon.toml` document.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -427,8 +404,15 @@ impl Default for ProbesSection {
 
 impl Default for ControlSection {
     fn default() -> Self {
+        let home = home_path(&process_env);
+        let runtime = process_env("XDG_RUNTIME_DIR");
         Self {
-            socket_path: default_socket_path(current_platform(), &process_env),
+            socket_path: default_socket_path(
+                Platform::current(),
+                home.as_deref(),
+                runtime.as_deref(),
+            )
+            .unwrap_or_default(),
         }
     }
 }
@@ -444,35 +428,6 @@ impl Default for ControlSection {
 )]
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
-}
-
-/// Return the socket path that the platform uses by default.
-#[must_use]
-pub fn default_socket_path(platform: Platform, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    match platform {
-        Platform::MacOs => home_path(env).map_or_else(
-            || PathBuf::from(FALLBACK_SOCKET_PATH),
-            |home| home.join("Library/Application Support/sagemcom/daemon.sock"),
-        ),
-        Platform::Linux => env("XDG_RUNTIME_DIR")
-            .filter(|directory| !directory.is_empty())
-            .map_or_else(
-                || linux_fallback_socket_path(env),
-                |directory| Path::new(&directory).join("sagemcom-daemon.sock"),
-            ),
-    }
-}
-
-/// Return the private socket path used when Linux has no `XDG_RUNTIME_DIR`.
-///
-/// `$HOME/.local/state/sagemcom/daemon.sock` has a parent that the daemon can
-/// create with mode 0700, so the default passes the socket validation. The
-/// `/tmp` path is reached only when the environment supplies no home either.
-fn linux_fallback_socket_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    home_path(env).map_or_else(
-        || PathBuf::from(FALLBACK_SOCKET_PATH),
-        |home| home.join(".local/state/sagemcom/daemon.sock"),
-    )
 }
 
 /// Return the config path from `$XDG_CONFIG_HOME`, or from `$HOME`.
@@ -505,16 +460,6 @@ pub(crate) fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) const fn current_platform() -> Platform {
-    Platform::MacOs
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) const fn current_platform() -> Platform {
-    Platform::Linux
 }
 
 impl DaemonConfig {
@@ -753,6 +698,12 @@ fn is_probe_url(value: &str) -> bool {
 /// would refuse with exit 2; [`crate::control::bind`] keeps its own check as
 /// defence.
 fn validate_socket_path(path: &Path) -> Result<(), ConfigError> {
+    if path.as_os_str().is_empty() {
+        return Err(invalid(
+            FIELD_SOCKET,
+            "must be set; HOME and XDG_RUNTIME_DIR are unset",
+        ));
+    }
     let length = path.as_os_str().len();
     if length > MAX_SOCKET_PATH {
         return Err(invalid(

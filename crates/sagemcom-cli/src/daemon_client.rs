@@ -2,17 +2,17 @@
 
 //! Send control-plane requests over a Unix socket and resolve its path.
 //!
-//! Discovery follows `DESIGN.md` §11.3: the `--socket` flag, then
-//! `[control].socket_path` in `daemon.toml`, then the platform default.
-//! Every connect failure folds into [`DaemonError::Transport`], because the
-//! CLI never reports the operating-system error.
+//! Discovery follows the unified configuration: the `control.socket_path`
+//! value that the caller already loaded, then the platform default. Every
+//! connect failure folds into [`DaemonError::Transport`], because the CLI never
+//! reports the operating-system error.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, ClientBuilder, RequestBuilder};
+use sagemcom_config::paths::{Platform, default_socket_path};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -20,12 +20,6 @@ use serde_json::Value;
 const BASE_URL: &str = "http://localhost";
 /// Set the content type of a request that carries a JSON body.
 const JSON_CONTENT_TYPE: &str = "application/json";
-/// Set the socket path used when the platform gives no home directory.
-const FALLBACK_SOCKET_PATH: &str = "/tmp/sagemcom-daemon.sock";
-/// Set the directory name under the XDG or home root.
-const CONFIG_DIR_NAME: &str = "sagemcom";
-/// Set the daemon configuration file name.
-const DAEMON_FILE_NAME: &str = "daemon.toml";
 
 /// Send control-plane requests over one Unix socket.
 #[derive(Debug)]
@@ -190,14 +184,12 @@ pub enum DaemonError {
     /// Report a body that is not the documented JSON.
     #[error("daemon returned a malformed response")]
     Malformed,
-    /// Report a daemon configuration file that cannot be used.
-    #[error("cannot load daemon config {path}: {message}")]
-    Discovery {
-        /// Set the configuration path.
-        path: PathBuf,
-        /// Set the parser or operating-system message.
-        message: String,
-    },
+    /// Report that no socket path resolves.
+    #[error(
+        "cannot resolve the daemon socket path: set `control.socket_path` in the configuration \
+         file, or set HOME or XDG_RUNTIME_DIR"
+    )]
+    SocketPathMissing,
 }
 
 /// Name one daemon error kind from the wire vocabulary.
@@ -267,114 +259,26 @@ struct ErrorBody {
     field: Option<String>,
 }
 
-/// Select the operating system that fixes the platform paths.
+/// Resolve the socket path from the loaded configuration and the platform.
 ///
-/// Public so the integration suite can pin both platform branches; the
-/// production entry point is [`resolve_socket_path`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Platform {
-    /// Use the macOS home-directory path.
-    MacOs,
-    /// Use the Linux XDG paths.
-    Linux,
-}
-
-/// Resolve the socket path from the flag, the config file and the platform.
+/// A non-empty `control.socket_path` wins. An empty value falls back to the
+/// platform default under `HOME` or `XDG_RUNTIME_DIR`.
 ///
 /// # Errors
 ///
-/// Return [`DaemonError::Discovery`] when the daemon config exists but cannot
-/// be read or parsed.
+/// Return [`DaemonError::SocketPathMissing`] when the configuration is empty
+/// and no platform default supplies a socket path.
 pub fn resolve_socket_path(
-    socket_flag: Option<&Path>,
+    configured: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<PathBuf, DaemonError> {
-    if let Some(path) = socket_flag {
-        return Ok(path.to_path_buf());
+    if !configured.is_empty() {
+        return Ok(PathBuf::from(configured));
     }
-    if let Some(path) = daemon_toml_socket(env)? {
-        return Ok(path);
-    }
-    Ok(default_socket_path(current_platform(), env))
-}
-
-/// Read the socket path from `[control]` in the default `daemon.toml`.
-fn daemon_toml_socket(
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<PathBuf>, DaemonError> {
-    let Some(path) = daemon_config_path(env) else {
-        return Ok(None);
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(DaemonError::Discovery {
-                path,
-                message: error.to_string(),
-            });
-        }
-    };
-    let file: toml::Value = match toml::from_str(&text) {
-        Ok(file) => file,
-        Err(error) => {
-            return Err(DaemonError::Discovery {
-                path,
-                message: error.to_string(),
-            });
-        }
-    };
-    control_socket_path(&file, &path)
-}
-
-/// Read `[control].socket_path` from one parsed `daemon.toml`.
-///
-/// The daemon owns the whole file, so the other tables are ignored. The
-/// `[control]` table itself is strict: an unknown key is an error rather than a
-/// silent fallback to a different socket than the daemon bound.
-fn control_socket_path(file: &toml::Value, path: &Path) -> Result<Option<PathBuf>, DaemonError> {
-    let Some(control) = file.get("control") else {
-        return Ok(None);
-    };
-    let Some(table) = control.as_table() else {
-        return Err(discovery(path, "control must be a table"));
-    };
-    for key in table.keys() {
-        if key != "socket_path" {
-            return Err(discovery(path, &format!("unknown key control.{key}")));
-        }
-    }
-    let Some(value) = table.get("socket_path") else {
-        return Ok(None);
-    };
-    let Some(text) = value.as_str() else {
-        return Err(discovery(path, "control.socket_path must be a string"));
-    };
-    Ok(Some(PathBuf::from(text)))
-}
-
-/// Build one discovery error for a `daemon.toml` that cannot be used.
-fn discovery(path: &Path, message: &str) -> DaemonError {
-    DaemonError::Discovery {
-        path: path.to_path_buf(),
-        message: message.to_owned(),
-    }
-}
-
-/// Return the default daemon config path from the environment.
-fn daemon_config_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(root) = env("XDG_CONFIG_HOME").filter(|directory| !directory.is_empty()) {
-        return Some(
-            Path::new(&root)
-                .join(CONFIG_DIR_NAME)
-                .join(DAEMON_FILE_NAME),
-        );
-    }
-    home_path(env).map(|home| {
-        home.join(".config")
-            .join(CONFIG_DIR_NAME)
-            .join(DAEMON_FILE_NAME)
-    })
+    let home = home_path(env);
+    let runtime = env("XDG_RUNTIME_DIR");
+    default_socket_path(Platform::current(), home.as_deref(), runtime.as_deref())
+        .ok_or(DaemonError::SocketPathMissing)
 }
 
 /// Return the home directory when the environment supplies one.
@@ -382,43 +286,6 @@ fn home_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-}
-
-/// Return the socket path that the platform uses by default.
-#[must_use]
-pub fn default_socket_path(platform: Platform, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    match platform {
-        Platform::MacOs => home_path(env).map_or_else(
-            || PathBuf::from(FALLBACK_SOCKET_PATH),
-            |home| home.join("Library/Application Support/sagemcom/daemon.sock"),
-        ),
-        Platform::Linux => env("XDG_RUNTIME_DIR")
-            .filter(|directory| !directory.is_empty())
-            .map_or_else(
-                || linux_fallback_socket_path(env),
-                |directory| Path::new(&directory).join("sagemcom-daemon.sock"),
-            ),
-    }
-}
-
-/// Return the private socket path used when Linux has no runtime directory.
-fn linux_fallback_socket_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    home_path(env).map_or_else(
-        || PathBuf::from(FALLBACK_SOCKET_PATH),
-        |home| home.join(".local/state/sagemcom/daemon.sock"),
-    )
-}
-
-/// Return the operating system that runs this build.
-#[cfg(target_os = "macos")]
-const fn current_platform() -> Platform {
-    Platform::MacOs
-}
-
-/// Return the operating system that runs this build.
-#[cfg(not(target_os = "macos"))]
-const fn current_platform() -> Platform {
-    Platform::Linux
 }
 
 #[cfg(test)]

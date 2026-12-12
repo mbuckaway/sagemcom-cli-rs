@@ -6,13 +6,13 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use sagemcom_config::paths::Platform;
 use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LOG_FILE_ENV, LogSink, LogWriter, resolve_log_path,
 };
-use crate::config::Platform;
 
 /// Return no environment value.
 fn no_env(_key: &str) -> Option<String> {

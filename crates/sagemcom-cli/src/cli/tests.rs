@@ -6,21 +6,20 @@ use std::time::Duration;
 use clap::Parser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, ValueEnum};
-use sagemcom_api::{
-    ApiError, ApiMode, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod, SessionState, TransportError,
-};
+use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportError};
+use sagemcom_config::{Config, HiddenString, OutputFormat, Protocol};
 use serde_json::json;
 
 use super::{
     Cli, CliError, Command as CliCommand, DaemonCommand, DaemonConfigCommand, DdnsCommand,
     DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs, HiddenValue,
-    HostCommand, LedsMode, MAX_MIN_REQUEST_INTERVAL_MS, NO_PASSWORD, PortfwCommand, ResolvedConfig,
-    SystemCommand, UpnpCommand, WifiCommand, build_client_with_cache_dir, build_transport,
-    clear_cache, clears_cache, client_config, finish, flag_pair, output_options,
+    HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand,
+    WifiCommand, api_mode, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
+    client_config, connection_timeout, finish, flag_pair, format_from_config, output_options,
     parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
-use crate::config::{Config, ConfigFlags};
+use crate::config::ConfigFlags;
 use crate::output::{self, OutputOptions};
 
 // A throwaway self-signed public test certificate. It was generated with
@@ -86,31 +85,81 @@ impl Drop for TempCacheDir {
 }
 
 #[test]
-fn test_cli_tls_flags_parse_in_forward_order() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_removed_timeout_flag_is_usage_error() {
     // Arrange
-    let argv = ["sagemcom", "--ca-cert", "x", "--insecure", "get", "/Device"];
+    let argv = ["sagemcom", "--timeout", "5", "get", "/Device"];
 
     // Act
-    let cli = Cli::try_parse_from(argv)?;
+    let error = Cli::try_parse_from(argv).err();
 
     // Assert
-    assert_eq!(cli.global.ca_cert, Some(PathBuf::from("x")));
-    assert!(cli.global.insecure);
-    Ok(())
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
 }
 
 #[test]
-fn test_cli_tls_flags_parse_in_reverse_order() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_removed_min_request_interval_flag_is_usage_error() {
     // Arrange
-    let argv = ["sagemcom", "--insecure", "--ca-cert", "x", "get", "/Device"];
+    let argv = [
+        "sagemcom",
+        "--min-request-interval-ms",
+        "0",
+        "get",
+        "/Device",
+    ];
 
     // Act
-    let cli = Cli::try_parse_from(argv)?;
+    let error = Cli::try_parse_from(argv).err();
 
     // Assert
-    assert_eq!(cli.global.ca_cert, Some(PathBuf::from("x")));
-    assert!(cli.global.insecure);
-    Ok(())
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_removed_env_file_flag_is_usage_error() {
+    // Arrange
+    let argv = ["sagemcom", "--env-file", "creds.env", "get", "/Device"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_removed_ca_cert_flag_is_usage_error() {
+    // Arrange
+    let argv = ["sagemcom", "--ca-cert", "ca.pem", "get", "/Device"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_removed_insecure_flag_is_usage_error() {
+    // Arrange
+    let argv = ["sagemcom", "--insecure", "get", "/Device"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_removed_socket_flag_is_usage_error() {
+    // Arrange
+    let argv = ["sagemcom", "daemon", "status", "--socket", "/tmp/d.sock"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
 }
 
 #[test]
@@ -127,9 +176,9 @@ fn test_cli_command_definition_is_valid() {
 }
 
 #[test]
-fn test_cli_daemon_socket_before_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_daemon_status_parses() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let argv = ["sagemcom", "daemon", "--socket", "/tmp/d.sock", "status"];
+    let argv = ["sagemcom", "daemon", "status"];
 
     // Act
     let cli = Cli::try_parse_from(argv)?;
@@ -138,28 +187,8 @@ fn test_cli_daemon_socket_before_subcommand_parses() -> Result<(), Box<dyn std::
     assert!(matches!(
         cli.command,
         CliCommand::Daemon {
-            socket: Some(socket),
             command: DaemonCommand::Status,
-        } if socket.as_path() == Path::new("/tmp/d.sock")
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_cli_daemon_socket_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let argv = ["sagemcom", "daemon", "status", "--socket", "/tmp/d.sock"];
-
-    // Act
-    let cli = Cli::try_parse_from(argv)?;
-
-    // Assert
-    assert!(matches!(
-        cli.command,
-        CliCommand::Daemon {
-            socket: Some(socket),
-            command: DaemonCommand::Status,
-        } if socket.as_path() == Path::new("/tmp/d.sock")
+        }
     ));
     Ok(())
 }
@@ -183,7 +212,6 @@ fn test_cli_daemon_config_set_parses_key_and_value() -> Result<(), Box<dyn std::
     assert!(matches!(
         cli.command,
         CliCommand::Daemon {
-            socket: None,
             command: DaemonCommand::Config {
                 command: DaemonConfigCommand::Set { pairs },
             },
@@ -213,7 +241,6 @@ fn test_cli_daemon_config_set_parses_two_pairs() -> Result<(), Box<dyn std::erro
     assert!(matches!(
         cli.command,
         CliCommand::Daemon {
-            socket: None,
             command: DaemonCommand::Config {
                 command: DaemonConfigCommand::Set { pairs },
             },
@@ -240,7 +267,6 @@ fn test_cli_daemon_config_show_parses() -> Result<(), Box<dyn std::error::Error>
     assert!(matches!(
         cli.command,
         CliCommand::Daemon {
-            socket: None,
             command: DaemonCommand::Config {
                 command: DaemonConfigCommand::Show,
             },
@@ -403,9 +429,7 @@ fn test_cli_global_flags_before_subcommand_parse() -> Result<(), Box<dyn std::er
         "--password",
         "pw",
         "--config",
-        "cli.toml",
-        "--env-file",
-        "creds.env",
+        "config.toml",
         "get",
         "/Device",
     ];
@@ -420,8 +444,7 @@ fn test_cli_global_flags_before_subcommand_parse() -> Result<(), Box<dyn std::er
         cli.global.password.as_ref().map(HiddenValue::expose),
         Some("pw")
     );
-    assert_eq!(cli.global.config, Some(PathBuf::from("cli.toml")));
-    assert_eq!(cli.global.env_file, Some(PathBuf::from("creds.env")));
+    assert_eq!(cli.global.config, Some(PathBuf::from("config.toml")));
     Ok(())
 }
 
@@ -509,9 +532,12 @@ fn test_cli_root_help_lists_global_flags() {
     assert!(help.contains("--user"));
     assert!(help.contains("--password"));
     assert!(help.contains("--config"));
-    assert!(help.contains("--env-file"));
-    assert!(help.contains("--ca-cert"));
-    assert!(help.contains("--insecure"));
+    assert!(!help.contains("--env-file"));
+    assert!(!help.contains("--ca-cert"));
+    assert!(!help.contains("--insecure"));
+    assert!(!help.contains("--timeout"));
+    assert!(!help.contains("--min-request-interval-ms"));
+    assert!(!help.contains("--socket"));
 }
 
 #[test]
@@ -571,9 +597,9 @@ fn test_cli_help_shows_no_password_default() {
         .map(|error| error.to_string())
         .unwrap_or_default();
 
-    // Assert — the password has no default; the timeout does (30 s, like the
-    // oracle's `show_default`). Clap renders a long option's default on its own
-    // line, so inspect the block rather than the header line alone.
+    // Assert — the password has no default, so the configuration file owns it.
+    // Clap renders a long option's default on its own line, so inspect the
+    // block rather than the header line alone.
     let password_block = help
         .lines()
         .skip_while(|line| !line.contains("--password"))
@@ -581,7 +607,6 @@ fn test_cli_help_shows_no_password_default() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!password_block.contains("default:"));
-    assert!(help.contains("[default: 30]"));
 }
 
 #[test]
@@ -610,22 +635,22 @@ fn test_cli_config_flags_carry_host_user_and_password() {
 }
 
 #[test]
-fn test_cli_config_flags_carry_output_and_tls() {
+fn test_cli_config_flags_carry_config_path_and_output() {
     // Arrange
     let global = GlobalArgs {
+        config: Some(PathBuf::from("/tmp/config.toml")),
         output: Some(Format::Tsv),
-        ca_cert: Some(PathBuf::from("ca.pem")),
-        insecure: true,
         ..GlobalArgs::default()
     };
+    let untrusted = format!("{global:?}");
 
     // Act
     let flags = global.config_flags();
 
     // Assert
+    assert_eq!(flags.config, Some(PathBuf::from("/tmp/config.toml")));
     assert_eq!(flags.output, Some(Format::Tsv));
-    assert_eq!(flags.ca_cert, Some(PathBuf::from("ca.pem")));
-    assert!(flags.insecure);
+    assert!(!untrusted.contains("env_file"));
 }
 
 #[test]
@@ -640,10 +665,27 @@ fn test_cli_config_flags_default_to_none() {
     assert_eq!(flags, ConfigFlags::default());
 }
 
+/// Write one valid configuration with mode 0600 and return its path.
+fn write_scoped_config(dir: &Path, host: &str, user: &str) -> Result<PathBuf, std::io::Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut config = Config::default();
+    config.modem.host = host.to_owned();
+    config.modem.user = user.to_owned();
+    config.modem.password = HiddenString::from("fixture-input");
+    config.control.socket_path = "/sagemcom-cli-test-does-not-exist/daemon.sock".to_owned();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, sagemcom_config::template::render(&config))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 #[test]
 fn test_cli_resolve_config_uses_flag_host_and_user() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_scoped_config(dir.path(), "file-host", "file-user")?;
     let global = GlobalArgs {
+        config: Some(path.clone()),
         host: Some("flag-host".to_owned()),
         user: Some("flag-user".to_owned()),
         ..GlobalArgs::default()
@@ -653,13 +695,14 @@ fn test_cli_resolve_config_uses_flag_host_and_user() -> Result<(), Box<dyn std::
     let resolved = resolve_config(&global)?;
 
     // Assert
-    assert_eq!(resolved.config.host, "flag-host");
-    assert_eq!(resolved.config.user, "flag-user");
+    assert_eq!(resolved.config.modem.host, "flag-host");
+    assert_eq!(resolved.config.modem.user, "flag-user");
+    assert_eq!(resolved.path, path);
     Ok(())
 }
 
 #[test]
-fn test_cli_resolve_config_unreadable_file_is_usage_error() {
+fn test_cli_resolve_config_unreadable_file_is_configuration_error() {
     // Arrange: a directory is not a readable TOML file.
     let global = GlobalArgs {
         config: Some(std::env::temp_dir()),
@@ -670,8 +713,8 @@ fn test_cli_resolve_config_unreadable_file_is_usage_error() {
     let result = resolve_config(&global);
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(8));
+    assert!(matches!(result, Err(CliError::Config(_))));
 }
 
 #[test]
@@ -781,7 +824,7 @@ fn test_cli_global_args_debug_redacts_password() {
 
     // Assert
     assert!(!debug.contains("fixture-input"));
-    assert!(debug.contains("password: \"***\""));
+    assert!(debug.contains("password: Some(\"***\")"));
 }
 
 #[test]
@@ -814,7 +857,7 @@ fn test_cli_debug_redacts_password() {
 
     // Assert
     assert!(!debug.contains("fixture-input"));
-    assert!(debug.contains("password: \"***\""));
+    assert!(debug.contains("password: Some(\"***\")"));
 }
 
 #[test]
@@ -849,15 +892,15 @@ fn test_cli_transport_error_maps_to_usage() {
 
 /// Return one resolved configuration with the given password.
 fn resolved_config(password: Option<&str>) -> ResolvedConfig {
+    let mut config = Config::default();
+    config.modem.host = "flag-host".to_owned();
+    config.modem.user = "flag-user".to_owned();
+    config.modem.password = HiddenString::from(password.unwrap_or_default());
+    config.modem.protocol = Protocol::Legacy;
+    config.control.socket_path = "/sagemcom-cli-test-does-not-exist/daemon.sock".to_owned();
     ResolvedConfig {
-        config: Config {
-            host: "flag-host".to_owned(),
-            user: "flag-user".to_owned(),
-        },
-        password: password.map(str::to_owned),
-        output_format: None,
-        ca_cert: None,
-        insecure: false,
+        config,
+        path: PathBuf::from("/tmp/config.toml"),
     }
 }
 
@@ -1074,147 +1117,138 @@ fn test_cli_client_config_carries_host_user_and_password() {
     let resolved = resolved_config(Some("fixture-input"));
 
     // Act
-    let config = client_config(&resolved, "fixture-input", Duration::from_millis(750));
+    let config = client_config(&resolved, "fixture-input");
 
     // Assert
-    assert_eq!(config.host, "flag-host");
+    assert_eq!(config.host, "flag-host:80");
     assert_eq!(config.user, "flag-user");
     assert_eq!(config.password, "fixture-input");
     assert!(!config.saltrouter_compat);
     assert_eq!(config.authentication_method, EncryptionMethod::Sha512);
     assert_eq!(config.api_mode, ApiMode::Legacy);
-    assert_eq!(config.min_request_interval, Duration::from_millis(750));
+    assert_eq!(config.min_request_interval, Duration::from_millis(500));
 }
 
 #[test]
-fn test_cli_min_request_interval_defaults_to_the_api_default() {
+fn test_cli_client_config_uses_configured_min_interval() {
     // Arrange
-    let global = GlobalArgs::default();
+    let mut resolved = resolved_config(Some("fixture-input"));
+    resolved.config.connection.min_request_interval_ms = 0;
 
     // Act
-    let interval = global.min_request_interval();
+    let config = client_config(&resolved, "fixture-input");
 
     // Assert
-    assert_eq!(interval, DEFAULT_MIN_REQUEST_INTERVAL);
-}
-
-#[test]
-fn test_cli_min_request_interval_zero_parses() {
-    // Arrange
-    let argv = [
-        "sagemcom",
-        "--min-request-interval-ms",
-        "0",
-        "get",
-        "Device/X",
-    ];
-
-    // Act
-    let parsed = Cli::try_parse_from(argv)
-        .ok()
-        .map(|cli| cli.global.min_request_interval());
-
-    // Assert
-    assert_eq!(parsed, Some(Duration::ZERO));
-}
-
-#[test]
-fn test_cli_min_request_interval_zero_reaches_client_config()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — `build_client_with_cache_dir` passes the parsed flag through
-    // `cli.global.min_request_interval()` into `client_config`.
-    let argv = [
-        "sagemcom",
-        "--min-request-interval-ms",
-        "0",
-        "get",
-        "Device/X",
-    ];
-    let cli = Cli::try_parse_from(argv)?;
-    let resolved = resolved_config(Some("fixture-input"));
-
-    // Act
-    let config = client_config(
-        &resolved,
-        "fixture-input",
-        cli.global.min_request_interval(),
-    );
-
-    // Assert — the zero flag reaches `ClientConfig` and disables the pacer.
     assert_eq!(config.min_request_interval, Duration::ZERO);
-    Ok(())
 }
 
 #[test]
-fn test_cli_min_request_interval_custom_reaches_client_config()
--> Result<(), Box<dyn std::error::Error>> {
-    // Arrange — a value that is neither the default nor the disabled marker.
-    let argv = [
-        "sagemcom",
-        "--min-request-interval-ms",
-        "750",
-        "get",
-        "Device/X",
-    ];
-    let cli = Cli::try_parse_from(argv)?;
-    let resolved = resolved_config(Some("fixture-input"));
-
-    // Act
-    let config = client_config(
-        &resolved,
-        "fixture-input",
-        cli.global.min_request_interval(),
-    );
-
-    // Assert — the parsed milliseconds reach `ClientConfig` unchanged.
-    assert_eq!(config.min_request_interval, Duration::from_millis(750));
-    Ok(())
-}
-
-#[test]
-fn test_cli_min_request_interval_clamps_to_one_day() {
-    // Arrange — an enormous value that would overflow a pacer sleep.
-    let global = GlobalArgs {
-        min_request_interval_ms: u64::MAX,
-        ..GlobalArgs::default()
-    };
-
-    // Act
-    let interval = global.min_request_interval();
-
-    // Assert — the flag clamps to the daemon schema's one-day ceiling.
-    assert_eq!(interval, Duration::from_millis(MAX_MIN_REQUEST_INTERVAL_MS));
-}
-
-#[test]
-fn test_cli_min_request_interval_keeps_the_maximum() {
-    // Arrange — exactly the documented ceiling.
-    let global = GlobalArgs {
-        min_request_interval_ms: MAX_MIN_REQUEST_INTERVAL_MS,
-        ..GlobalArgs::default()
-    };
-
-    // Act
-    let interval = global.min_request_interval();
-
-    // Assert
-    assert_eq!(interval, Duration::from_millis(MAX_MIN_REQUEST_INTERVAL_MS));
-}
-
-#[test]
-fn test_cli_min_request_interval_help_shows_the_default() {
+fn test_cli_client_config_uses_saltrouter_compat() {
     // Arrange
-    let argv = ["sagemcom", "--help"];
+    let mut resolved = resolved_config(Some("fixture-input"));
+    resolved.config.connection.saltrouter_compat = true;
 
     // Act
-    let help = Cli::try_parse_from(argv)
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
+    let config = client_config(&resolved, "fixture-input");
 
     // Assert
-    assert!(help.contains("--min-request-interval-ms"));
-    assert!(help.contains("[default: 500]"));
+    assert!(config.saltrouter_compat);
+}
+
+#[test]
+fn test_cli_api_mode_maps_legacy() {
+    // Act
+    let mode = api_mode(Protocol::Legacy);
+
+    // Assert
+    assert_eq!(mode, ApiMode::Legacy);
+}
+
+#[test]
+fn test_cli_api_mode_maps_rest() {
+    // Act
+    let mode = api_mode(Protocol::Rest);
+
+    // Assert
+    assert_eq!(mode, ApiMode::Rest);
+}
+
+#[test]
+fn test_cli_api_mode_maps_auto() {
+    // Act
+    let mode = api_mode(Protocol::Auto);
+
+    // Assert
+    assert_eq!(mode, ApiMode::Auto);
+}
+
+#[test]
+fn test_cli_format_from_config_maps_each() {
+    // Arrange
+    let formats = [
+        OutputFormat::Json,
+        OutputFormat::Pretty,
+        OutputFormat::Jsonl,
+        OutputFormat::Tsv,
+        OutputFormat::Raw,
+    ];
+
+    // Act
+    let mapped = formats.map(format_from_config);
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [
+            Format::Json,
+            Format::Pretty,
+            Format::Jsonl,
+            Format::Tsv,
+            Format::Raw,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_connection_timeout_uses_config() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let config = sagemcom_config::ConnectionConfig {
+        timeout_secs: 12.5,
+        ..sagemcom_config::Config::default().connection
+    };
+
+    // Act
+    let timeout = connection_timeout(&config)?;
+
+    // Assert
+    assert_eq!(timeout, Duration::from_millis(12_500));
+    Ok(())
+}
+
+#[test]
+fn test_cli_connection_timeout_unrepresentable_is_configuration_error() {
+    // Arrange — 1e300 is finite but beyond `Duration`'s range.
+    let config = sagemcom_config::ConnectionConfig {
+        timeout_secs: 1e300,
+        ..sagemcom_config::Config::default().connection
+    };
+
+    // Act
+    let result = connection_timeout(&config);
+
+    // Assert
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(8));
+    assert!(matches!(result, Err(CliError::Config(_))));
+}
+
+#[test]
+fn test_cli_no_password_message_names_config_fix() {
+    // Act
+    let message = NO_PASSWORD;
+
+    // Assert
+    assert!(message.contains("sagemcom config set modem.password --stdin"));
+    assert!(message.contains("modem.password"));
 }
 
 #[test]
@@ -1275,23 +1309,6 @@ fn parsed_output_format(value: &str) -> Option<Format> {
     Cli::try_parse_from(["sagemcom", "get", "Device/X", "--output", value])
         .ok()
         .and_then(|cli| cli.global.output)
-}
-
-/// Return the clap exit code for one `--timeout` value.
-fn timeout_error_code(value: &str) -> Option<i32> {
-    let argument = format!("--timeout={value}");
-    Cli::try_parse_from(["sagemcom", argument.as_str(), "get", "Device/X"])
-        .err()
-        .map(|error| error.exit_code())
-}
-
-/// Return the duration that one hand-built timeout yields.
-fn duration_for(timeout: f64) -> Duration {
-    GlobalArgs {
-        timeout,
-        ..GlobalArgs::default()
-    }
-    .duration()
 }
 
 /// Return every subcommand name in the tree, sorted and with duplicates kept.
@@ -1357,91 +1374,6 @@ fn test_cli_format_rejects_unknown() {
 
     // Assert
     assert_eq!(error.map(|error| error.exit_code()), Some(2));
-}
-
-#[test]
-fn test_cli_timeout_accepts_positive() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange
-    let argv = ["sagemcom", "--timeout", "12.5", "get", "Device/X"];
-
-    // Act
-    let cli = Cli::try_parse_from(argv)?;
-
-    // Assert
-    assert_eq!(cli.global.duration(), Duration::from_millis(12_500));
-    Ok(())
-}
-
-#[test]
-fn test_cli_timeout_rejects_zero_and_negative() {
-    // Arrange
-    let values = ["0", "-1"];
-
-    // Act
-    let codes = values.map(timeout_error_code);
-
-    // Assert
-    assert_eq!(codes, [Some(2), Some(2)]);
-}
-
-#[test]
-fn test_cli_timeout_rejects_non_finite() {
-    // Arrange
-    let values = ["inf", "NaN"];
-
-    // Act
-    let codes = values.map(timeout_error_code);
-
-    // Assert
-    assert_eq!(codes, [Some(2), Some(2)]);
-}
-
-#[test]
-fn test_cli_timeout_rejects_unrepresentable() {
-    // Arrange — 1e300 is finite but far beyond `Duration`'s range.
-    let value = "1e300";
-
-    // Act
-    let code = timeout_error_code(value);
-
-    // Assert
-    assert_eq!(code, Some(2));
-}
-
-#[test]
-fn test_cli_timeout_rejects_non_number() {
-    // Arrange
-    let value = "soon";
-
-    // Act
-    let code = timeout_error_code(value);
-
-    // Assert
-    assert_eq!(code, Some(2));
-}
-
-#[test]
-fn test_cli_default_timeout_is_thirty_seconds() {
-    // Arrange
-    let global = GlobalArgs::default();
-
-    // Act
-    let duration = global.duration();
-
-    // Assert
-    assert_eq!(duration, Duration::from_secs(30));
-}
-
-#[test]
-fn test_cli_duration_falls_back_for_invalid_construction() {
-    // Arrange
-    let values = [0.0, -1.0, f64::NAN, f64::INFINITY];
-
-    // Act
-    let durations = values.map(duration_for);
-
-    // Assert
-    assert_eq!(durations, [Duration::from_secs(30); 4]);
 }
 
 #[test]
@@ -1639,17 +1571,122 @@ fn test_cli_command_tree_has_no_stub_leaf() {
     assert_eq!(names, expected);
 }
 
+/// List the config-key names that a flag id must not reuse.
+const CONFIG_KEY_NAMES: [&str; 29] = [
+    "host",
+    "port",
+    "user",
+    "password",
+    "protocol",
+    "timeout_secs",
+    "min_request_interval_ms",
+    "ca_cert",
+    "verify_tls",
+    "saltrouter_compat",
+    "format",
+    "interval_secs",
+    "probe_timeout_secs",
+    "failure_threshold",
+    "reboot_cooldown_secs",
+    "max_reboots_per_run",
+    "stuck_modem_cooldown_secs",
+    "scheduled_reboot_secs",
+    "scheduled_reboot_weekday",
+    "scheduled_reboot_time",
+    "schedule_timezone",
+    "interface",
+    "require_local_network_grant",
+    "sites",
+    "socket_path",
+    "file",
+    "filter",
+    "max_bytes",
+    "max_files",
+];
+
+/// Collect the arguments whose id names a configuration setting.
+///
+/// Return one `(command path, argument id, has default)` row per distinct id.
+fn config_setting_arguments(root: &clap::Command) -> Vec<(String, String, bool)> {
+    let mut found: std::collections::BTreeMap<String, (String, bool)> =
+        std::collections::BTreeMap::new();
+    collect_config_setting_arguments(root, "", &mut found);
+    found
+        .into_iter()
+        .map(|(id, (path, has_default))| (path, id, has_default))
+        .collect()
+}
+
+/// Walk one command node and record every config-setting argument.
+fn collect_config_setting_arguments(
+    command: &clap::Command,
+    prefix: &str,
+    found: &mut std::collections::BTreeMap<String, (String, bool)>,
+) {
+    let path = format!("{prefix} {}", command.get_name()).trim().to_owned();
+    for argument in command.get_arguments() {
+        if argument.is_positional() {
+            continue;
+        }
+        let id = argument.get_id().as_str().to_owned();
+        if CONFIG_KEY_NAMES.contains(&id.as_str()) {
+            let has_default = !argument.get_default_values().is_empty();
+            found.insert(id, (path.clone(), has_default));
+        }
+    }
+    for subcommand in command.get_subcommands() {
+        collect_config_setting_arguments(subcommand, &path, found);
+    }
+}
+
+#[test]
+fn test_cli_config_setting_flags_are_only_host_user_password() {
+    // Arrange
+    let root = Cli::command();
+
+    // Act
+    let found = config_setting_arguments(&root);
+    let ids: Vec<&str> = found
+        .iter()
+        .map(|(_path, id, _has_default)| id.as_str())
+        .collect();
+    let with_default: Vec<&(String, String, bool)> = found
+        .iter()
+        .filter(|(_path, _id, has_default)| *has_default)
+        .collect();
+
+    // Assert — a new flag must never shadow a configuration key, and the three
+    // surviving overrides must let the file own the default.
+    assert_eq!(
+        ids,
+        vec!["host", "password", "user"],
+        "unexpected configuration-setting flags: {found:?}"
+    );
+    assert_eq!(
+        with_default,
+        Vec::<&(String, String, bool)>::new(),
+        "configuration-setting flags must not carry a default_value: {with_default:?}"
+    );
+}
+
 /// Build one resolved configuration with the given output format.
 fn resolved_with_format(format: Option<Format>) -> ResolvedConfig {
+    let mut config = Config::default();
+    config.modem.host = "flag-host".to_owned();
+    config.modem.user = "flag-user".to_owned();
+    config.modem.password = HiddenString::from("fixture-input");
+    config.modem.protocol = Protocol::Legacy;
+    config.output.format = format.map_or(OutputFormat::Json, |format| match format {
+        Format::Json => OutputFormat::Json,
+        Format::Pretty => OutputFormat::Pretty,
+        Format::Jsonl => OutputFormat::Jsonl,
+        Format::Tsv => OutputFormat::Tsv,
+        Format::Raw => OutputFormat::Raw,
+    });
+    config.control.socket_path = "/sagemcom-cli-test-does-not-exist/daemon.sock".to_owned();
     ResolvedConfig {
-        config: Config {
-            host: "flag-host".to_owned(),
-            user: "flag-user".to_owned(),
-        },
-        password: Some("fixture-input".into()),
-        output_format: format,
-        ca_cert: None,
-        insecure: false,
+        config,
+        path: PathBuf::from("/tmp/config.toml"),
     }
 }
 
@@ -1835,10 +1872,13 @@ fn test_cli_finish_carries_the_cache_warning() -> Result<(), Box<dyn std::error:
 }
 
 #[tokio::test]
-async fn test_cli_run_bad_where_is_usage() {
+async fn test_cli_run_bad_where_is_usage() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_scoped_config(dir.path(), "file-host", "file-user")?;
     let cli = Cli {
         global: GlobalArgs {
+            config: Some(path),
             where_: vec!["bad".to_owned()],
             ..GlobalArgs::default()
         },
@@ -1853,10 +1893,11 @@ async fn test_cli_run_bad_where_is_usage() {
     // Assert
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_cli_run_unreadable_config_is_usage() {
+async fn test_cli_run_unreadable_config_is_configuration_error() {
     // Arrange
     let cli = Cli {
         global: GlobalArgs {
@@ -1872,8 +1913,8 @@ async fn test_cli_run_unreadable_config_is_usage() {
     let result = run(cli).await;
 
     // Assert
-    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
-    assert!(matches!(result, Err(CliError::Usage(_))));
+    assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(8));
+    assert!(matches!(result, Err(CliError::Config(_))));
 }
 
 #[test]

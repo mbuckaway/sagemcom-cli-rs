@@ -2171,8 +2171,8 @@ fn factory_reset_action(mode: Option<&str>) -> Action {
 /// Run `system password --new ... [--old ...] [--dry-run] [--yes]`
 /// (`cli.py:1643-1664`).
 ///
-/// When `--old` is absent the current password comes from the resolved flags,
-/// environment or `.env` file, like the oracle (`cli.py:1651-1652`).
+/// When `--old` is absent the current password comes from `modem.password` in
+/// the loaded configuration.
 ///
 /// # Errors
 ///
@@ -2182,10 +2182,15 @@ pub(crate) async fn run_system_password(
     old: Option<&str>,
     new: &str,
 ) -> Result<RunOutput, CliError> {
-    let old = old.or(context.resolved.password.as_deref());
+    let configured = context.resolved.config.modem.password.expose();
+    let old = old.or((!configured.is_empty()).then_some(configured));
     Session::write(
         context,
-        vec![password_action(&context.resolved.config.user, old, new)],
+        vec![password_action(
+            &context.resolved.config.modem.user,
+            old,
+            new,
+        )],
         WriteGate::confirm_always(context, "password change"),
     )
     .await
@@ -2297,14 +2302,11 @@ const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
 /// root-global flags, because clap marks them global on every leaf. The check
 /// reads the clap id, so a leaf option that reuses a global long name, such as
 /// `wifi set --password`, still appears in the row.
-const INHERITED_OPTIONS: [&str; 16] = [
+const INHERITED_OPTIONS: [&str; 12] = [
     "host",
     "user",
-    "gui_password",
+    "password",
     "config",
-    "env_file",
-    "ca_cert",
-    "insecure",
     "output",
     "fields",
     "where_",
@@ -2312,7 +2314,6 @@ const INHERITED_OPTIONS: [&str; 16] = [
     "show_secrets",
     "dry_run",
     "yes",
-    "timeout",
     "no_cache",
 ];
 
@@ -4624,11 +4625,8 @@ const DAEMON_CONFIG_KEYS: [(&str, &str, DaemonValueKind); 16] = [
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_status(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_status(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let value = client.get(DAEMON_STATUS_PATH).await?;
     render_daemon_object(value, context)
 }
@@ -4640,9 +4638,8 @@ pub(crate) async fn run_daemon_status(
 /// Return the discovery, transport, response, malformed or pipeline error.
 pub(crate) async fn run_daemon_config_show(
     context: &RunContext<'_>,
-    socket: Option<&Path>,
 ) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+    let client = daemon_client(context)?;
     let value = client.get(DAEMON_CONFIG_PATH).await?;
     render_daemon_object(value, context)
 }
@@ -4668,11 +4665,10 @@ pub(crate) struct DaemonSetArgs<'a> {
 /// malformed or pipeline error.
 pub(crate) async fn run_daemon_config_set(
     context: &RunContext<'_>,
-    socket: Option<&Path>,
     set: DaemonSetArgs<'_>,
 ) -> Result<RunOutput, CliError> {
     let patch = daemon_config_patch(set.pairs)?;
-    let client = daemon_client(context, socket)?;
+    let client = daemon_client(context)?;
     let response = client.put_json(DAEMON_CONFIG_PATH, &patch).await?;
     render_daemon_object(response, context)
 }
@@ -4685,11 +4681,8 @@ pub(crate) async fn run_daemon_config_set(
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_check_now(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_check_now(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let value = client.post_empty(DAEMON_CHECK_PATH).await?;
     render_daemon_object(value, context)
 }
@@ -4704,10 +4697,7 @@ pub(crate) async fn run_daemon_check_now(
 ///
 /// Return [`CliError::Confirmation`] without `--yes`, then the discovery,
 /// transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_reboot(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
+pub(crate) async fn run_daemon_reboot(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
     if context.global.dry_run {
         return finish(&daemon_reboot_preview(), Vec::new(), context.options);
     }
@@ -4717,7 +4707,7 @@ pub(crate) async fn run_daemon_reboot(
             actions: None,
         });
     }
-    let client = daemon_client(context, socket)?;
+    let client = daemon_client(context)?;
     let value = client
         .post_json(DAEMON_REBOOT_PATH, &daemon_reboot_body())
         .await?;
@@ -4751,11 +4741,8 @@ pub(crate) fn daemon_reboot_preview() -> Value {
 /// # Errors
 ///
 /// Return the discovery, transport, response, malformed or pipeline error.
-pub(crate) async fn run_daemon_stop(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<RunOutput, CliError> {
-    let client = daemon_client(context, socket)?;
+pub(crate) async fn run_daemon_stop(context: &RunContext<'_>) -> Result<RunOutput, CliError> {
+    let client = daemon_client(context)?;
     let path = client.socket_path().to_path_buf();
     let response = client.post_empty(DAEMON_STOP_PATH).await?;
     let value = require_daemon_object(response)?;
@@ -4866,13 +4853,19 @@ fn require_daemon_object(value: Value) -> Result<Value, CliError> {
     }
 }
 
-/// Build one daemon client from the flag, the config file and the platform.
-fn daemon_client(
-    context: &RunContext<'_>,
-    socket: Option<&Path>,
-) -> Result<DaemonClient, CliError> {
-    let socket = crate::daemon_client::resolve_socket_path(socket, &crate::config::process_env)?;
-    Ok(DaemonClient::new(socket, context.global.duration())?)
+/// Build one daemon client from the loaded configuration.
+///
+/// The socket path comes from `control.socket_path`; an empty value uses the
+/// platform default.
+fn daemon_client(context: &RunContext<'_>) -> Result<DaemonClient, CliError> {
+    let socket = crate::daemon_client::resolve_socket_path(
+        &context.resolved.config.control.socket_path,
+        &crate::config::env_var,
+    )?;
+    Ok(DaemonClient::new(
+        socket,
+        crate::cli::connection_timeout(&context.resolved.config.connection)?,
+    )?)
 }
 
 /// Render one daemon JSON object.

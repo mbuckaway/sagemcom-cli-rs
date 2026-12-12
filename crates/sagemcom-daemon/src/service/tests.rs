@@ -15,7 +15,7 @@ use super::{
     xdg_data_dirs,
 };
 use crate::cli::ExitStatus;
-use crate::config::Platform;
+use sagemcom_config::paths::Platform;
 
 /// Return the repository packaging directory that holds both templates.
 fn packaging_dir() -> PathBuf {

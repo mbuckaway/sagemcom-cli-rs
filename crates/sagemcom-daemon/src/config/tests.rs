@@ -10,11 +10,11 @@ use secrecy::ExposeSecret;
 use super::{
     ConfigError, ConfigPatch, ControlPatch, DEFAULT_API_MIN_INTERVAL_MS,
     DEFAULT_SCHEDULED_REBOOT_SECS, DaemonConfig, InitError, LoadedConfig, MAX_API_MIN_INTERVAL_MS,
-    MAX_SCHEDULED_REBOOT_SECS, MAX_STUCK_COOLDOWN_SECS, Platform, STUCK_COOLDOWN_DEFAULT_SECS,
-    SecretError, changed_fields, default_config_path, default_env_file, default_socket_path,
-    init_config, load_config, load_secret, parse_patch, persist, resolve_config_path, template,
-    update_from_patch,
+    MAX_SCHEDULED_REBOOT_SECS, MAX_STUCK_COOLDOWN_SECS, STUCK_COOLDOWN_DEFAULT_SECS, SecretError,
+    changed_fields, default_config_path, default_env_file, init_config, load_config, load_secret,
+    parse_patch, persist, resolve_config_path, template, update_from_patch,
 };
+use sagemcom_config::paths::{Platform, default_socket_path};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -1725,89 +1725,68 @@ fn test_config_config_path_is_none_without_home() {
 
 #[test]
 fn test_config_default_socket_path_macos() {
-    // Arrange
-    let env = |name: &str| match name {
-        "HOME" => Some("/Users/ada".to_owned()),
-        _ => None,
-    };
-
     // Act
-    let result = default_socket_path(Platform::MacOs, &env);
+    let result = default_socket_path(Platform::MacOs, Some(Path::new("/Users/ada")), None);
 
     // Assert
     assert_eq!(
         result,
-        PathBuf::from("/Users/ada/Library/Application Support/sagemcom/daemon.sock")
+        Some(PathBuf::from(
+            "/Users/ada/Library/Application Support/sagemcom/daemon.sock"
+        ))
     );
 }
 
 #[test]
 fn test_config_default_socket_path_macos_without_home() {
     // Act
-    let result = default_socket_path(Platform::MacOs, &no_env);
+    let result = default_socket_path(Platform::MacOs, None, None);
 
     // Assert
-    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+    assert_eq!(result, None);
 }
 
 #[test]
 fn test_config_default_socket_path_linux_uses_xdg() {
-    // Arrange
-    let env = |name: &str| match name {
-        "XDG_RUNTIME_DIR" => Some("/run/user/501".to_owned()),
-        _ => None,
-    };
-
     // Act
-    let result = default_socket_path(Platform::Linux, &env);
-
-    // Assert
-    assert_eq!(result, PathBuf::from("/run/user/501/sagemcom-daemon.sock"));
-}
-
-#[test]
-fn test_config_default_socket_path_linux_without_xdg() {
-    // Arrange
-    let env = |name: &str| match name {
-        "HOME" => Some("/home/ada".to_owned()),
-        _ => None,
-    };
-
-    // Act
-    let result = default_socket_path(Platform::Linux, &env);
+    let result = default_socket_path(Platform::Linux, None, Some("/run/user/501"));
 
     // Assert
     assert_eq!(
         result,
-        PathBuf::from("/home/ada/.local/state/sagemcom/daemon.sock")
+        Some(PathBuf::from("/run/user/501/sagemcom-daemon.sock"))
+    );
+}
+
+#[test]
+fn test_config_default_socket_path_linux_without_xdg() {
+    // Act
+    let result = default_socket_path(Platform::Linux, Some(Path::new("/home/ada")), None);
+
+    // Assert
+    assert_eq!(
+        result,
+        Some(PathBuf::from("/home/ada/.local/state/sagemcom/daemon.sock"))
     );
 }
 
 #[test]
 fn test_config_default_socket_path_linux_without_xdg_or_home() {
     // Act
-    let result = default_socket_path(Platform::Linux, &no_env);
+    let result = default_socket_path(Platform::Linux, None, None);
 
     // Assert
-    assert_eq!(result, PathBuf::from("/tmp/sagemcom-daemon.sock"));
+    assert_eq!(result, None);
 }
 
 #[test]
 fn test_config_default_socket_path_linux_without_xdg_validates() -> Result<(), Box<dyn Error>> {
     // Arrange
     let home = TempDir::new()?;
-    let home_text = home
-        .path()
-        .to_str()
-        .expect("the temporary path is UTF-8")
-        .to_owned();
-    let env = move |name: &str| match name {
-        "HOME" => Some(home_text.clone()),
-        _ => None,
-    };
     let mut config = DaemonConfig::default();
     config.modem.host = "192.168.1.1".to_owned();
-    config.control.socket_path = default_socket_path(Platform::Linux, &env);
+    config.control.socket_path = default_socket_path(Platform::Linux, Some(home.path()), None)
+        .expect("the home directory resolves a socket path");
 
     // Act
     let result = config.validate();
@@ -1815,6 +1794,26 @@ fn test_config_default_socket_path_linux_without_xdg_validates() -> Result<(), B
     // Assert
     assert_eq!(result, Ok(()));
     Ok(())
+}
+
+#[test]
+fn test_config_socket_empty_path_is_rejected() {
+    // Arrange
+    let mut config = DaemonConfig::default();
+    config.modem.host = "192.168.1.1".to_owned();
+    config.control.socket_path = PathBuf::new();
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "control.socket_path",
+            "must be set; HOME and XDG_RUNTIME_DIR are unset"
+        ))
+    );
 }
 
 #[test]

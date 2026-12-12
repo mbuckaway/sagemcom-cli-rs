@@ -18,6 +18,7 @@ use sagemcom_api::{
     ApiError, ApiMode, Client, ClientConfig, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod,
     RandNonceSource, ReqwestTransport,
 };
+use sagemcom_config::paths::Platform;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
@@ -230,7 +231,7 @@ fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
 /// the platform default, so the startup summary names the file that is really
 /// written, not only an explicit `--log-file`.
 fn resolve_log_file(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    logging::resolve_log_path(cli.log_file.as_deref(), env, config::current_platform())
+    logging::resolve_log_path(cli.log_file.as_deref(), env, Platform::current())
 }
 
 /// Log the startup fields that are safe to share.

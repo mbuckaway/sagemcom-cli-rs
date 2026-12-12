@@ -1235,17 +1235,29 @@ dependencies = [
  "assert_cmd",
  "axum",
  "clap",
- "dotenvy",
  "hmac",
  "rand 0.9.5",
  "reqwest",
  "sagemcom-api",
+ "sagemcom-config",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "sagemcom-config"
+version = "1.2.1"
+dependencies = [
+ "if-addrs",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "toml",
 ]
 
@@ -1261,6 +1273,7 @@ dependencies = [
  "jiff",
  "reqwest",
  "sagemcom-api",
+ "sagemcom-config",
  "secrecy",
  "serde",
  "serde_json",

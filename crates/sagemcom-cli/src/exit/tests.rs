@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use std::path::PathBuf;
-
 use sagemcom_api::{ApiError, RouterError};
 use serde_json::json;
 
@@ -381,6 +379,11 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
     vec![
         (CliError::Usage("bad flag".to_owned()), 2, "usage"),
         (
+            CliError::Config("cannot read /tmp/config.toml".to_owned()),
+            8,
+            "config",
+        ),
+        (
             CliError::Confirmation {
                 message: "m".to_owned(),
                 actions: Some(json!([])),
@@ -411,12 +414,9 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
         (daemon_response(502, DaemonKind::Modem, None), 4, "modem"),
         (CliError::Daemon(DaemonError::Malformed), 4, "internal"),
         (
-            CliError::Daemon(DaemonError::Discovery {
-                path: PathBuf::from("/tmp/daemon.toml"),
-                message: "bad toml".to_owned(),
-            }),
-            2,
-            "usage",
+            CliError::Daemon(DaemonError::SocketPathMissing),
+            8,
+            "config",
         ),
     ]
 }
