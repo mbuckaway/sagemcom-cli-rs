@@ -22,9 +22,10 @@ the modem.
 2. **The package installs binaries and templates. It does not install or start a service for a user.**
    `sagemcom-daemon install` renders the template into the invoking user's home and prints the enable
    command; the operator runs it.
-3. **The password never goes in a config file, a plist, or a unit.** It lives in
-   `~/.config/sagemcom/.env` (mode 0600) or the environment, as `SAGEMCOM_PASSWORD`
-   (`SAGEMCOM_PW` is the fallback).
+3. **The password lives in the 0600 `config.toml`, never in a plist, a unit, or a command line.**
+   The file is the only source of a setting; `cli.toml`, `daemon.toml` and `.env` no longer exist,
+   and no environment variable sets a setting. `sagemcom config set modem.password --stdin` is the
+   documented write path.
 4. **The daemon may reboot the modem; the operator installs and starts it.** An agent may inspect the
    config but never starts a rebooting ladder. With its default config the daemon reboots a modem
    that is **off** after 5 consecutive failed minutes, subject to a cap of 12 reboots **per daemon
@@ -51,15 +52,15 @@ the modem.
 | Daemon app bundle (the service executable) | `/usr/local/libexec/sagemcom/sagemcom-daemon.app` | — |
 | LaunchAgent template | `/usr/local/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in` | — |
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
-| Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
-| Secret | `~/.config/sagemcom/.env` (0600) | `~/.config/sagemcom/.env` (0600) |
+| Config (holds the secret) | `~/.config/sagemcom/config.toml` (0600) | `~/.config/sagemcom/config.toml` (0600) |
 | Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600), else `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
-| Local Network grant marker (parent of `control.socket_path`) | `~/Library/Application Support/sagemcom/local-network-grant` (0600) by default | — |
+| Local Network grant record (parent of `control.socket_path`) | `~/Library/Application Support/sagemcom/local-network-grant` (0600) by default | — |
 | Service file | `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
 | Logs | `~/Library/Logs/sagemcom-daemon.log` (0600, rotating: `.log` + `.1`–`.4`, 10 MiB each) and `.err.log` for launchd stderr | journald (`journalctl --user -u sagemcom-daemon`); no file by default |
 
-Config is 0644 (it holds no secret). `.env` is 0600. The socket is 0600 and is same-user only; there
-is no token because there is no new trust boundary (`ARCHITECTURE.md` ADR/§8.3).
+The config is 0600 because it holds the password; a file that grants group or other access is
+refused. The socket is 0600 and is same-user only; there is no token because there is no new trust
+boundary (`ARCHITECTURE.md` ADR/§8.3).
 
 ---
 
@@ -105,25 +106,37 @@ export SAGEMCOM_DATA_DIR="$PWD/packaging"     # the two *.in templates
 the templates under `share/sagemcom/packaging/`, so the override is only needed for a local build.
 
 A source build has no app bundle: `sagemcom-daemon authorize` reports that no bundle is installed,
-and the launchd job has no bundle identity, so macOS denies it Local Network access. To reach the
-modem from a local build, run the daemon in the foreground from a terminal that already holds the
-grant (see §2.7), or install the package. The same applies to the operator acceptance run before a
-release is published.
+and the launchd job has no bundle identity, so macOS denies it Local Network access. With the default
+`daemon.require_local_network_grant = true` the daemon also refuses to start with no bundle (exit 8),
+because it cannot prove that `authorize` ran. For a local build, either install the package or set
+`daemon.require_local_network_grant = false` and run in the foreground from a terminal that already
+holds the grant (see §2.7). The same applies to the operator acceptance run before a release is
+published.
 
 ### 2.2 Create the config
 
 ```sh
-sagemcom-daemon init
-$EDITOR ~/.config/sagemcom/daemon.toml
+sagemcom config init
+sagemcom config set modem.host <host>
+sagemcom config set modem.user <user>
+sagemcom config set modem.password --stdin   # reads the password, never argv
 ```
 
-Set at least `modem.host`. The file is strict: an unknown key is rejected at startup, so a typo fails
-loudly instead of being ignored. Defaults are the operating values until you change them:
+`config init` writes the full commented template at 0600. The three required keys ship empty; the
+daemon and the CLI exit 8 until they are set. Run `sagemcom config doctor` after `install` and
+`authorize`/`start`: before the service file and socket exist it reports those as failures. The file
+is strict: an unknown key or section is rejected at startup, so a typo fails loudly instead of being
+ignored. Defaults are the operating values until you change them:
 
 | Key | Default |
 |---|---|
+| `modem.port` | `80` |
+| `modem.protocol` | `"auto"` |
+| `connection.timeout_secs` | `30.0` |
+| `connection.min_request_interval_ms` | `500` |
+| `connection.verify_tls` | `true` |
+| `output.format` | `"json"` |
 | `daemon.interval_secs` | `60` |
-| `daemon.api_min_interval_ms` | `500` |
 | `daemon.probe_timeout_secs` | `5` |
 | `daemon.failure_threshold` | `5` |
 | `daemon.reboot_cooldown_secs` | `1800` |
@@ -132,45 +145,55 @@ loudly instead of being ignored. Defaults are the operating values until you cha
 | `daemon.scheduled_reboot_secs` | `0` |
 | `daemon.scheduled_reboot_weekday` | `""` (off) |
 | `daemon.scheduled_reboot_time` | `""` (off) |
+| `daemon.schedule_timezone` | `"system"` |
 | `daemon.interface` | `"auto"` |
-| `modem.port` | `80` |
-| `modem.user` | `"admin"` |
+| `daemon.require_local_network_grant` | `true` |
 | `probes.sites` | Google 204, Cloudflare trace, example.com |
-| `control.socket_path` | platform default |
+| `control.socket_path` | `""` (platform default) |
+| `logging.file` | `""` (platform default) |
+| `logging.filter` | `"info"` |
+| `logging.max_bytes` | `10485760` |
+| `logging.max_files` | `5` |
 
-**Migration:** the former `daemon.max_reboots_per_day` key is now `daemon.max_reboots_per_run`; because the loader rejects unknown keys, rename the key in an existing `daemon.toml` before upgrading.
+**Migration:** `sagemcom config migrate` reads the old `cli.toml` and `daemon.toml` (from the config
+directory or `--from <dir>`), carries the keys the one schema still has, reports every dropped key,
+and writes `config.toml`; `--import-env-file <path>` reads `SAGEMCOM_PASSWORD` or a related name from
+an old `.env` for `modem.password`. The former `daemon.max_reboots_per_day` key is now
+`daemon.max_reboots_per_run`. The old files are left untouched and are not read at runtime.
 
 ### 2.3 Write the secret
 
-The password is read from the environment or the dotenv file; it is never a config field.
+The password is the `modem.password` field in the 0600 config file. Set it from standard input so it
+never appears in the process list or shell history:
 
 ```sh
-umask 077
-printf 'SAGEMCOM_PASSWORD=%s\n' 'REPLACE_WITH_THE_MODEM_PASSWORD' > ~/.config/sagemcom/.env
-chmod 600 ~/.config/sagemcom/.env
+sagemcom config set modem.password --stdin
 ```
 
-Do not paste the real password into a shell that records history; use the editor of your choice on
-the already-0600 file. The daemon wraps the value in `SecretString` and exposes it only at the login
-call site (`DESIGN.md` §10.1).
+The daemon wraps the value in `SecretString` and exposes it only at the login call site
+(`DESIGN.md` §10.1). `config get modem.password` and `daemon config show` print `***`; use
+`--show-secrets` only in a private terminal.
 
 ### 2.4 Validate before installing the service
 
-Start the daemon **in the foreground** for one cycle and stop it with Ctrl-C. Startup validates the
-config, loads the secret, and logs in before the first cycle, so a bad field or a bad password fails
-here instead of inside a `KeepAlive` loop:
+Start the daemon **in the foreground** for one cycle and stop it with Ctrl-C. Startup loads and
+validates the config, then checks the Local Network record on macOS, then logs in before the first
+cycle, so a bad field or a bad password fails here instead of inside a `KeepAlive` loop:
 
 ```sh
-RUST_LOG=info sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
+RUST_LOG=info sagemcom-daemon --config ~/.config/sagemcom/config.toml
 # the startup line appears after login; the first cycle result follows within the interval
 ```
 
-Exit codes: `2` invalid config (the message names the field), `3` missing or rejected password or an
-auth failure, `5` only when the HTTP client cannot be built (a network or protocol failure at login
-leaves the daemon running without a session, and each cycle retries), `0` clean shutdown after
-Ctrl-C. The daemon logs out with a 2 s cap and exits within 8 s. Do not leave it running while you
-edit the service file, and do not run it on a machine where you do not want the ladder to observe
-and (after the threshold) reboot or quarantine.
+Exit codes: `8` for a configuration that cannot be loaded or validated (the message names the key and
+the `config set` fix), for an empty required key, for a loose file mode, for a newer
+`schema_version`, and for a macOS grant refusal; `3` for a rejected login; `5` only when the HTTP
+client cannot be built (a network or protocol failure at login leaves the daemon running without a
+session, and each cycle retries); `0` after Ctrl-C. A startup LAN probe that fails only logs a
+warning: a powered-off modem, an unreachable host and a missing Local Network permission look the
+same at the socket layer. The daemon logs out with a 2 s cap and exits within 8 s. Do not leave it
+running while you edit the service file, and do not run it on a machine where you do not want the
+ladder to observe and (after the threshold) reboot or quarantine.
 
 ### 2.5 Render, start and verify the LaunchAgent
 
@@ -212,8 +235,9 @@ tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log
 ```
 
 `daemon status` talks to the 0600 Unix socket. If it reports "daemon socket not found", the service
-did not start — read both logs before touching the plist. Override the log path with
-`--log-file PATH` or `SAGEMCOM_LOG_FILE`; the flag wins.
+did not start — read both logs before touching the plist. The log path is `logging.file` and the
+filter is `logging.filter` in `config.toml`; there is no `--log-file` flag and no environment
+variable.
 
 ### 2.7 Local Network access on macOS
 
@@ -246,17 +270,25 @@ grep 'ok=true' ~/Library/Logs/sagemcom-daemon.log | tail -n 1
 sagemcom daemon status
 ```
 
-`authorize` succeeds only when the marker is fresh (written within the last 120 s). The marker is
+`authorize` succeeds only when the record is fresh (written within the last 120 s). The record is
 `local-network-grant` (0600) in the parent directory of `control.socket_path` — by default
-`~/Library/Application Support/sagemcom/local-network-grant`, but a custom socket path moves it. It
-is diagnostic only: the daemon never reads it. `authorize` always launches the bundle; the marker only
-decides whether the run is reported as a success. Deleting it resets the freshness check (for example
-to force a re-check) but does not erase the macOS decision, so if the prompt does not return, toggle
+`~/Library/Application Support/sagemcom/local-network-grant`, but a custom socket path moves it. The
+record is `v1 <epoch> <bundle-id> <bundle-path>` and names the bundle that earned it. **The daemon
+reads it at startup**: with `daemon.require_local_network_grant = true` (the default) an absent,
+malformed, foreign or moved record exits 8, because the record is the proof that `authorize` ran on
+this machine. It cannot prove that the permission is currently active — Apple exposes no API for
+that — so a record can exist while macOS still drops the connection; the startup LAN probe then logs
+a warning and the daemon continues. Deleting the record makes the next startup refuse until
+`authorize` runs again; it does not erase the macOS decision, so if the prompt does not return, toggle
 **Sagemcom Daemon** off and on in the Settings list:
 
 ```sh
 rm ~/Library/Application\ Support/sagemcom/local-network-grant
 ```
+
+The package cannot create the per-user file or grant the permission: installer scripts run as root,
+and root is exempt from Local Network privacy. The sequence is always `sagemcom config init` →
+`config set modem.host|user|password` → `sagemcom-daemon install` → `authorize` → `start`.
 
 **CLI caveat.** The same permission gates any local-subnet client. An interactive `sagemcom` inherits
 the grant of the terminal it runs in, so it works from your shell. A `cron` job or a bare,
@@ -301,12 +333,14 @@ failure.
 ### 3.2 Config and secret
 
 ```sh
-sagemcom-daemon init
-$EDITOR ~/.config/sagemcom/daemon.toml
-umask 077
-: > ~/.config/sagemcom/.env && chmod 600 ~/.config/sagemcom/.env
-# add SAGEMCOM_PASSWORD=... with your editor
+sagemcom config init
+sagemcom config set modem.host <host>
+sagemcom config set modem.user <user>
+sagemcom config set modem.password --stdin
 ```
+
+Run `sagemcom config doctor` after `install` and `start`; before the unit and socket exist it reports
+those as failures.
 
 ### 3.3 Render, start and verify the user unit
 
@@ -328,8 +362,8 @@ both).
 
 The unit is `Type=simple`, `Restart=on-failure`, `RestartSec=10`, `TimeoutStopSec=10`,
 `UMask=0077`, and `WantedBy=default.target`. `ExecStart` names the installed binary and
-`%h/.config/sagemcom/daemon.toml`. Linux logs to journald by default; there is no daemon log file
-unless `--log-file`/`SAGEMCOM_LOG_FILE` is set (`DESIGN.md` §10.9).
+`%h/.config/sagemcom/config.toml`. Linux logs to journald by default; set `logging.file` to write a
+file, and `logging.filter` to change the level.
 
 ### 3.4 Keep it running after logout (optional, 24/7 opt-in)
 
@@ -361,9 +395,9 @@ journalctl --user -u sagemcom-daemon -f
 | Restart after a binary upgrade | `sagemcom-daemon uninstall && sagemcom-daemon install && sagemcom-daemon start` | `systemctl --user daemon-reload && systemctl --user restart sagemcom-daemon` |
 | Status (service) | `launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` | `systemctl --user status sagemcom-daemon` |
 | Status (product) | `sagemcom daemon status` | `sagemcom daemon status` |
-| Logs | `tail -f ~/Library/Logs/sagemcom-daemon.log` (plus `.err.log`) | `journalctl --user -u sagemcom-daemon -f` (or the `--log-file` path) |
+| Logs | `tail -f ~/Library/Logs/sagemcom-daemon.log` (plus `.err.log`) | `journalctl --user -u sagemcom-daemon -f` (or the `logging.file` path) |
 | Run one check now | `sagemcom daemon check-now` | `sagemcom daemon check-now` |
-| Change config live | `sagemcom daemon config set …` or edit + restart | same |
+| Change config live | `sagemcom config set <key> <value>` (the daemon reloads; `restart_required` names the fields that need a restart) | same |
 | Stop through the product | `sagemcom daemon stop` | `sagemcom daemon stop` |
 
 `POST /v1/stop` responds 200, unlinks the socket and exits. The service manager may restart it if
@@ -415,7 +449,7 @@ scheduled_reboot_time = "03:00"
 
 The weekday is `mon`..`sun` or a full English name, case-insensitive; the time is strict `HH:MM`,
 24-hour, from `00:00` to `23:59`. Set **both** keys or leave **both** empty: exactly one is a config
-error (exit 2, naming the missing key). The pair is also an error while `scheduled_reboot_secs > 0`,
+error (exit 8, naming the missing key). The pair is also an error while `scheduled_reboot_secs > 0`,
 because two schedules are ambiguous; set the seconds timer to `0` to use the weekly one. The first
 fire is the next occurrence of that local weekday and time after the daemon starts — never at
 startup. A manual `sagemcom daemon check-now` cycle and a cycle that needs re-login never fire it.
@@ -463,9 +497,9 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | Symptom | Cause | Fix |
 |---|---|---|
 | Every cycle logs `the modem does not answer` while `ping`/`curl` work | macOS Local Network permission missing for the daemon bundle | `sagemcom-daemon authorize` and click Allow, or enable `Sagemcom Daemon` in System Settings → Privacy & Security → Local Network (§2.7) |
-| `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `daemon.toml` or `--socket` |
+| `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `config.toml` |
 | `status=203/EXEC` after an upgrade | unit points at a removed binary | `sagemcom-daemon uninstall` then `install`, or `systemctl --user daemon-reload` |
-| LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
+| LaunchAgent loads then exits immediately | config invalid (exit 8) or a rejected login (exit 3) | Read the `.err.log`; run `sagemcom config doctor` |
 | Daemon stays up and logs `the modem API is stuck` | the modem's API is hung while its TCP port still answers; it needs a power cycle | Power-cycle the modem; the daemon makes no further connection for the configured cooldown (six hours by default, `daemon.stuck_modem_cooldown_secs`) and resumes on its own |
 | `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
@@ -474,15 +508,15 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | `$XDG_RUNTIME_DIR` unset over SSH | user runtime dir is created at login | The daemon falls back to `~/.local/state/sagemcom/daemon.sock`; log in normally or set `control.socket_path` explicitly |
 | Service stops at logout | user-level service | `loginctl enable-linger "$USER"` (Linux); macOS has no exact equivalent without a root agent |
 | `apt-get remove` left a failing unit | `sagemcom-daemon uninstall` was skipped | Remove `~/.config/systemd/user/sagemcom-daemon.service` and run `systemctl --user daemon-reload` |
-| Password visible in `ps` | password passed on a command line | The CLI never accepts the password on argv; use `.env` or the environment. If you saw one, rotate it |
+| Password visible in `ps` | password passed on a command line | Use `sagemcom config set modem.password --stdin`; the value belongs only in the 0600 config file. If you saw one, rotate it |
 
 ---
 
 ## 8. Checklist
 
 - [ ] Binaries installed; `sagemcom --version` and `sagemcom-daemon --version` match the release.
-- [ ] `~/.config/sagemcom/daemon.toml` has the right `modem.host`; `modem.user` is correct.
-- [ ] `~/.config/sagemcom/.env` is mode 0600 and contains `SAGEMCOM_PASSWORD`.
+- [ ] `~/.config/sagemcom/config.toml` is mode 0600 and has the right `modem.host` and `modem.user`.
+- [ ] `modem.password` is set (from `config set --stdin`) and `sagemcom config doctor` exits 0.
 - [ ] Config validates; password is accepted (a login succeeds).
 - [ ] `sagemcom-daemon install` rendered the service file with absolute paths and no secret.
 - [ ] macOS only: `sagemcom-daemon authorize` succeeded (the Allow prompt was answered); Linux needs

@@ -25,6 +25,16 @@ fn home_only_env(home: &Path) -> impl Fn(&str) -> Option<String> {
     move |key: &str| (key == "HOME").then(|| home.clone())
 }
 
+/// Return an environment lookup over one fixed list of pairs.
+fn env_from(pairs: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
+    move |key| {
+        pairs
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.clone())
+    }
+}
+
 /// Run one CLI with an explicit environment and capture both streams.
 fn run_with(
     cli: &Cli,
@@ -55,19 +65,13 @@ fn install_cli() -> Cli {
 /// Build the environment of one install that reads the repository templates.
 fn install_env(home: &Path) -> impl Fn(&str) -> Option<String> {
     let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
-    let pairs = [
+    env_from(vec![
         ("HOME", home.to_string_lossy().into_owned()),
         (
             "SAGEMCOM_DATA_DIR",
             packaging.to_string_lossy().into_owned(),
         ),
-    ];
-    move |key: &str| {
-        pairs
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| value.clone())
-    }
+    ])
 }
 
 /// Return the service file that `install` writes for the current platform.
@@ -83,13 +87,13 @@ fn operator<'a>(platform: Platform, cli: &'a Cli, exe: &'a Path) -> OperatorComm
     OperatorCommand { platform, cli, exe }
 }
 
-/// Run one install for an explicit binary and capture both streams.
-fn install_with(
+/// Run one install for an explicit command line and capture both streams.
+fn install_with_cli(
+    cli: &Cli,
     exe: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(ExitStatus, String, String), Box<dyn Error>> {
-    let cli = install_cli();
-    let command = operator(Platform::current(), &cli, exe);
+    let command = operator(Platform::current(), cli, exe);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let status = {
@@ -105,6 +109,15 @@ fn install_with(
         String::from_utf8(stdout)?,
         String::from_utf8(stderr)?,
     ))
+}
+
+/// Run one install for an explicit binary and capture both streams.
+fn install_with(
+    exe: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(ExitStatus, String, String), Box<dyn Error>> {
+    let cli = install_cli();
+    install_with_cli(&cli, exe, env)
 }
 
 /// Run one install on an explicit platform and capture both streams.
@@ -326,6 +339,148 @@ fn test_cli_install_reads_the_template_from_the_running_binary() -> Result<(), B
     );
     assert!(
         !service.contains(&format!("<string>{}</string>", exe.display())),
+        "service: {service}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_install_flag_data_dir_wins_over_env() -> Result<(), Box<dyn Error>> {
+    // Arrange — the flag names the repository templates and the environment
+    // names an empty directory that would fail the install.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty)?;
+    let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
+    let cli = Cli::try_parse_from([
+        "sagemcom-daemon".to_owned(),
+        "install".to_owned(),
+        "--data-dir".to_owned(),
+        packaging.to_string_lossy().into_owned(),
+    ])?;
+    let env = env_from(vec![
+        ("HOME", home.to_string_lossy().into_owned()),
+        ("SAGEMCOM_DATA_DIR", empty.to_string_lossy().into_owned()),
+    ]);
+
+    // Act
+    let (status, _, _) = install_with_cli(&cli, &exe, &env)?;
+
+    // Assert — the flag directory supplied the template.
+    assert_eq!(status, ExitStatus::Success);
+    assert!(installed_service_file(&home).is_file());
+    Ok(())
+}
+
+#[test]
+fn test_cli_install_env_data_dir_used_without_flag() -> Result<(), Box<dyn Error>> {
+    // Arrange — only the environment names the templates.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let cli = install_cli();
+    let env = install_env(&home);
+
+    // Act
+    let (status, _, _) = install_with_cli(&cli, &exe, &env)?;
+
+    // Assert — the environment directory supplied the template.
+    assert_eq!(status, ExitStatus::Success);
+    assert!(installed_service_file(&home).is_file());
+    Ok(())
+}
+
+#[test]
+fn test_cli_install_flag_daemon_binary_wins_over_env() -> Result<(), Box<dyn Error>> {
+    // Arrange — the flag binary and an environment binary that must lose.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let flag_binary = root.join("flag/sagemcom-daemon");
+    let env_binary = root.join("env/sagemcom-daemon");
+    let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
+    let cli = Cli::try_parse_from([
+        "sagemcom-daemon".to_owned(),
+        "install".to_owned(),
+        "--daemon-binary".to_owned(),
+        flag_binary.to_string_lossy().into_owned(),
+    ])?;
+    let env = env_from(vec![
+        ("HOME", home.to_string_lossy().into_owned()),
+        (
+            "SAGEMCOM_DATA_DIR",
+            packaging.to_string_lossy().into_owned(),
+        ),
+        (
+            "SAGEMCOM_DAEMON_BINARY",
+            env_binary.to_string_lossy().into_owned(),
+        ),
+    ]);
+
+    // Act
+    let (status, _, _) = install_with_cli(&cli, &exe, &env)?;
+
+    // Assert — the service runs the flag binary, never the environment one.
+    assert_eq!(status, ExitStatus::Success);
+    let service = fs::read_to_string(installed_service_file(&home))?;
+    assert!(
+        service.contains(&flag_binary.display().to_string()),
+        "service: {service}"
+    );
+    assert!(
+        !service.contains(&env_binary.display().to_string()),
+        "service: {service}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_install_env_daemon_binary_used_without_flag() -> Result<(), Box<dyn Error>> {
+    // Arrange — only the environment names the binary.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let env_binary = root.join("env/sagemcom-daemon");
+    let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
+    let cli = install_cli();
+    let env = env_from(vec![
+        ("HOME", home.to_string_lossy().into_owned()),
+        (
+            "SAGEMCOM_DATA_DIR",
+            packaging.to_string_lossy().into_owned(),
+        ),
+        (
+            "SAGEMCOM_DAEMON_BINARY",
+            env_binary.to_string_lossy().into_owned(),
+        ),
+    ]);
+
+    // Act
+    let (status, _, _) = install_with_cli(&cli, &exe, &env)?;
+
+    // Assert — the service runs the environment binary.
+    assert_eq!(status, ExitStatus::Success);
+    let service = fs::read_to_string(installed_service_file(&home))?;
+    assert!(
+        service.contains(&env_binary.display().to_string()),
         "service: {service}"
     );
     Ok(())

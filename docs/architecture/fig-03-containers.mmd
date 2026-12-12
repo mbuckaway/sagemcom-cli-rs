@@ -1,11 +1,13 @@
 ---
 title: "Figure 3 - Containers and components (C4 level 2)"
 ---
+%% NOTE: the rendered fig-03-containers.png/.svg predates the one config.toml. Re-render from
+%% this source; do not hand-edit the image.
 flowchart TB
     subgraph CLI["sagemcom-cli - bin sagemcom"]
         C1["Commands<br/>one clap module"]
         C2["Output renderer<br/>json, pretty, jsonl, tsv, raw<br/>redaction"]
-        C3["Config resolution<br/>flags, env, .env, cli.toml"]
+        C3["Configuration<br/>one config.toml<br/>schema, validation, atomic save"]
         C4["Session cache<br/>XDG, mode 0600"]
         C5["Daemon client<br/>reqwest over Unix socket"]
     end
@@ -31,7 +33,7 @@ flowchart TB
 
     MODEM["Sagemcom modem"]
     SOCK["Unix socket<br/>mode 0600"]
-    FILES["cli.toml, daemon.toml,<br/>session cache, logs"]
+    FILES["config.toml, 0600<br/>session cache, logs"]
 
     C1 --> C2
     C1 --> C3

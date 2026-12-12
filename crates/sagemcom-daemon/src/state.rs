@@ -179,6 +179,8 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const MAX_RFC3339_SECS: i64 = 253_402_300_799;
 /// Set the fallback periodic-reboot interval, the 30-day schema ceiling.
 const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_secs(2_592_000);
+/// Set the time-zone spelling that selects the system zone.
+const SYSTEM_TIME_ZONE: &str = "system";
 
 /// Format one instant as the UTC RFC 3339 timestamp of the status body.
 ///
@@ -1333,7 +1335,7 @@ fn resume_epoch_secs(cooldown: Duration) -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// Return the parsed weekly schedule and its system time zone, or `None`.
+/// Return the parsed weekly schedule and its configured time zone, or `None`.
 ///
 /// A configuration that omits either key disables the weekly timer. A pair that
 /// the schema would reject also disables it, so a directly built daemon cannot
@@ -1345,7 +1347,29 @@ fn weekly_schedule(config: &Config) -> Option<(WeeklySchedule, TimeZone)> {
         return None;
     }
     let schedule = WeeklySchedule::parse(weekday, time).ok()?;
-    Some((schedule, system_time_zone()))
+    Some((
+        schedule,
+        configured_time_zone(&config.daemon.schedule_timezone),
+    ))
+}
+
+/// Return the time zone that the weekly schedule resolves in.
+///
+/// `system` selects the system zone. Any other value resolves through the
+/// bundled `jiff` database. Validation already rejects an unknown zone at load
+/// and at `config set`, so an unresolvable value here is defence in depth: it
+/// falls back to the system zone and logs one warning.
+fn configured_time_zone(name: &str) -> TimeZone {
+    if name == SYSTEM_TIME_ZONE {
+        return system_time_zone();
+    }
+    match TimeZone::get(name) {
+        Ok(time_zone) => time_zone,
+        Err(error) => {
+            warn_unknown_time_zone(&UNKNOWN_TIME_ZONE_WARNED, name, &error.to_string());
+            system_time_zone()
+        }
+    }
 }
 
 /// Return the next occurrence that is strictly after `now`, or `None`.
@@ -1364,6 +1388,8 @@ fn weekly_occurrence(
 
 /// Report whether the daemon has already logged its UTC fallback warning.
 static UTC_FALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
+/// Report whether the daemon has already logged its unknown-zone warning.
+static UNKNOWN_TIME_ZONE_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Return the system time zone, or UTC when the system supplies none.
 ///
@@ -1387,6 +1413,18 @@ fn warn_utc_fallback(warned: &AtomicBool, detail: &str) {
     tracing::warn!(
         %detail,
         "cannot read the system time zone; falling back to UTC"
+    );
+}
+
+/// Warn once that the daemon falls back to the system time zone.
+fn warn_unknown_time_zone(warned: &AtomicBool, name: &str, detail: &str) {
+    if warned.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!(
+        timezone = %name,
+        %detail,
+        "cannot resolve the configured time zone; falling back to the system time zone"
     );
 }
 

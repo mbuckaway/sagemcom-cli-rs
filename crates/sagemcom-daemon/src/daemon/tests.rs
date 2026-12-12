@@ -20,9 +20,9 @@ use tokio::time::Instant;
 
 use super::{
     Daemon, LOGOUT_TIMEOUT, Prepared, PreparedOutcome, ReloginOutcome, SHUTDOWN_DEADLINE,
-    StartupInputs, StartupVerdict, client_config, interval_from, log_startup, log_startup_probe,
-    next_deadline, prepare, relogin, resolve_log_file, run_with_control_plane, shutdown_reason,
-    shutdown_request, startup_checks,
+    StartupInputs, StartupVerdict, TransportBuildError, build_transport, client_config,
+    interval_from, log_startup, log_startup_probe, next_deadline, prepare, relogin,
+    resolve_log_file, run_with_control_plane, shutdown_reason, shutdown_request, startup_checks,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
@@ -1113,6 +1113,74 @@ fn test_daemon_client_config_maps_the_protocol() {
 
     // Assert
     assert_eq!(settings.api_mode, sagemcom_api::ApiMode::Rest);
+}
+
+#[test]
+fn test_daemon_build_transport_applies_the_configured_timeout() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let mut config = config();
+    config.connection.timeout_secs = 42.0;
+
+    // Act
+    let transport = build_transport(&config)?;
+
+    // Assert — the configured timeout reaches the transport settings.
+    assert_eq!(transport.timeout(), Duration::from_secs(42));
+    Ok(())
+}
+
+#[test]
+fn test_daemon_build_transport_keeps_verification_by_default() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let config = config();
+
+    // Act
+    let transport = build_transport(&config)?;
+
+    // Assert
+    assert!(!transport.accepts_invalid_certs());
+    Ok(())
+}
+
+#[test]
+fn test_daemon_build_transport_disables_verification_when_configured() -> Result<(), Box<dyn Error>>
+{
+    // Arrange
+    let mut config = config();
+    config.connection.verify_tls = false;
+
+    // Act
+    let transport = build_transport(&config)?;
+
+    // Assert
+    assert!(transport.accepts_invalid_certs());
+    Ok(())
+}
+
+#[test]
+fn test_daemon_build_transport_rejects_a_missing_ca_certificate() {
+    // Arrange — a path that holds no certificate.
+    let mut config = config();
+    config.connection.ca_cert = "/nonexistent/sagemcom-test-ca.pem".to_owned();
+
+    // Act
+    let result = build_transport(&config);
+
+    // Assert
+    assert!(matches!(result, Err(TransportBuildError::Transport { .. })));
+}
+
+#[test]
+fn test_daemon_build_transport_rejects_an_unrepresentable_timeout() {
+    // Arrange — an infinite timeout that no duration can represent.
+    let mut config = config();
+    config.connection.timeout_secs = f64::INFINITY;
+
+    // Act
+    let result = build_transport(&config);
+
+    // Assert
+    assert!(matches!(result, Err(TransportBuildError::Timeout { .. })));
 }
 
 #[test]

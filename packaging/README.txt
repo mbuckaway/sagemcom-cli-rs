@@ -21,10 +21,14 @@ What the package installs
       `sagemcom-daemon install` reads
 
   /usr/local/share/doc/sagemcom
-      the licence, this README.txt, and daemon.toml.example
+      the licence, this README.txt, and config.toml.example
 
 The package does not install a service. It does not write into your home
-directory. It does not start the daemon.
+directory. It does not start the daemon. Its installer scripts run as
+root, and root is exempt from the Local Network privacy check, so the
+package cannot create your per-user configuration file or grant Local
+Network access. Run the configuration and service commands below as the
+account that will use the tools.
 
 Verify the package
 ------------------
@@ -58,27 +62,32 @@ The two version lines must match the package version.
 Configure the daemon
 --------------------
 
-The daemon reads ~/.config/sagemcom/daemon.toml. Create the file:
+The daemon and the CLI read one file:
+~/.config/sagemcom/config.toml, or
+$XDG_CONFIG_HOME/sagemcom/config.toml when that variable is set. Create it
+as the account that will use the tools, then set the three required keys:
 
-  sagemcom-daemon init
+  sagemcom config init
+  sagemcom config set modem.host <host>
+  sagemcom config set modem.user <user>
+  sagemcom config set modem.password --stdin
 
-Then set modem.host in the file. The parser rejects an unknown key, so a
-typo fails at startup with exit code 2. The file
-/usr/local/share/doc/sagemcom/daemon.toml.example lists every key, its
+config init writes the file at mode 0600. modem.host, modem.user and
+modem.password have no defaults, so the daemon and every command that
+reaches the modem exit 8 until all three are set. The parser also rejects
+an unknown key and a newer schema_version, and the daemon refuses a file
+that grants any group or other access; every error names the fix. The file
+/usr/local/share/doc/sagemcom/config.toml.example lists every key, its
 default and its range.
 
-The password is not a config key, and this package never holds it. The
-daemon reads the password from the SAGEMCOM_PASSWORD environment variable
-(SAGEMCOM_PW is the fallback), or from ~/.config/sagemcom/.env with mode
-0600:
+The password is modem.password, and it lives only in that 0600 file. This
+package never holds it, and no environment variable supplies it. Use
+--stdin so the process list and the shell history do not show it:
 
-  umask 077
-  printf 'SAGEMCOM_PASSWORD=%s\n' 'THE_MODEM_PASSWORD' \
-    > ~/.config/sagemcom/.env
-  chmod 600 ~/.config/sagemcom/.env
+  sagemcom config set modem.password --stdin
 
-Do not pass the password on a command line. The process list and the
-shell history would show it.
+Do not pass the password as a command-line argument. The process list and
+the shell history would show it.
 
 Install the user service
 ------------------------
@@ -104,11 +113,15 @@ The daemon writes its own rotating log:
   ~/Library/Logs/sagemcom-daemon.log       current file, mode 0600
   ~/Library/Logs/sagemcom-daemon.log.1-4   four rotations, 10 MiB each
 
-launchd stderr still lands in ~/Library/Logs/sagemcom-daemon.err.log. Use
---log-file PATH or SAGEMCOM_LOG_FILE to choose another path.
+launchd stderr still lands in ~/Library/Logs/sagemcom-daemon.err.log. Set
+logging.file to choose another path, and logging.max_bytes and
+logging.max_files to set the rotation:
 
-Check the service:
+  sagemcom config set logging.file <path>
 
+Check the service and the configuration:
+
+  sagemcom config doctor
   sagemcom daemon status
   tail -n 50 ~/Library/Logs/sagemcom-daemon.log
   tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log
@@ -116,9 +129,9 @@ Check the service:
 WARNING: with the default config the daemon reboots the modem after 5
 consecutive failed checks. It reboots at most once per 30 minutes and at
 most 12 times per daemon run (the in-memory window resets on restart).
-Check that modem.host in ~/.config/sagemcom/daemon.toml is correct before
-you start the service. A wrong host looks like a dead modem, and the daemon
-will reboot a healthy one.
+Check that modem.host in ~/.config/sagemcom/config.toml is correct before
+you start the service; `sagemcom config get modem.host` prints it. A wrong
+host looks like a dead modem, and the daemon will reboot a healthy one.
 
 Remove the service and the package
 ----------------------------------

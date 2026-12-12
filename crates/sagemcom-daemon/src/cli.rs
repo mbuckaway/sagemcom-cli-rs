@@ -87,9 +87,44 @@ pub struct Cli {
     /// This internal flag applies only when no subcommand is present.
     #[arg(long, global = true, hide = true)]
     pub authorize_local_network: bool,
+    /// Read the service template from this directory instead of `SAGEMCOM_DATA_DIR`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub data_dir: Option<PathBuf>,
+    /// Run this daemon binary in the service file instead of `SAGEMCOM_DAEMON_BINARY`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub daemon_binary: Option<PathBuf>,
     /// Run one operator command instead of the startup check.
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// Set the environment key that names the service template directory.
+const DATA_DIR_ENV: &str = "SAGEMCOM_DATA_DIR";
+/// Set the environment key that names the daemon binary.
+const DAEMON_BINARY_ENV: &str = "SAGEMCOM_DAEMON_BINARY";
+
+/// Return the environment lookup with the operator flags taking precedence.
+///
+/// `--data-dir` and `--daemon-binary` shadow the two install seams, so an
+/// operator can point one run at a template directory or a binary without
+/// changing the process environment. Every other key reads the real
+/// environment through `env`, which keeps an existing service definition
+/// working as a fallback.
+pub(crate) fn operator_env<'a>(
+    cli: &'a Cli,
+    env: &'a dyn Fn(&str) -> Option<String>,
+) -> impl Fn(&str) -> Option<String> + 'a {
+    move |key| match key {
+        DATA_DIR_ENV => flag_value(cli.data_dir.as_deref()).or_else(|| env(key)),
+        DAEMON_BINARY_ENV => flag_value(cli.daemon_binary.as_deref()).or_else(|| env(key)),
+        _ => env(key),
+    }
+}
+
+/// Return one flag value as environment text.
+fn flag_value(path: Option<&Path>) -> Option<String> {
+    path.filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Select one operator command.
@@ -171,16 +206,17 @@ fn install_from_exe(
     command: &OperatorCommand<'_>,
     context: &mut RunContext<'_>,
 ) -> io::Result<ExitStatus> {
-    let binary = sagemcom_config::paths::resolve_daemon_binary(command.exe, context.env);
+    let env = operator_env(command.cli, context.env);
+    let binary = sagemcom_config::paths::resolve_daemon_binary(command.exe, &env);
     let paths = service::InstallPaths {
         binary: &binary,
         running: command.exe,
         config: command.cli.config.as_deref(),
     };
-    match service::install(command.platform, paths, context.env) {
+    match service::install(command.platform, paths, &env) {
         Ok(report) => {
             if command.platform == Platform::MacOs
-                && service::resolve_bundle(command.exe, context.env).is_some()
+                && service::resolve_bundle(command.exe, &env).is_some()
             {
                 writeln!(
                     context.stdout,
@@ -215,11 +251,12 @@ fn authorize_from_exe(
     command: &OperatorCommand<'_>,
     context: &mut RunContext<'_>,
 ) -> io::Result<ExitStatus> {
+    let env = operator_env(command.cli, context.env);
     let run: &dyn Fn(&[&str]) -> io::Result<()> = &process_command;
     let inputs = authorize::AuthorizeInputs {
         exe: command.exe,
         config: command.cli.config.as_deref(),
-        env: context.env,
+        env: &env,
         run,
     };
     match authorize::subcommand(command.platform, &inputs) {

@@ -1,3 +1,14 @@
+sagemcom (2.0.0) unstable; urgency=medium
+
+  * Replace cli.toml, daemon.toml and the .env password with one
+    ~/.config/sagemcom/config.toml at mode 0600.
+  * Add `sagemcom config init|path|list|get|set|migrate|doctor`; every setting
+    is changed through `config set`, and configuration errors exit 8.
+  * The daemon reads config.toml, refuses to start on an unconfigured machine,
+    and exposes POST /v1/reload instead of PUT /v1/config.
+
+ -- Mark Buckaway <mbuckaway@users.noreply.github.com>  Sat, 12 Dec 2026 12:00:00 +0000
+
 sagemcom (0.9.0~rc.1) unstable; urgency=medium
 
   * Release 0.9.0-rc.1.

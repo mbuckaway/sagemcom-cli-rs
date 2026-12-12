@@ -579,7 +579,7 @@ service templates and the docs) and `sagemcom-<version>.dmg`.
    - `usr/local/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon` (0755) and
      its `Info.plist` (0644, rendered from `packaging/sagemcom-daemon.app.Info.plist`)
    - `usr/local/share/sagemcom/packaging/{ca.buckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
-   - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
+   - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,config.toml.example}` (0644)
 5. Sign the daemon app bundle, so its sealed `Info.plist` and nested executable share one identity:
    `plutil -lint dist/pkgroot/usr/local/libexec/sagemcom/sagemcom-daemon.app/Contents/Info.plist`,
    then `codesign --force --options runtime --timestamp --sign
@@ -759,14 +759,19 @@ sudo installer -pkg "$mount/sagemcom-${VERSION}.pkg" -target /
 
 Then, in a temporary `HOME`:
 
-- `sagemcom-daemon init` writes `~/.config/sagemcom/daemon.toml`, mode 0644, with no password key.
-- `sagemcom-daemon init` again **without** `--force` exits non-zero (the negative case: the tool
+- `sagemcom config init` writes `~/.config/sagemcom/config.toml`, mode 0600, with the three required
+  keys empty.
+- `sagemcom config init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
+- `sagemcom config doctor` on the fresh file exits 8 and names `modem.host`; after
+  `sagemcom config set modem.host <host>`, `modem.user <user>` and `modem.password --stdin`, the
+  file still has mode 0600 and the password is redacted by `config get modem.password` and
+  `daemon config show`.
 - `sagemcom-daemon install` renders `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`
   with the resolved binary and `--config` paths; assert the full §7.2 key set — `Label`,
   `ProgramArguments`, `RunAtLoad`, `KeepAlive`, `Umask` decimal `63` (= `077`),
-  `StandardErrorPath` — and that the plist contains no `StandardOutPath` or `SAGEMCOM_PASSWORD`.
-- `sagemcom-daemon uninstall` removes the plist and leaves `daemon.toml` in place. `uninstall` is
+  `StandardErrorPath` — and that the plist contains no `StandardOutPath` and no secret.
+- `sagemcom-daemon uninstall` removes the plist and leaves `config.toml` in place. `uninstall` is
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and
   eventually reboot a nonexistent modem).
@@ -803,10 +808,10 @@ dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/ca.buckaway.sagemcom-d
 dpkg -L sagemcom | grep -Fx /usr/share/sagemcom/packaging/sagemcom-daemon.service.in
 ```
 
-Then the same temp-`HOME` daemon `init`/`install`/`uninstall` checks with the systemd unit instead of
+Then the same temp-`HOME` config/install/uninstall checks with the systemd unit instead of
 the plist, then `sudo apt-get purge -y sagemcom`. The unit assertions: `ExecStart` names the installed
-binary and `%h/.config/sagemcom/daemon.toml`; `Restart=on-failure`; `TimeoutStopSec=10`;
-`Type=simple`; `WantedBy=default.target`; `UMask=0077`; no password in the unit.
+binary and `%h/.config/sagemcom/config.toml`; `Restart=on-failure`; `TimeoutStopSec=10`;
+`Type=simple`; `WantedBy=default.target`; `UMask=0077`; no secret in the unit.
 
 The `armhf` package is verified by `lintian`, the glibc assert and its `SHA256SUMS` digest, but it is
 not installed by CI; the apt repository still publishes it for ARMv7 hosts. No test in either
@@ -883,7 +888,7 @@ template, writes it into the invoking user's home, and prints the enable command
 | Daemon app bundle `sagemcom-daemon.app` (`Contents/Info.plist` 0644, `Contents/MacOS/sagemcom-daemon` 0755) | 0755 dir | root | `/usr/local/libexec/sagemcom/` | — |
 | LaunchAgent template `ca.buckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
-| `LICENSE`, `README.txt`, `daemon.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
+| `LICENSE`, `README.txt`, `config.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
 
 The templates are resolved at runtime from `std::env::current_exe()` (canonicalized) →
 `<dir(exe)>/../share/sagemcom/packaging/`, then `$XDG_DATA_DIRS`, with `$SAGEMCOM_DATA_DIR` as the
@@ -901,7 +906,7 @@ Installed by `sagemcom-daemon install` to
 | Key | Value |
 |---|---|
 | `Label` | `ca.buckaway.sagemcom-daemon` |
-| `ProgramArguments` | `<abs path to the resolved daemon binary>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
+| `ProgramArguments` | `<abs path to the resolved daemon binary>`, `--config`, `<abs path to ~/.config/sagemcom/config.toml>` |
 | `RunAtLoad` | `true` |
 | `KeepAlive` | `true` |
 | `Umask` | `63` (decimal; umask `077`) |
@@ -915,9 +920,10 @@ The plist carries **no** `StandardOutPath`: the daemon tees its `tracing` events
 to its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600, five files of 10 MiB,
 `DESIGN.md` §10.9). `StandardErrorPath` stays for stderr and launchd failures.
 
-The plist carries **no** `EnvironmentVariables` block and no password: the daemon reads
-`SAGEMCOM_PASSWORD`/`SAGEMCOM_PW` from the environment or `~/.config/sagemcom/.env` (0600), per
-`DESIGN.md` §10.1. A password in a plist would be a secret on disk in a world-readable location.
+The plist carries **no** `EnvironmentVariables` block and no secret: the daemon reads the password
+from `modem.password` in the 0600 `~/.config/sagemcom/config.toml` (`DESIGN.md` §10.1). A password
+in a plist would be a secret on disk in a world-readable location, and no environment variable sets
+a setting.
 
 Commands:
 
@@ -947,7 +953,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart="<abs path to sagemcom-daemon>" --config "%h/.config/sagemcom/daemon.toml"
+ExecStart="<abs path to sagemcom-daemon>" --config "%h/.config/sagemcom/config.toml"
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=10
@@ -959,7 +965,7 @@ WantedBy=default.target
 
 `install` renders the binary as an absolute path (for a `.deb` install it is
 `/usr/bin/sagemcom-daemon`). It does not start from `%h/.local/bin`; the running executable is
-canonicalized and substituted whole. The config stays `%h/.config/sagemcom/daemon.toml` for the home
+canonicalized and substituted whole. The config stays `%h/.config/sagemcom/config.toml` for the home
 default, and a custom `--config` is rendered as an absolute path. `%h` is the systemd user-home
 expansion; it is not shell-expanded by the renderer. Both substituted paths are quoted, so a path
 with spaces stays one argument, and a literal `%` in a custom path is doubled to `%%` so systemd
@@ -986,21 +992,24 @@ sagemcom-daemon`; a failure names the `loginctl enable-linger <user>` hint.
 
 macOS:
 
-1. `sagemcom-daemon init` → `~/.config/sagemcom/daemon.toml`; edit `modem.host`.
-2. Write the password to `~/.config/sagemcom/.env` (0600), not to the plist.
+1. `sagemcom config init` → `~/.config/sagemcom/config.toml`; then `sagemcom config set modem.host
+   <host>`, `sagemcom config set modem.user <user>` and `sagemcom config set modem.password --stdin`.
+2. The file is mode 0600 and the password is redacted on read.
 3. `sagemcom-daemon install`; then `sagemcom-daemon authorize` and answer the Local Network prompt;
    then `sagemcom-daemon start` (or run the printed `launchctl bootstrap` line by hand).
-4. `sagemcom daemon status` (0600 socket), `tail -n 50 ~/Library/Logs/sagemcom-daemon.log`, and
+4. `sagemcom config doctor` exits 0; `sagemcom daemon status` (0600 socket),
+   `tail -n 50 ~/Library/Logs/sagemcom-daemon.log`, and
    `tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log` for launchd stderr.
 5. Uninstall: `sagemcom-daemon uninstall`; then remove the package and, if desired, the config/logs.
 
 Linux:
 
-1. `sagemcom-daemon init`; edit `modem.host`; write `.env` (0600).
+1. `sagemcom config init`; `config set modem.host <host>`, `config set modem.user <user>` and
+   `config set modem.password --stdin`.
 2. `sagemcom-daemon install`; then `sagemcom-daemon start` (or run `systemctl --user daemon-reload
    && systemctl --user enable --now sagemcom-daemon` by hand).
-3. `sagemcom daemon status`; `journalctl --user -u sagemcom-daemon -n 50` (or the explicit log file
-   if `--log-file`/`SAGEMCOM_LOG_FILE` was set).
+3. `sagemcom config doctor` exits 0; `sagemcom daemon status`; `journalctl --user -u sagemcom-daemon
+   -n 50` (or the path set in `logging.file`).
 4. Uninstall: `sagemcom-daemon uninstall` **before** `apt-get remove`/`apt-get purge` — the user unit
    lives in the user's home and a root package script must not touch it.
 
@@ -1179,9 +1188,9 @@ same PR.
   sagemcom=<previous-deb-version>`, `sudo apt-mark unhold sagemcom`. The previous `.deb` stays a
   release asset for exactly this reason.
 - **Daemon:** `sagemcom-daemon uninstall` stops the service and removes the unit/plist; the config
-  and logs are left for inspection. A downgrade of the binary does not rewrite `daemon.toml`; an
-  unknown key introduced by a newer version fails validation at startup (exit 2), which is the
-  fail-loud behaviour, not a silent default.
+  and logs are left for inspection. A downgrade of the binary does not rewrite `config.toml`; an
+  unknown key or a newer `schema_version` introduced by a newer version fails validation at startup
+  (exit 8), which is the fail-loud behaviour, not a silent default.
 - A rollback is a forward action through CI. A manual rebuild uploaded by hand is not a release.
 
 ---

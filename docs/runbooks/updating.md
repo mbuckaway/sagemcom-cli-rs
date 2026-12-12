@@ -97,13 +97,17 @@ sagemcom --version
 ```
 
 The three Linux architectures are `amd64`, `arm64` and `armhf`; the apt archive indexes all three.
-`SAGEMCOM_LOG_FILE` (or `sagemcom-daemon --log-file`) is optional on both platforms; the default log
-is `~/Library/Logs/sagemcom-daemon.log` on macOS and journald on Linux
-(`docs/DESIGN.md` §10.9).
+The log path is `logging.file` and the level is `logging.filter` in `~/.config/sagemcom/config.toml`;
+the default log is `~/Library/Logs/sagemcom-daemon.log` on macOS and journald on Linux
+(`docs/DESIGN.md` §10.9). No environment variable sets either.
 
-**Migration — daemon config key:** `daemon.max_reboots_per_day` was renamed to
-`daemon.max_reboots_per_run`; the rename is hard (the loader rejects unknown keys), so rename the key
-in `daemon.toml` before upgrading.
+**Migration — the one config file:** `cli.toml`, `daemon.toml` and `.env` are gone. Run
+`sagemcom config migrate` once (it reads the old files from the config directory or `--from <dir>`,
+carries what it can, reports every dropped key, and writes `config.toml`), then
+`sagemcom config set modem.password --stdin`. The old `daemon.max_reboots_per_day` key became
+`daemon.max_reboots_per_run`; the loader rejects unknown keys, so a hand rename is also required if
+you migrate the files yourself. A newer `schema_version`, an unknown key or an empty required key
+exits 8.
 
 ## 4. Restart the daemon after an upgrade
 

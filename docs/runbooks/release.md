@@ -79,7 +79,7 @@ The `.pkg` is Developer ID-signed with `productsign`, notarized and stapled. It 
   against its identity;
 - `/usr/local/share/sagemcom/packaging/` with `ca.buckaway.sagemcom-daemon.plist.in` and
   `sagemcom-daemon.service.in`;
-- `/usr/local/share/doc/sagemcom/` with `LICENSE`, `README.txt` and `daemon.toml.example`.
+- `/usr/local/share/doc/sagemcom/` with `LICENSE`, `README.txt` and `config.toml.example`.
 
 The `.dmg` holds the signed `.pkg` and `README.txt`; it is signed with
 `DEVELOPER_ID_APPLICATION_IDENTITY`, notarized and stapled.

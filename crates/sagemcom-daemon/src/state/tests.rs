@@ -18,7 +18,8 @@ use tokio::time::Instant;
 use super::{
     CheckReport, CycleOrigin, MAX_SCHEDULED_INTERVAL, RebootReason, RebootRecord, Shared, Status,
     StepError, StepState, Steps, WanState, api_unresponsive, policy_config, rfc3339,
-    scheduled_deadline, status_body, wan_outcome, warn_utc_fallback,
+    scheduled_deadline, status_body, wan_outcome, warn_unknown_time_zone, warn_utc_fallback,
+    weekly_schedule,
 };
 use sagemcom_config::Config;
 
@@ -2106,5 +2107,83 @@ fn test_warn_utc_fallback_logs_once() {
         text.matches("falling back to UTC").count(),
         1,
         "the fallback warning must be logged once: {text}"
+    );
+}
+
+#[test]
+fn test_weekly_schedule_fixed_zone_shifts_the_occurrence() {
+    // Arrange — a fixed zone that differs from UTC at the sampled instant.
+    let mut config = weekly_config("wed", "08:00");
+    config.daemon.schedule_timezone = "America/New_York".to_owned();
+    let at = instant(2024, 3, 7, 12, 0);
+    let new_york =
+        TimeZone::get("America/New_York").expect("the tz database holds America/New_York");
+
+    // Act
+    let (schedule, time_zone) = weekly_schedule(&config).expect("the weekly timer is enabled");
+
+    // Assert — the configured zone shifts the instant away from UTC.
+    assert_eq!(
+        schedule.next_after(at, &time_zone),
+        schedule.next_after(at, &new_york)
+    );
+    assert_ne!(
+        schedule.next_after(at, &time_zone),
+        schedule.next_after(at, &TimeZone::UTC)
+    );
+}
+
+#[test]
+fn test_weekly_schedule_system_zone_matches_the_system_occurrence() {
+    // Arrange — the default `system` value and the sampled instant.
+    let config = weekly_config("wed", "08:00");
+    let at = instant(2024, 3, 7, 12, 0);
+    let system = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+
+    // Act
+    let (schedule, time_zone) = weekly_schedule(&config).expect("the weekly timer is enabled");
+
+    // Assert — `system` keeps the pre-existing system-zone behaviour.
+    assert_eq!(
+        schedule.next_after(at, &time_zone),
+        schedule.next_after(at, &system)
+    );
+}
+
+#[test]
+fn test_weekly_schedule_unknown_zone_falls_back_to_system() {
+    // Arrange — a zone that the bundled database cannot resolve.
+    let mut config = weekly_config("wed", "08:00");
+    config.daemon.schedule_timezone = "No/Such_Zone".to_owned();
+    let at = instant(2024, 3, 7, 12, 0);
+    let system = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+
+    // Act
+    let (schedule, time_zone) = weekly_schedule(&config).expect("the weekly timer is enabled");
+
+    // Assert — the unresolvable zone keeps the system-zone fallback.
+    assert_eq!(
+        schedule.next_after(at, &time_zone),
+        schedule.next_after(at, &system)
+    );
+}
+
+#[test]
+fn test_warn_unknown_time_zone_logs_once() {
+    // Arrange — one capturing subscriber and one warning slot.
+    let (capture, _guard) = capture_logs();
+    let warned = AtomicBool::new(false);
+
+    // Act — the fallback runs twice.
+    warn_unknown_time_zone(&warned, "No/Such_Zone", "unknown time zone");
+    warn_unknown_time_zone(&warned, "No/Such_Zone", "unknown time zone");
+
+    // Assert — the operator sees one warning, not one per schedule read.
+    let text = capture.text();
+    assert_eq!(
+        text.matches("cannot resolve the configured time zone")
+            .count(),
+        1,
+        "the unknown-zone warning must be logged once: {text}"
     );
 }

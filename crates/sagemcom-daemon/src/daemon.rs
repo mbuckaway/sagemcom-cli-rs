@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use sagemcom_api::{
     ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
+    TransportError,
 };
 use sagemcom_config::paths::Platform;
 use sagemcom_config::{Config, Protocol};
@@ -291,6 +292,63 @@ fn api_mode(protocol: Protocol) -> ApiMode {
         Protocol::Legacy => ApiMode::Legacy,
         Protocol::Rest => ApiMode::Rest,
         Protocol::Auto => ApiMode::Auto,
+    }
+}
+
+/// Report a connection setting that cannot build a transport.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+enum TransportBuildError {
+    /// Report a timeout that no duration can represent.
+    #[error(
+        "invalid configuration: `connection.timeout_secs` cannot be represented as a \
+         duration; run `sagemcom config set connection.timeout_secs <seconds>` (found {found})"
+    )]
+    Timeout {
+        /// Set the rejected value.
+        found: f64,
+    },
+    /// Report a CA file or HTTP client that the TLS settings cannot build.
+    #[error("cannot build the HTTP transport: {message}")]
+    Transport {
+        /// Set the transport error message.
+        message: String,
+    },
+}
+
+/// Build the HTTP transport from the configured connection settings.
+///
+/// Apply the configured timeout, the certificate authority and the insecure
+/// flag exactly as the CLI does, so the `connection.*` keys take effect when
+/// the daemon builds its transport.
+///
+/// # Errors
+///
+/// Return [`TransportBuildError::Timeout`] when `connection.timeout_secs`
+/// cannot be represented as a duration, and [`TransportBuildError::Transport`]
+/// when the CA file or the HTTP client cannot be built.
+fn build_transport(config: &Config) -> Result<ReqwestTransport, TransportBuildError> {
+    let connection = &config.connection;
+    let timeout = Duration::try_from_secs_f64(connection.timeout_secs).map_err(|_| {
+        TransportBuildError::Timeout {
+            found: connection.timeout_secs,
+        }
+    })?;
+    let mut transport = ReqwestTransport::new().map_err(|error| transport_error(&error))?;
+    if !connection.ca_cert.is_empty() {
+        transport = transport
+            .with_ca_cert(Path::new(&connection.ca_cert))
+            .map_err(|error| transport_error(&error))?;
+    }
+    if !connection.verify_tls {
+        transport = transport.with_insecure(true);
+    }
+    Ok(transport.with_timeout(timeout))
+}
+
+/// Map one API transport error to the build error.
+fn transport_error(error: &TransportError) -> TransportBuildError {
+    TransportBuildError::Transport {
+        message: error.to_string(),
     }
 }
 
@@ -718,14 +776,11 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
     {
         return Ok(status);
     }
-    let transport = match ReqwestTransport::new() {
+    let transport = match build_transport(&prepared.config) {
         Ok(transport) => transport,
         Err(error) => {
-            writeln!(
-                context.stderr,
-                "error: cannot reach a usable modem: {error}"
-            )?;
-            return Ok(ExitStatus::Network);
+            writeln!(context.stderr, "error: {error}")?;
+            return Ok(ExitStatus::Config);
         }
     };
     let settings = client_config(&prepared.config, prepared.password.expose_secret());

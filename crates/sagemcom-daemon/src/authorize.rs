@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use sagemcom_config::paths::Platform;
 
-use crate::cli::{Cli, ExitStatus, RunContext};
+use crate::cli::{Cli, ExitStatus, RunContext, operator_env};
 use crate::config::{self, ConfigError};
 use crate::probes::probe_timeout;
 use sagemcom_config::grant::{self, BundleIdentity};
@@ -212,7 +212,8 @@ pub fn run(
             return Ok(ExitStatus::Failure);
         }
     };
-    let bundle = grant::bundle_identity(&exe, context.env);
+    let env = operator_env(cli, context.env);
+    let bundle = grant::bundle_identity(&exe, &env);
     let grant = Grant {
         policy: RetryPolicy::default(),
         probe: &probe,
