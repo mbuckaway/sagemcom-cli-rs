@@ -23,7 +23,7 @@ dotenvy = { workspace = true }
 if-addrs = "=0.16.0"
 jiff = { workspace = true }
 reqwest = { workspace = true }
-sagemcom-api = { path = "../sagemcom-api", version = "=1.1.0" }
+sagemcom-api = { path = "../sagemcom-api", version = "=1.2.0" }
 secrecy = "=0.10.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
