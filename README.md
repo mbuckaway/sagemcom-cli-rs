@@ -45,6 +45,8 @@ of risking a split configuration.
   migrator, platform paths and the Local Network grant record that both binaries share.
 - `crates/sagemcom-cli` — the `sagemcom` CLI.
 - `crates/sagemcom-daemon` — the connectivity monitor + local control plane (`sagemcom-daemon`).
+- `image-builder/` — a Python tool that turns a released armhf `.deb` into a flash-ready Orange Pi
+  Zero image (see [Image builder](#image-builder)); it is not part of the Rust workspace.
 
 ## Prerequisites
 
@@ -245,6 +247,45 @@ it, runs the startup gate, logs in, and runs the loop until SIGTERM/SIGINT. Exit
 clean shutdown, 2 for invalid usage or a control-socket bind conflict, 3 for a rejected credential,
 5 for a network failure, and 8 for a configuration that cannot be loaded or that fails the startup
 gate. The password is never printed or logged, and the daemon never writes the file.
+
+## Image builder
+
+`image-builder/` is a separate Python package (`orangepi-image-builder`, console script
+`build_image`) that produces a flash-ready Armbian image for the **Orange Pi Zero** — the 32-bit
+armv7 board this project uses as a small always-on box. It is not part of the Cargo workspace.
+
+It downloads a base Armbian image (Ubuntu 26.04 `resolute` minimal by default), the `armhf` `.deb`
+from this repository's releases, and the AdGuard Home armv7 binary, then mounts the image, injects
+the payload, and unmounts it:
+
+- the deb under `/root/payload/`, for first boot to install;
+- AdGuard Home under `/opt/AdGuardHome` with its own configuration and systemd unit;
+- hostname, `/etc/hosts`, Avahi and a netplan configuration (static by default, or DHCP);
+- `orangepi-provision.service`, a first-boot unit that installs the deb, creates the `sagemcom`
+  service account, writes its daemon configuration, enables the daemon unit and linger, starts
+  AdGuard Home and ssh, and then disables itself.
+
+```sh
+pip install -e image-builder        # Python 3.15
+build_image                         # default board, current release
+build_image --image /path/to/base.img --keep-work --dry-run
+build_image --config build.toml --hostname edge
+```
+
+It runs natively on Linux (`losetup`, `partprobe`, `mount`, so root or `sudo`) and on macOS through
+a Lima VM, because the host cannot mount ext4; the backend is detected automatically. The builder
+needs `curl`, `xz` and `tar`. `image-builder/README.md` covers the VM setup and every flag.
+
+The built-in defaults target one specific LAN — `192.168.2.9/24`, gateway and DNS `192.168.2.1`,
+login `mark`, hostname `adguard`, modem `192.168.2.1`. Pass `--ip`, `--gateway`, `--dns`, `--user`,
+`--hostname`, `--modem-host` and `--sagemcom-version` explicitly for any other network.
+
+> **The image builder was not part of the 2.0.0 configuration change.** Its provisioning script
+> still writes `daemon.toml` and `.env` and starts the daemon with `--env-file`, which 2.0.0 removed,
+> so a board built from a 2.0.0 or later `.deb` starts with no `config.toml` and the daemon exits 8.
+> Run `sagemcom config migrate` and `sagemcom config set modem.password --stdin` on first boot, or
+> update `image-builder/config/provisioning.sh` to write `config.toml` directly, before relying on a
+> fresh image.
 
 ## Quality gate
 
