@@ -39,18 +39,24 @@ The builder requires `curl`, `xz`, and `tar`. On Linux it mounts the image with
 
 The macOS backend runs `losetup`, `partprobe`, `mount`, and every rootfs file
 operation inside a Lima VM. The host cannot mount ext4, so the VM must mount the
-work directory read-write at the same absolute path as the host. Start the VM
-like this:
+work directory read-write at the same absolute path as the host.
+
+The builder auto-discovers a VM that can write to the work directory. It probes
+running VMs first, then other VMs. When no VM can write to the work directory,
+it creates `orangepi-build` with the `--vm-template` value (default
+`template:ubuntu-24.04`). Use `--vm-name <name>` to select a specific VM, or
+`--vm-name auto` (the default) to auto-discover.
+
+To prepare a VM yourself, start one like this:
 
 ```sh
 limactl start --name orangepi-build \
   --mount-only '<work-dir>:<work-dir>:w' \
-  template://ubuntu-24.04
+  template:ubuntu-24.04
 ```
 
 Replace `<work-dir>` with the absolute path of the builder work directory (the
 `--work-dir` value, normally the `work` directory under the current directory).
-The VM name defaults to `orangepi-build`; change it with `--vm-name`.
 
 Install the mount tools inside the VM:
 

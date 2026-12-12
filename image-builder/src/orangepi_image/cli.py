@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from orangepi_image import artifacts, boards, download, inject
+from orangepi_image import artifacts, boards, download, inject, lima
 from orangepi_image.shell import CommandError, run
 from orangepi_image.templates import TemplateError
 
@@ -36,6 +36,8 @@ DEFAULT_BOARD = "orangepizero"
 DEFAULT_HOSTNAME = "adguard"
 DEFAULT_MODEM_HOST = "192.168.2.1"
 DEFAULT_SAGEMCOM_PASSWORD = ""
+DEFAULT_VM_NAME = "auto"
+DEFAULT_VM_TEMPLATE = "template:ubuntu-24.04"
 _CONFIG_KEYS = frozenset(
     {
         "ip",
@@ -63,6 +65,7 @@ _CONFIG_KEYS = frozenset(
         "verbose",
         "keep_work",
         "vm_name",
+        "vm_template",
         "modem_host",
         "sagemcom_password",
     },
@@ -124,6 +127,7 @@ class Settings:
     verbose: bool
     keep_work: bool
     vm_name: str
+    vm_template: str
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -194,8 +198,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-work", action="store_true", help="keep the working directory")
     parser.add_argument(
         "--vm-name",
-        default=inject.DEFAULT_VM_NAME,
-        help="Lima VM name used on macOS",
+        default=DEFAULT_VM_NAME,
+        help="Lima VM name used on macOS, or auto",
+    )
+    parser.add_argument(
+        "--vm-template",
+        default=DEFAULT_VM_TEMPLATE,
+        help="Lima template used when a VM must be created",
     )
     return parser
 
@@ -268,11 +277,19 @@ def _run(settings: Settings) -> None:
         )
         payload = _artifacts(settings, work_dir)
         plan = _injection(settings, payload)
+        vm_name = settings.vm_name
+        if sys.platform == "darwin":
+            vm_name = lima.select_vm(
+                settings.vm_name,
+                work_dir,
+                template=settings.vm_template,
+                dry_run=settings.dry_run,
+            )
         inject.install_payload(
             base.path,
             plan,
             work_dir=work_dir,
-            vm_name=settings.vm_name,
+            vm_name=vm_name,
             dry_run=settings.dry_run,
         )
         digest = _finalize(base.path, settings.output, dry_run=settings.dry_run)
@@ -480,4 +497,5 @@ def _settings(namespace: argparse.Namespace, *, raw: Sequence[str]) -> Settings:
         verbose=cast("bool", namespace.verbose),
         keep_work=cast("bool", namespace.keep_work),
         vm_name=cast("str", namespace.vm_name),
+        vm_template=cast("str", namespace.vm_template),
     )

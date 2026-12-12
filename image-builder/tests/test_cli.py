@@ -6,7 +6,9 @@
 
 import argparse
 import hashlib
+import json
 import re
+import shlex
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call, patch
@@ -82,6 +84,7 @@ def test_parse_args_defaults_match_contract() -> None:
         settings.output,
         settings.work_dir,
         settings.vm_name,
+        settings.vm_template,
         settings.image,
         settings.image_url,
         settings.password,
@@ -112,7 +115,8 @@ def test_parse_args_defaults_match_contract() -> None:
         ),
         Path("adguard.img"),
         Path("work"),
-        "orangepi-build",
+        "auto",
+        "template:ubuntu-24.04",
         None,
         None,
         None,
@@ -180,6 +184,8 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
             "/dev/sdz",
             "--vm-name",
             "test-vm",
+            "--vm-template",
+            "template:debian-12",
             "--upstream-dns",
             "https://one.test/dns-query",
             "--modem-host",
@@ -202,6 +208,7 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
         settings.root_key,
         settings.flash,
         settings.vm_name,
+        settings.vm_template,
         settings.upstream_dns,
         settings.modem_host,
         settings.sagemcom_password,
@@ -219,6 +226,7 @@ def test_parse_args_adguard_version_and_flags_are_parsed() -> None:
         Path("root.pub"),
         "/dev/sdz",
         "test-vm",
+        "template:debian-12",
         ("https://one.test/dns-query",),
         "10.1.2.3",
         "s3cret",
@@ -235,7 +243,8 @@ def test_parse_args_config_sets_defaults(tmp_path: Path) -> None:
         'dns = ["9.9.9.9", "8.8.8.8"]\n'
         'output = "router.img"\n'
         'modem_host = "10.9.9.9"\n'
-        'sagemcom_password = "pw"\n',
+        'sagemcom_password = "pw"\n'
+        'vm_template = "template:debian-12"\n',
     )
     settings = cli.parse_args(["--config", str(config)])
     assert (
@@ -246,6 +255,7 @@ def test_parse_args_config_sets_defaults(tmp_path: Path) -> None:
         settings.output,
         settings.modem_host,
         settings.sagemcom_password,
+        settings.vm_template,
     ) == (
         "router",
         "alice",
@@ -254,6 +264,7 @@ def test_parse_args_config_sets_defaults(tmp_path: Path) -> None:
         Path("router.img"),
         "10.9.9.9",
         "pw",
+        "template:debian-12",
     )
 
 
@@ -594,6 +605,71 @@ def test_main_adguard_only_payload_is_injected(
     assert (work / "mnt/opt/AdGuardHome/AdGuardHome.yaml").exists()
     assert (work / "mnt/etc/systemd/system/AdGuardHome.service").exists()
     assert not (work / "mnt/root/payload").exists()
+
+
+def test_main_macos_selects_writable_vm_for_mount_and_injection(
+    tmp_path: Path,
+) -> None:
+    """The macOS build resolves a VM and uses it for mount and injection."""
+    image = _image(tmp_path)
+    work = tmp_path / "work"
+    output = tmp_path / "final.img"
+    vms = json.dumps({"name": "traillens-ci", "status": "Running"}) + "\n"
+    probe = work.resolve() / ".lima-write-probe"
+    probe_script = f"touch {shlex.quote(str(probe))} && rm -f {shlex.quote(str(probe))}"
+    outputs = [
+        completed(vms),
+        completed(),
+        completed("/dev/loop0\n"),
+        completed(),
+        completed(),
+        completed(),
+        completed(),
+    ]
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run", side_effect=outputs) as mock_run:
+            result = cli.main(
+                [
+                    "--image",
+                    str(image),
+                    "--work-dir",
+                    str(work),
+                    "--output",
+                    str(output),
+                    *_skip_artifacts(),
+                ],
+            )
+    assert result == 0
+    assert mock_run.call_args_list[0] == call(
+        ["limactl", "list", "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert mock_run.call_args_list[1] == call(
+        ["limactl", "shell", "traillens-ci", "--", "sh", "-c", probe_script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert mock_run.call_args_list[2].args[0][:4] == [
+        "limactl",
+        "shell",
+        "traillens-ci",
+        "--",
+    ]
+    inject_call = mock_run.call_args_list[4]
+    assert inject_call.args[0] == [
+        "limactl",
+        "shell",
+        "traillens-ci",
+        "--",
+        "sudo",
+        "bash",
+        "-s",
+    ]
+    assert isinstance(inject_call.kwargs["input"], str)
+    assert output.exists()
 
 
 def test_main_flash_after_confirmation_writes_device(tmp_path: Path) -> None:
