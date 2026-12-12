@@ -442,3 +442,34 @@ the control refusal tests.
   run. No live reboot was performed for 1.2.0.
 - The 1.2.0 pkg was installed on `markhomemac`; `sagemcom --version` and `sagemcom-daemon
   --version` both report `1.2.0`, and the daemon is running with the weekly Saturday 03:00 schedule.
+
+### Daemon Local Network denial on macOS (2026-12-12, `v1.2.1`)
+
+Root cause of the "modem does not answer" cycles that persisted after the v1.2.0 fix: macOS Local
+Network privacy. The LaunchAgent ran `/usr/local/bin/sagemcom-daemon`, a bare binary with no bundle
+identity, so the system could not prompt for or record a decision and silently denied every connect
+to `192.168.2.x`. Evidence from `log show`: `nehelper: No team ID found for (bundleID:
+sagemcom-daemon, name: sagemcom-daemon)` and `UserEventAgent LocalNetwork: did not find bundle ID
+for UUID …` per attempt; the same binary run from a shell (inheriting Terminal's grant) worked; the
+daemon had zero `ok=true` cycles in its whole log. Signing and notarizing alone changed nothing.
+
+The fix ships a signed `sagemcom-daemon.app` inside the pkg at
+`/usr/local/libexec/sagemcom/sagemcom-daemon.app` (bundle id `ca.buckaway.sagemcom-daemon`,
+`NSLocalNetworkUsageDescription`, `LSUIElement`), the LaunchAgent runs its executable, and
+`sagemcom-daemon authorize` launches it once in the user session through a hidden
+`--authorize-local-network` mode (TCP probe, 2 s retries, 90 s budget) that writes
+`<socket dir>/local-network-grant` (0600) after a real connect. The operator approved the system
+prompt; the grant is per bundle id and survived the app's move from `/tmp` to the installed path.
+
+The first v1.2.1 release run failed in the macOS round-trip: `install` resolved the service
+template from the bundle prefix and could not find `/usr/local/share/sagemcom/packaging`. Fixed by
+carrying the running executable separately from the rendered binary (PR #66); the draft release and
+tag were recreated on the fixed commit, and the re-run passed every job including the bundle
+assertions (existence, `codesign --verify --strict`, bundle id, `ProgramArguments`).
+
+Live verification on `markhomemac` after installing 1.2.1: `sagemcom-daemon authorize` returned
+`local network access granted` without a new prompt, the LaunchAgent `ProgramArguments` point at the
+bundle, PID `27221` stayed stable, and every cycle logged
+`ok=true link=up modem=ok wan=up sites=ok` with `wan_state: up` and the Saturday 03:00 schedule
+armed. The stuck-modem quarantine remains covered by paused-clock tests only; the modem is healthy,
+so no live quarantine was exercised and no reboot was performed.
