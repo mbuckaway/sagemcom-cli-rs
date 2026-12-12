@@ -2,8 +2,8 @@
 # The package is Apple Silicon only and the release binaries target macOS 14
 # (Sonoma) or newer, so that version is the supported floor.
 cask "sagemcom" do
-  version "1.2.1"
-  sha256 "c20c7e6a49ddc3ec83c8c55329afa2727633dfad3f4ea9c5b01c83064cd65bab"
+  version "2.0.0"
+  sha256 "d5ac572e919694ad5d41e016c2de3e3cd5b54db7ef87690ee3f7e66255f0daa4"
 
   url "https://github.com/mbuckaway/sagemcom-cli-rs/releases/download/v#{version}/sagemcom-#{version}.pkg"
   name "sagemcom"
