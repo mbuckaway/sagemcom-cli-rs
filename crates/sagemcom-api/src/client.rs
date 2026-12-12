@@ -3,6 +3,7 @@
 //! Provide the client for `login`, `logout`, legacy reads and REST requests.
 
 use std::fmt;
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -16,11 +17,15 @@ use crate::errors::{
     from_transport, is_session_error,
 };
 use crate::models::{self, Device, DeviceInfo, PortMapping, SpeedTestResult, WanStatus};
+use crate::rate_limit::RateLimited;
 use crate::retry::{self, RetryPolicy, TokioClock};
 use crate::session::{ApiMode, Session, SessionState};
 use crate::transport::{
     COOKIE_HEADER, HttpRequest, SET_COOKIE_HEADER, Transport, parse_json_lenient,
 };
+
+/// Set the default minimum spacing between two modem API requests: 500 ms.
+pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Hold the connection settings of one client.
 pub struct ClientConfig {
@@ -38,6 +43,12 @@ pub struct ClientConfig {
     /// Select the active API family: legacy `/cgi/json-req`, REST `/api/v1`,
     /// or `Auto` to try legacy first and fall back to REST.
     pub api_mode: ApiMode,
+    /// Set the minimum spacing between two modem API requests.
+    ///
+    /// Every request waits until at least this long after the previous request
+    /// was admitted, including retries and the log download. The default is
+    /// [`DEFAULT_MIN_REQUEST_INTERVAL`]; [`Duration::ZERO`] disables the limit.
+    pub min_request_interval: Duration,
 }
 
 impl fmt::Debug for ClientConfig {
@@ -50,6 +61,7 @@ impl fmt::Debug for ClientConfig {
             .field("saltrouter_compat", &self.saltrouter_compat)
             .field("authentication_method", &self.authentication_method)
             .field("api_mode", &self.api_mode)
+            .field("min_request_interval", &self.min_request_interval)
             .finish()
     }
 }
@@ -98,7 +110,8 @@ struct SendOptions {
 
 /// Hold one legacy API session.
 pub struct Client<T: Transport> {
-    transport: T,
+    /// Hold the transport under the API-wide request limiter.
+    transport: RateLimited<T>,
     config: ClientConfig,
     session: Session,
     nonce: Box<dyn NonceSource>,
@@ -130,8 +143,9 @@ impl<T: Transport> Client<T> {
             ApiMode::Rest => ApiMode::Rest,
         };
         session.set_mode(mode);
+        let min_request_interval = config.min_request_interval;
         Self {
-            transport,
+            transport: RateLimited::new(transport, min_request_interval),
             config,
             session,
             nonce: Box::new(nonce),

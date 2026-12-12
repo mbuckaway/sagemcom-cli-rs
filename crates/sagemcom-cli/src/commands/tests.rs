@@ -76,6 +76,27 @@ fn test_daemon_config_patch_scheduled_reboot_key_is_a_number() {
 }
 
 #[test]
+fn test_daemon_config_patch_api_min_interval_is_a_number() {
+    // Act
+    let patch = daemon_config_patch(&set_args(&["daemon.api_min_interval_ms", "0"]));
+
+    // Assert
+    assert_eq!(patch, Ok(json!({"daemon": {"api_min_interval_ms": 0}})));
+}
+
+#[test]
+fn test_daemon_config_patch_stuck_cooldown_is_a_number() {
+    // Act
+    let patch = daemon_config_patch(&set_args(&["daemon.stuck_modem_cooldown_secs", "21600"]));
+
+    // Assert
+    assert_eq!(
+        patch,
+        Ok(json!({"daemon": {"stuck_modem_cooldown_secs": 21600}}))
+    );
+}
+
+#[test]
 fn test_daemon_config_patch_negative_integer_is_a_number() {
     // Act
     let patch = daemon_config_patch(&set_args(&["daemon.failure_threshold", "-1"]));

@@ -267,8 +267,12 @@ operator-only (`PINS.md:42-47`).
 
 One cycle runs the ladder in order. A missing local link **skips** the cycle and leaves the
 counter unchanged. Otherwise the cycle counts at most **one** failure, whatever fails among
-steps 2–4. A successful cycle resets the counter. At the threshold the daemon reboots, resets the
-counter and enters cooldown. The full rules are in `DESIGN.md` §10.
+steps 2–4. A successful cycle resets the counter. At the threshold the daemon normally reboots,
+resets the counter and enters cooldown. The exception is a modem that still answers its TCP probe
+but whose API call failed with `Connection`, `Timeout`, `LoginTimeout` or `Tls`: when
+`daemon.stuck_modem_cooldown_secs` is above zero the daemon marks it **stuck** instead — no reboot,
+both timers deferred, and no connection for the cooldown (six hours by default). `0` keeps the
+reboot ladder. The full rules are in `DESIGN.md` §10.
 
 ### 7.6 CLI to daemon control
 
@@ -431,7 +435,7 @@ Each record is an ADR in miniature: context, decision, options, consequences.
   capability, and a feature gate would create an untested build. A runtime "no reboot" flag —
   rejected: the daemon needs the capability in production.
 - **Consequences:** The reboot request shape is proven by fixtures and `--dry-run`; the live
-  behaviour is proven once per release by the operator.
+  behaviour can be proven by an optional operator drill.
 
 ### ADR-010 — Keyed-HMAC session-cache name
 

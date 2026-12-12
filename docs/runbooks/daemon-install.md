@@ -26,10 +26,11 @@ the modem.
    `~/.config/sagemcom/.env` (mode 0600) or the environment, as `SAGEMCOM_PASSWORD`
    (`SAGEMCOM_PW` is the fallback).
 4. **The daemon may reboot the modem; the operator installs and starts it.** An agent may inspect the
-   config but never starts a rebooting ladder. With its default config the daemon reboots after 5
-   consecutive failed minutes, subject to a cap of 12 reboots **per daemon lifetime**; the rolling
-   24 h window is in-memory and is cleared when the daemon restarts (`DESIGN.md` §10.3). Read §5
-   before enabling it.
+   config but never starts a rebooting ladder. With its default config the daemon reboots a modem
+   that is **off** after 5 consecutive failed minutes, subject to a cap of 12 reboots **per daemon
+   lifetime**; a modem whose TCP port answers but whose API hangs is quarantined instead (no reboot,
+   six hours by default). The rolling 24 h window is in-memory and is cleared when the daemon
+   restarts (`DESIGN.md` §10.3). Read §5 before enabling it.
 5. **No agent may issue a live reboot.** Triggering `POST /v1/reboot`, `sagemcom system reboot`, or
    `client.reboot()` is operator-only (`AGENTS.md`). The daemon's automatic reboot is the product
    working as configured, not an agent action. The binary refuses to start when `AGENT=1`, so the
@@ -114,9 +115,11 @@ loudly instead of being ignored. Defaults are the operating values until you cha
 | Key | Default |
 |---|---|
 | `daemon.interval_secs` | `60` |
+| `daemon.api_min_interval_ms` | `500` |
 | `daemon.probe_timeout_secs` | `5` |
 | `daemon.failure_threshold` | `5` |
 | `daemon.reboot_cooldown_secs` | `1800` |
+| `daemon.stuck_modem_cooldown_secs` | `21600` |
 | `daemon.max_reboots_per_run` | `12` |
 | `daemon.scheduled_reboot_secs` | `0` |
 | `daemon.scheduled_reboot_weekday` | `""` (off) |
@@ -155,10 +158,11 @@ RUST_LOG=info sagemcom-daemon --config ~/.config/sagemcom/daemon.toml
 ```
 
 Exit codes: `2` invalid config (the message names the field), `3` missing or rejected password or an
-auth failure, `5` network/protocol failure or a modem that cannot be used, `0` clean shutdown after
+auth failure, `5` only when the HTTP client cannot be built (a network or protocol failure at login
+leaves the daemon running without a session, and each cycle retries), `0` clean shutdown after
 Ctrl-C. The daemon logs out with a 2 s cap and exits within 8 s. Do not leave it running while you
 edit the service file, and do not run it on a machine where you do not want the ladder to observe
-and (after the threshold) reboot.
+and (after the threshold) reboot or quarantine.
 
 ### 2.5 Render, start and verify the LaunchAgent
 
@@ -305,16 +309,25 @@ journalctl --user -u sagemcom-daemon -f
 
 The ladder runs once per `interval_secs` and evaluates, in order: local link → modem TCP → modem WAN
 via the API → internet sites. A link-down cycle changes nothing in the ladder. Otherwise the
-cycle counts **one** failure if any of modem/WAN/sites failed. A success resets the counter. At
-`failure_threshold` consecutive failures it calls `reboot()`, resets the counter, and enters
-`reboot_cooldown_secs`. An in-memory rolling 24 h window refuses the next reboot at
-`max_reboots_per_run`; because the window is in memory, a daemon restart clears it and the cap
-resets (**per daemon run**, `DESIGN.md` §10.3).
+cycle counts **one** failure if any of modem/WAN/sites failed. A success resets the counter. The
+default outcome at `failure_threshold` consecutive failures depends on why the modem failed:
 
-With defaults that is **5 minutes of sustained failure** before a reboot, at most once per 30 minutes,
-and at most 12 reboots per daemon lifetime before a restart resets the count. Confirm those numbers
-are what you want before enabling; a wrong `modem.host` looks exactly like a dead modem, and the
-daemon will reboot a healthy one after five minutes.
+- **Modem off (the TCP probe fails).** The daemon calls `reboot()`, resets the counter, and enters
+  `reboot_cooldown_secs`. An in-memory rolling 24 h window refuses the next reboot at
+  `max_reboots_per_run`; because the window is in memory, a daemon restart clears it and the cap
+  resets (**per daemon run**, `DESIGN.md` §10.3).
+- **Modem API stuck (TCP answers, the API call fails with `Connection`, `Timeout`, `LoginTimeout`
+  or `Tls`).** The daemon logs `the modem API is stuck`, sends **no** reboot (the reboot RPC uses
+  the same hung endpoint), and makes no connection for `daemon.stuck_modem_cooldown_secs` (default
+  `21600`, six hours). It resumes on its own with one attempt; a failure quarantines it for another
+  full cooldown. The modem needs a power cycle. `0` disables the quarantine and keeps the
+  failure/reboot ladder above.
+
+With defaults the modem-off path is **5 minutes of sustained failure** before a reboot, at most once
+per 30 minutes, and at most 12 reboots per daemon lifetime before a restart resets the count. Confirm
+those numbers are what you want before enabling; a wrong `modem.host` looks exactly like a dead
+modem, and the daemon will reboot a healthy one after five minutes (a modem that answers TCP but not
+the API is quarantined instead).
 
 The periodic timer is a second, independent reboot path. When `daemon.scheduled_reboot_secs` is
 non-zero, the daemon reboots a healthy modem on that schedule even while the ladder is fine; it
@@ -385,6 +398,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 | `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `daemon.toml` or `--socket` |
 | `status=203/EXEC` after an upgrade | unit points at a removed binary | `sagemcom-daemon uninstall` then `install`, or `systemctl --user daemon-reload` |
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
+| Daemon stays up and logs `the modem API is stuck` | the modem's API is hung while its TCP port still answers; it needs a power cycle | Power-cycle the modem; the daemon makes no further connection for the configured cooldown (six hours by default, `daemon.stuck_modem_cooldown_secs`) and resumes on its own |
 | `launchctl bootstrap` says "Bootstrap failed: 5: Input/output error" | a job with the same label is already loaded | `launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"` then bootstrap again |
 | Daemon reboots a healthy modem | wrong `modem.host`, or sites blocked by a captive portal / firewall | `sagemcom daemon check-now` and read the per-step result; fix the config |
 | Daemon reboots a healthy modem on a schedule | `daemon.scheduled_reboot_secs` is non-zero, or the weekly pair `daemon.scheduled_reboot_weekday`/`_time` is set | For the periodic timer set `daemon.scheduled_reboot_secs = 0`; for the weekly one clear **both** weekly keys (the pair is both-or-neither, and a set pair requires `scheduled_reboot_secs = 0`, so zeroing the interval alone does not stop it); `sagemcom daemon config show` confirms it |

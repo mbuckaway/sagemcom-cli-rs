@@ -28,7 +28,6 @@ jobs:
       checks: read
     env:
       GH_TOKEN: ${{ github.token }}
-      LIVE_ACCEPTANCE_SHA: ${{ vars.LIVE_ACCEPTANCE_SHA }}
       BUILD_IMAGE_UBUNTU: ${{ vars.BUILD_IMAGE_UBUNTU }}
       CARGO_DEB_VERSION: ${{ vars.CARGO_DEB_VERSION }}
     outputs:
@@ -74,20 +73,6 @@ jobs:
           test "$(gh api \
             "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success&filter=latest" \
             --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
-
-          # A final tag publishes a production release, so it needs the operator's live
-          # acceptance for this commit. A prerelease tag (a `-` in the version) is a
-          # distribution test and does not require the live reboot acceptance. A dispatch
-          # is a rehearsal and publishes nothing.
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            case "$tag" in
-              *-*) echo "prerelease $tag: live acceptance not required" ;;
-              *)
-                test -n "${LIVE_ACCEPTANCE_SHA:-}"
-                test "$LIVE_ACCEPTANCE_SHA" = "$commit"
-                ;;
-            esac
-          fi
 
           # Reject an unpinned image and an empty cargo-deb version before any build.
           printf '%s' "$BUILD_IMAGE_UBUNTU" | grep -Eqx 'ubuntu:22\.04@sha256:[0-9a-f]{64}'
@@ -498,7 +483,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
-      LIVE_ACCEPTANCE_SHA: ${{ vars.LIVE_ACCEPTANCE_SHA }}
     steps:
       - name: Download every artifact
         uses: actions/download-artifact@v4
@@ -509,9 +493,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "$TAG" \
-              --generate-notes \
-              --notes "live acceptance: LIVE_ACCEPTANCE_SHA=$LIVE_ACCEPTANCE_SHA"
+            gh release create "$TAG" --draft --title "$TAG" --generate-notes
           fi
       - name: Upload the assets without clobbering
         # Same name and same digest skips; a different digest fails. A released

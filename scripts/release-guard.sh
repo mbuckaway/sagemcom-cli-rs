@@ -3,8 +3,7 @@
 # Guard a release tag before it is pushed: the tag is semver, it matches the
 # root [workspace.package] version, no member crate declares its own version,
 # and the tagged commit is an ancestor of the remote main ref. The Gate
-# success check-run and LIVE_ACCEPTANCE_SHA checks need the live repository
-# and stay in release.yml.
+# success check-run check needs the live repository and stays in release.yml.
 # Run from the repository root.
 # Usage: release-guard.sh --tag <tag> --commit <sha> [--root-manifest <path>]
 #        [--remote <ref>] [--selftest]

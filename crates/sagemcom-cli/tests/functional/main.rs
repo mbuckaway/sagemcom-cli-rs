@@ -190,6 +190,8 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
+        "--min-request-interval-ms",
+        "0",
         "--password",
         password,
         "get",
@@ -351,6 +353,8 @@ fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> 
     command.args([
         "--host",
         url.as_str(),
+        "--min-request-interval-ms",
+        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "get",
@@ -384,6 +388,8 @@ fn test_cli_get_output_jsonl() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
+        "--min-request-interval-ms",
+        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "--output",
@@ -424,6 +430,8 @@ fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
             .args([
                 "--host",
                 url.as_str(),
+                "--min-request-interval-ms",
+                "0",
                 "--password",
                 "fixture-input", // ggignore — non-secret test fixture
                 "get",
@@ -462,6 +470,8 @@ fn test_cli_get_output_pretty() -> Result<(), Box<dyn std::error::Error>> {
     command.args([
         "--host",
         url.as_str(),
+        "--min-request-interval-ms",
+        "0",
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
         "--output",
@@ -539,7 +549,11 @@ fn run_cli(
     args: &[&str],
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let mut command = Command::cargo_bin("sagemcom")?;
-    command.env("XDG_CACHE_HOME", cache.path()).args(args);
+    // Disable the API-wide request pacing so a multi-request command stays fast.
+    command
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["--min-request-interval-ms", "0"])
+        .args(args);
     Ok(command.output()?)
 }
 

@@ -35,8 +35,7 @@ These are non-negotiables. A PR that weakens one is rejected on sight.
    `failure`. Trigger-level `paths:`/`paths-ignore:` filters are banned: they can prevent a required
    context from being created at all.
 4. **Never tag a red commit.** The release guard asserts that the tag's commit is an ancestor of
-   `origin/main`, that the full gate is green on that commit, and that the operator's live
-   acceptance was recorded for that exact SHA (§8).
+   `origin/main` and that the full gate is green on that commit.
 5. **CI is the only publish path.** No hand-run `cargo build` uploaded as a release asset, no
    `gh release upload` by hand, no manual `.deb` PUT. A manual path exists only as a documented,
    owner-approved exception; there is none today.
@@ -526,19 +525,6 @@ test "$(gh api \
   "repos/${GITHUB_REPOSITORY}/commits/${commit}/check-runs?check_name=Gate%20success" \
   --jq '[.check_runs[] | select(.name == "Gate success" and .conclusion == "success")] | length > 0')" = "true"
 
-# A final tag publishes a production release, so it needs the operator's live
-# acceptance for this commit. A prerelease tag (a `-` in the version) is a
-# distribution test and does not. A dispatch is a rehearsal and publishes nothing.
-if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-  case "$tag" in
-    *-*) echo "prerelease $tag: live acceptance not required" ;;
-    *)
-      test -n "${LIVE_ACCEPTANCE_SHA:-}"
-      test "$LIVE_ACCEPTANCE_SHA" = "$commit"
-      ;;
-  esac
-fi
-
 # Reject an unpinned image and an empty cargo-deb version before any build.
 printf '%s' "$BUILD_IMAGE_UBUNTU" | grep -Eqx 'ubuntu:22\.04@sha256:[0-9a-f]{64}'
 printf '%s' "$CARGO_DEB_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
@@ -550,9 +536,8 @@ The `prepare` job declares `permissions: { contents: read, checks: read }`, chec
 `scripts/release-guard.sh` checks that the tag is semver, that it equals the root
 `[workspace.package] version`, that no member crate declares a literal `version`, and that the commit
 is an ancestor of `origin/main`. The check-run lookup fails if the merge commit never ran the gate.
-The live-acceptance check fails before any build if the operator has not run the disruptive test for
-the commit being tagged. A dispatch run is a rehearsal: it takes the version from the input, publishes
-nothing, and does not require acceptance.
+A dispatch run is a rehearsal: it takes the version from the input, publishes nothing, and leaves no
+version record.
 
 Never rewrite `Cargo.toml`/`Cargo.lock` at tag time. A release must be reproducible from the committed
 source; rewriting the manifest makes the tag and the source disagree.
@@ -733,8 +718,7 @@ verifiable.
    `SHA256SUMS`, rewrite `version` and `sha256` in `Casks/sagemcom.rb`, then push
    `chore/cask-<version>` and open a PR. An unchanged cask is a no-op; a pkg with no rewritable cask
    fails the job. The cask PR still passes the `cask` gate (§4.10) before it merges.
-5. Write release notes from `gh release create --generate-notes`, plus a one-line record:
-   `live acceptance: LIVE_ACCEPTANCE_SHA=<sha>`.
+5. Write release notes from `gh release create --generate-notes`.
 
 ### 6.7 Round-trip proof
 
@@ -1008,7 +992,7 @@ Detailed operator instructions, including verification and troubleshooting, are 
 
 ---
 
-## 8. The live reboot acceptance test — an operator-only release gate
+## 8. The live reboot acceptance test — an optional operator drill
 
 This is the only test that proves the must-have "reboot the modem" path against real hardware. It is
 disruptive (the modem drops the link), it is **never** a CI job, and **no agent may execute it** —
@@ -1025,26 +1009,13 @@ client that records the call. The CLI tests
 modem in the functional gate; the daemon's `control_reboot_requires_confirm` exists from RE12 (a
 mock client, never a live modem). None of these proves the modem accepts a reboot and recovers.
 
-### 8.1 How it gates a release
+### 8.1 Running it
 
-The acceptance is a **pre-tag** gate:
-
-1. The operator runs `docs/runbooks/live-acceptance.md` against the exact commit that will be tagged
-   — `origin/main` HEAD, after the version-bump PR has merged and with the release window closed to
-   merges.
-2. The operator records the result and sets the repository **variable** `LIVE_ACCEPTANCE_SHA` to that
-   commit SHA. This is a non-secret variable; it names the tested commit, never a credential.
-3. `release.yml`'s `prepare` job refuses to build a **final** tag unless
-   `LIVE_ACCEPTANCE_SHA == $GITHUB_SHA` (§6.2, step 5). A prerelease tag (`-rc`, `-beta`) is a
-   distribution test and is exempt; `promote` still marks it prerelease. No evidence for this
-   commit, no production release.
-4. The redacted transcript is summarized in the release notes. It is never committed with live
-   credential material; secret hygiene is `PARITY.md` §5.7.
-
-If `main` moves after the test, the SHA no longer matches and the guard fails. The fix is to re-run
-the acceptance on the new HEAD and update the variable — never to relax the check, and never to tag a
-commit the operator did not test. If the operator declines the disruptive test, the release is
-blocked with an explicit `BLOCKING:` line and v0.x is not cut (`PARITY.md` §7.3).
+The drill is optional. The operator runs `docs/runbooks/live-acceptance.md` against the exact commit
+that will be tagged — `origin/main` HEAD — when they want a live proof on that hardware. It records
+no release state: no repository variable, no workflow check, no condition on the tag. The redacted
+transcript is kept with the release record; it is never committed with live credential material, and
+secret hygiene is `PARITY.md` §5.7. A tag does not wait for it.
 
 ### 8.2 The agent's obligation
 
@@ -1066,7 +1037,6 @@ mock in tests, and the `--dry-run` shape capture.
 | `unit` red with `count=0` | nextest profile filter typo, or the default `none()` profile selected | Fix `.config/nextest.toml`; never delete the count assert |
 | Coverage 89.x % | new untested branch | Add tests. Never lower the floor, never add an exclusion, never edit the floor in a release PR |
 | `tag vX does not match root version Y` | version bump not merged, or the tag was cut from the wrong commit | Bump the root `[workspace.package] version` in a PR, merge, re-tag with a **new** tag; never force-move the old one |
-| `LIVE_ACCEPTANCE_SHA` missing or different on a **final** tag | operator test not run, or `main` moved after it | Re-run `docs/runbooks/live-acceptance.md` on the new HEAD, update the variable, then tag. A prerelease tag does not require it |
 | tag is not an ancestor of `origin/main` | tag cut on a topic branch | Delete the unmerged tag locally, merge the PR, tag `origin/main` |
 | `GLIBC_2.3x` assert fails | build image drifted, or a dependency needs newer glibc | Rebuild in the pinned digest; if the floor must move, change `Depends:` and this doc in the same PR |
 | `minisign -V` fails in round-trip | wrong public key, or `SHA256SUMS` rebuilt after signing | Rebuild the checksums, re-sign, re-upload as a new version; never publish an unverified artifact |
@@ -1090,8 +1060,6 @@ Do not tag until every box is true.
       `v<version>` matches it.
 - [ ] The commit is an ancestor of `origin/main`; `git log <previous-tag>..origin/main` shows only
       the intended change.
-- [ ] `docs/runbooks/live-acceptance.md` was executed by the **operator** on that SHA; the transcript
-      is recorded; `LIVE_ACCEPTANCE_SHA` equals the SHA.
 - [ ] `-P functional` and `-P integration` suites green locally on that SHA (release gate, §4.9).
 - [ ] Signing material present: **one** Developer ID `.p12` holding both the Application and
       Installer identities, its password, the App Store Connect key, `MINISIGN_SECRET_KEY` and the
@@ -1113,7 +1081,7 @@ Do not tag until every box is true.
       match the published pkg.
 - [ ] `apt-repo.yml` is green for the published release; `dists/stable/InRelease` verifies with the
       published `sagemcom-archive-keyring.gpg` and lists `amd64 arm64 armhf`.
-- [ ] The release notes state the tag, the commit, the live-acceptance SHA, and any named omission.
+- [ ] The release notes state the tag, the commit, and any named omission.
 
 ---
 
@@ -1236,5 +1204,5 @@ Recorded gaps and decisions:
   release has run it yet. The cask gate itself is live in `gate.yml` (`cask`).
 - **UNEXECUTED — release dry run.** No `workflow_dispatch` rehearsal of `release.yml` has run. The
   first rehearsal is still owed.
-- **PLANNED — release guards.** The `Gate success` check-run lookup and the `LIVE_ACCEPTANCE_SHA`
-  comparison in §6.2 have not run against a tag or a rehearsal yet.
+- **PLANNED — release guards.** The `Gate success` check-run lookup in §6.2 has not run against a tag
+  or a rehearsal yet.

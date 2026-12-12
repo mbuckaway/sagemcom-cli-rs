@@ -17,8 +17,8 @@ use tokio::time::Instant;
 
 use super::{
     CheckReport, CycleOrigin, MAX_SCHEDULED_INTERVAL, RebootReason, RebootRecord, Shared, Status,
-    StepError, StepState, Steps, WanState, policy_config, rfc3339, scheduled_deadline, status_body,
-    wan_outcome, warn_utc_fallback,
+    StepError, StepState, Steps, WanState, api_unresponsive, policy_config, rfc3339,
+    scheduled_deadline, status_body, wan_outcome, warn_utc_fallback,
 };
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
@@ -36,13 +36,21 @@ enum WanMode {
     Up,
     /// Report an expired session that needs one re-login.
     AuthError,
+    /// Report a transport failure that counts one API failure.
+    TransportError,
+    /// Report a reply that the client could not decode.
+    ProtocolError,
+    /// Report an unrecognised reply or status.
+    UnknownError,
 }
 
-/// Record the reboot calls that one fake client saw.
+/// Record the calls that one fake client saw.
 #[derive(Debug, Default)]
 struct FakeClient {
     /// Count the reboot calls.
     reboots: Arc<Mutex<u32>>,
+    /// Count the WAN calls.
+    wan_calls: Arc<Mutex<u32>>,
     /// Report whether a reboot fails.
     fail_reboot: bool,
     /// Select the WAN result, togglable between cycles.
@@ -63,10 +71,15 @@ impl ModemClient for FakeClient {
             .wan
             .lock()
             .expect("the WAN mode record is not poisoned");
+        let calls = Arc::clone(&self.wan_calls);
         Box::pin(async move {
+            *calls.lock().expect("the WAN call record is not poisoned") += 1;
             match mode {
                 WanMode::Up => Ok(wan_up()),
                 WanMode::AuthError => Err(ApiError::Authentication("expired".to_owned())),
+                WanMode::TransportError => Err(ApiError::Connection("refused".to_owned())),
+                WanMode::ProtocolError => Err(ApiError::Protocol("undecodable reply".to_owned())),
+                WanMode::UnknownError => Err(ApiError::Unknown("unrecognised reply".to_owned())),
             }
         })
     }
@@ -195,6 +208,7 @@ fn client() -> (FakeClient, Arc<Mutex<u32>>) {
     (
         FakeClient {
             reboots: Arc::clone(&reboots),
+            wan_calls: Arc::new(Mutex::new(0)),
             fail_reboot: false,
             wan: Arc::new(Mutex::new(WanMode::Up)),
         },
@@ -208,6 +222,7 @@ fn failing_client() -> (FakeClient, Arc<Mutex<u32>>) {
     (
         FakeClient {
             reboots: Arc::clone(&reboots),
+            wan_calls: Arc::new(Mutex::new(0)),
             fail_reboot: true,
             wan: Arc::new(Mutex::new(WanMode::Up)),
         },
@@ -222,11 +237,28 @@ fn relogin_client() -> (FakeClient, Arc<Mutex<u32>>, Arc<Mutex<WanMode>>) {
     (
         FakeClient {
             reboots: Arc::clone(&reboots),
+            wan_calls: Arc::new(Mutex::new(0)),
             fail_reboot: false,
             wan: Arc::clone(&wan),
         },
         reboots,
         wan,
+    )
+}
+
+/// Build a fake client whose WAN call always fails in transport.
+fn failing_wan_client() -> (FakeClient, Arc<Mutex<u32>>, Arc<Mutex<u32>>) {
+    let reboots = Arc::new(Mutex::new(0));
+    let wan_calls = Arc::new(Mutex::new(0));
+    (
+        FakeClient {
+            reboots: Arc::clone(&reboots),
+            wan_calls: Arc::clone(&wan_calls),
+            fail_reboot: false,
+            wan: Arc::new(Mutex::new(WanMode::TransportError)),
+        },
+        reboots,
+        wan_calls,
     )
 }
 
@@ -243,15 +275,101 @@ fn shared(client: FakeClient, probes: FakeProbes, config: DaemonConfig) -> Share
 }
 
 #[test]
-fn test_wan_step_transport_error_is_transport_error() {
-    // Arrange — a connection failure is not an auth failure.
+fn test_wan_step_transport_error_is_api_unresponsive() {
+    // Arrange — a connection failure behind a live TCP probe means the API
+    // stopped answering.
     let result = Err(ApiError::Connection("refused".to_owned()));
 
     // Act
     let outcome = wan_outcome(result);
 
     // Assert
-    assert_eq!(outcome, Err(StepError::Transport));
+    assert_eq!(
+        outcome,
+        Err(StepError::Transport {
+            api_unresponsive: true
+        })
+    );
+}
+
+#[test]
+fn test_wan_step_timeout_error_is_api_unresponsive() {
+    // Arrange — a request timeout behind a live TCP probe.
+    let result = Err(ApiError::Timeout);
+
+    // Act
+    let outcome = wan_outcome(result);
+
+    // Assert
+    assert_eq!(
+        outcome,
+        Err(StepError::Transport {
+            api_unresponsive: true
+        })
+    );
+}
+
+#[test]
+fn test_wan_step_tls_error_is_api_unresponsive() {
+    // Arrange — a TLS failure behind a live TCP probe.
+    let result = Err(ApiError::Tls("bad certificate".to_owned()));
+
+    // Act
+    let outcome = wan_outcome(result);
+
+    // Assert
+    assert_eq!(
+        outcome,
+        Err(StepError::Transport {
+            api_unresponsive: true
+        })
+    );
+}
+
+#[test]
+fn test_wan_step_protocol_error_is_not_api_unresponsive() {
+    // Arrange — the modem answered, but with a reply the client cannot decode.
+    let result = Err(ApiError::Protocol("undecodable reply".to_owned()));
+
+    // Act
+    let outcome = wan_outcome(result);
+
+    // Assert — the API is responsive, so the stuck counter must not move.
+    assert_eq!(
+        outcome,
+        Err(StepError::Transport {
+            api_unresponsive: false
+        })
+    );
+}
+
+#[test]
+fn test_wan_step_unknown_error_is_not_api_unresponsive() {
+    // Arrange — the modem answered with an unrecognised reply.
+    let result = Err(ApiError::Unknown("unrecognised reply".to_owned()));
+
+    // Act
+    let outcome = wan_outcome(result);
+
+    // Assert — the API is responsive, so the stuck counter must not move.
+    assert_eq!(
+        outcome,
+        Err(StepError::Transport {
+            api_unresponsive: false
+        })
+    );
+}
+
+#[test]
+fn test_api_unresponsive_login_timeout_is_transport_class() {
+    // Arrange — a login timeout is a transport class for the stuck counter.
+    let error = ApiError::LoginTimeout;
+
+    // Act
+    let unresponsive = api_unresponsive(&error);
+
+    // Assert
+    assert!(unresponsive);
 }
 
 #[test]
@@ -369,6 +487,373 @@ async fn test_shared_cycle_reads_the_config_each_iteration() {
     // Assert — the second cycle used the changed configuration.
     let hosts = hosts.lock().expect("the host record is not poisoned");
     assert_eq!(*hosts, vec!["192.168.1.1", "192.168.1.2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_api_failure_below_threshold_does_not_quarantine() {
+    // Arrange — a modem whose TCP port answers but whose WAN call fails, with a
+    // threshold of two.
+    let (client, reboots, wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 2;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+
+    // Act — one failing cycle is below the threshold.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the failure is counted but the modem is not quarantined.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(shared.api_failures(), 1);
+    assert_eq!(shared.stuck_until(), None);
+    assert_eq!(
+        *wan_calls
+            .lock()
+            .expect("the WAN call record is not poisoned"),
+        1
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(shared.status_snapshot().consecutive_failures, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_api_failure_at_threshold_marks_stuck_without_reboot() {
+    // Arrange — two API failures reach a threshold of two, with the periodic
+    // timer armed for a future fire and the weekly timer left unarmed.
+    let (client, reboots, _wan_calls) = failing_wan_client();
+    let mut config = scheduled_config(60);
+    config.daemon.failure_threshold = 2;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    config.daemon.scheduled_reboot_weekday = "wed".to_owned();
+    config.daemon.scheduled_reboot_time = "08:00".to_owned();
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let start = Instant::now();
+    *shared.scheduled_next() = Some(start + Duration::from_secs(600));
+
+    // Act — the second failure crosses the threshold.
+    shared
+        .count_api_failure(start, &values, CycleOrigin::Scheduled, true)
+        .await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    shared
+        .count_api_failure(Instant::now(), &values, CycleOrigin::Scheduled, true)
+        .await;
+
+    // Assert — the modem is stuck for the configured cooldown, no reboot ran,
+    // and both timers moved forward.
+    assert_eq!(shared.api_failures(), 2);
+    assert_eq!(
+        shared.stuck_until(),
+        Some(start + Duration::from_secs(3_601))
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(
+        *shared.scheduled_next(),
+        Some(start + Duration::from_secs(61))
+    );
+    // The stuck declaration arms the weekly slot at the exact next occurrence.
+    let weekly_anchor = SystemTime::now();
+    assert_eq!(
+        *shared.scheduled_weekly_next(),
+        Some(next_weekly("wed", "08:00", weekly_anchor))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_stuck_cycle_skips_without_modem_io() {
+    // Arrange — a quarantined modem and a healthy script.
+    let (client, reboots, wan_calls) = failing_wan_client();
+    let probes = FakeProbes::up();
+    let hosts = Arc::clone(&probes.hosts);
+    let shared = shared(client, probes, config());
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+
+    // Act — a cycle attempts to run inside the cooldown.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — no probe and no client call reached the modem.
+    assert_eq!(run.report, None);
+    assert!(run.aborted);
+    assert!(
+        hosts
+            .lock()
+            .expect("the host record is not poisoned")
+            .is_empty(),
+        "the modem probe must not run while stuck"
+    );
+    assert_eq!(
+        *wan_calls
+            .lock()
+            .expect("the WAN call record is not poisoned"),
+        0
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(shared.status_snapshot().last_check, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_manual_api_failure_marks_nothing() {
+    // Arrange — a threshold of one and an enabled cooldown.
+    let (client, reboots, _wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+
+    // Act — a manual check records the failure.
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Manual, true)
+        .await;
+
+    // Assert — the policy failure is counted, but nothing is quarantined.
+    assert_eq!(shared.api_failures(), 0);
+    assert_eq!(shared.stuck_until(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+    assert_eq!(shared.status_snapshot().consecutive_failures, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_stuck_cooldown_zero_keeps_the_reboot_ladder() {
+    // Arrange — a zero cooldown disables the quarantine.
+    let (client, reboots, _wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 0;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+
+    // Act — the first failure reaches the threshold.
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Scheduled, true)
+        .await;
+
+    // Assert — the pre-existing ladder still reboots, with no quarantine.
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+    assert_eq!(shared.stuck_until(), None);
+    assert_eq!(shared.api_failures(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_api_failure_ignores_a_prior_modem_down_failure() {
+    // Arrange — a threshold of three; one cycle found the modem down, which
+    // counts a policy failure but not an API failure.
+    let (client, _reboots, _wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 3;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    config.daemon.max_reboots_per_run = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+    shared
+        .count_failure(now, &values, CycleOrigin::Scheduled)
+        .await;
+
+    // Act — two API failures leave the dedicated count one below the threshold.
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Scheduled, true)
+        .await;
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Scheduled, true)
+        .await;
+
+    // Assert — the policy count reached three, but the API count did not, so
+    // the modem is not quarantined.
+    assert_eq!(shared.status_snapshot().consecutive_failures, 3);
+    assert_eq!(shared.api_failures(), 2);
+    assert_eq!(shared.stuck_until(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_api_failure_ignores_a_prior_manual_failure() {
+    // Arrange — a threshold of three and one manual API failure, which records
+    // the policy failure but never the stuck counter.
+    let (client, _reboots, _wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 3;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    config.daemon.max_reboots_per_run = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let now = Instant::now();
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Manual, true)
+        .await;
+
+    // Act — two scheduled API failures leave the dedicated count at two.
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Scheduled, true)
+        .await;
+    shared
+        .count_api_failure(now, &values, CycleOrigin::Scheduled, true)
+        .await;
+
+    // Assert — the policy count reached three, but the API count did not.
+    assert_eq!(shared.status_snapshot().consecutive_failures, 3);
+    assert_eq!(shared.api_failures(), 2);
+    assert_eq!(shared.stuck_until(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_api_failure_exactly_at_the_api_threshold_quarantines() {
+    // Arrange — a threshold of three and a six-hour cooldown.
+    let (client, reboots, _wan_calls) = failing_wan_client();
+    let mut config = config();
+    config.daemon.failure_threshold = 3;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+    let values = policy_config(&shared.config());
+    let start = Instant::now();
+
+    // Act — exactly three API failures reach the threshold.
+    shared
+        .count_api_failure(start, &values, CycleOrigin::Scheduled, true)
+        .await;
+    shared
+        .count_api_failure(start, &values, CycleOrigin::Scheduled, true)
+        .await;
+    shared
+        .count_api_failure(start, &values, CycleOrigin::Scheduled, true)
+        .await;
+
+    // Assert — the third failure quarantines the modem without a reboot.
+    assert_eq!(shared.api_failures(), 3);
+    assert_eq!(
+        shared.stuck_until(),
+        Some(start + Duration::from_secs(3_600))
+    );
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        0
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_protocol_wan_failure_does_not_quarantine() {
+    // Arrange — a threshold of one and a modem whose WAN reply cannot be decoded.
+    let (client, reboots) = client();
+    *client
+        .wan
+        .lock()
+        .expect("the WAN mode record is not poisoned") = WanMode::ProtocolError;
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+
+    // Act — one cycle records the WAN protocol failure.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the API answered, so the stuck counter stays at zero and the
+    // pre-existing ladder decides.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(shared.api_failures(), 0);
+    assert_eq!(shared.stuck_until(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_unknown_wan_failure_does_not_quarantine() {
+    // Arrange — a threshold of one and a modem with an unrecognised WAN reply.
+    let (client, reboots) = client();
+    *client
+        .wan
+        .lock()
+        .expect("the WAN mode record is not poisoned") = WanMode::UnknownError;
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, FakeProbes::up(), config);
+
+    // Act — one cycle records the WAN unknown failure.
+    let run = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the API answered, so the stuck counter stays at zero.
+    assert!(run.report.is_some_and(|report| !report.ok));
+    assert_eq!(shared.api_failures(), 0);
+    assert_eq!(shared.stuck_until(), None);
+    assert_eq!(
+        *reboots.lock().expect("the reboot record is not poisoned"),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_wan_success_resets_the_api_failure_count() {
+    // Arrange — a threshold of two and a site probe that fails, so only the WAN
+    // read can decide whether the API failure count resets.
+    let (client, _reboots, wan) = relogin_client();
+    *wan.lock().expect("the WAN mode record is not poisoned") = WanMode::TransportError;
+    let mut probes = FakeProbes::up();
+    probes.sites = Ok(false);
+    let mut config = config();
+    config.daemon.failure_threshold = 2;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let shared = shared(client, probes, config);
+
+    // Act — a failing WAN read, then a good one, then a failing one again.
+    let _ = shared.run_cycle(CycleOrigin::Scheduled).await;
+    *wan.lock().expect("the WAN mode record is not poisoned") = WanMode::Up;
+    let _ = shared.run_cycle(CycleOrigin::Scheduled).await;
+    *wan.lock().expect("the WAN mode record is not poisoned") = WanMode::TransportError;
+    let _ = shared.run_cycle(CycleOrigin::Scheduled).await;
+
+    // Assert — the good WAN read reset the count, so the last failure is the
+    // first of a new run rather than the second of the old one.
+    assert_eq!(shared.api_failures(), 1);
+    assert_eq!(shared.stuck_until(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_shared_replace_config_zero_cooldown_clears_stuck() {
+    // Arrange — a quarantined modem and a live patch that disables the
+    // quarantine.
+    let mut config = config();
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    let shared = shared(FakeClient::default(), FakeProbes::up(), config);
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+    assert!(shared.is_stuck());
+
+    // Act — the operator's off switch arrives through the live configuration.
+    let mut updated = shared.config();
+    updated.daemon.stuck_modem_cooldown_secs = 0;
+    shared.replace_config(updated);
+
+    // Assert — the quarantine ends without a restart.
+    assert_eq!(shared.stuck_until(), None);
+    assert!(!shared.is_stuck());
 }
 
 #[test]

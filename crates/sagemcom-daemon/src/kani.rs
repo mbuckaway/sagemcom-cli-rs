@@ -35,9 +35,11 @@ fn base_config() -> DaemonConfig {
     DaemonConfig {
         daemon: DaemonSection {
             interval_secs: 60,
+            api_min_interval_ms: 500,
             probe_timeout_secs: 5,
             failure_threshold: 5,
             reboot_cooldown_secs: 1800,
+            stuck_modem_cooldown_secs: 21_600,
             max_reboots_per_run: 12,
             scheduled_reboot_secs: 0,
             scheduled_reboot_weekday: String::new(),
@@ -65,9 +67,11 @@ fn config_validate_never_panics() {
     let site: String = kani::any_where(|value: &String| value.len() <= STRING_BOUND);
     let mut config = base_config();
     config.daemon.interval_secs = kani::any();
+    config.daemon.api_min_interval_ms = kani::any();
     config.daemon.probe_timeout_secs = kani::any();
     config.daemon.failure_threshold = kani::any();
     config.daemon.reboot_cooldown_secs = kani::any();
+    config.daemon.stuck_modem_cooldown_secs = kani::any();
     config.daemon.max_reboots_per_run = kani::any();
     config.daemon.scheduled_reboot_secs = kani::any();
     config.modem.host = host;

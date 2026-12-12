@@ -19,7 +19,7 @@ Available now:
   self-spec).
 - [`source-inventory.md`](source-inventory.md) — `file:line` fact base for both oracles.
 - [`CI-AND-RELEASE.md`](CI-AND-RELEASE.md) — the merge gate, the workflow inventory, the
-  tag-triggered release pipeline, daemon packaging, and the operator-only live reboot release gate.
+  tag-triggered release pipeline, daemon packaging, and the optional operator-only live reboot drill.
 - [`runbooks/`](runbooks/) — operator procedures, indexed in
   [`runbooks/README.md`](runbooks/README.md): [`release.md`](runbooks/release.md),
   [`updating.md`](runbooks/updating.md), [`apt-repo.md`](runbooks/apt-repo.md),

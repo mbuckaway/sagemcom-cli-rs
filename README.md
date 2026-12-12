@@ -147,8 +147,9 @@ The subcommands are the read and write leaves listed above, plus `sagemcom login
 `sagemcom logout`, and the `sagemcom daemon` group (`status`, `config show`, `config set`,
 `check-now`, `reboot`, `stop`), which drives a running `sagemcom-daemon` over its Unix socket
 (`docs/DESIGN.md` §11). The global flags are `--host`, `--user`, `--password`, `--output`, `--config`,
-`--env-file`, `--ca-cert` and `--insecure`. The `-o` selector accepts `json` (default), `pretty`,
-`jsonl`, `tsv` and `raw`. Settings resolve from flags, then the environment, then `.env`, then
+`--env-file`, `--ca-cert`, `--insecure` and `--min-request-interval-ms <N>` (default 500 ms; `0`
+disables the pacing applied to every modem API request). The `-o` selector accepts `json` (default),
+`pretty`, `jsonl`, `tsv` and `raw`. Settings resolve from flags, then the environment, then `.env`, then
 `cli.toml`, then the defaults (`192.168.1.1` and `admin`). `login` writes the session to the XDG
 cache and `logout` clears it.
 

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sagemcom_api::{
-    ApiError, ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
+    ApiError, ApiMode, Client, ClientConfig, DEFAULT_MIN_REQUEST_INTERVAL, EncryptionMethod,
+    RandNonceSource, ReqwestTransport,
 };
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::watch;
@@ -27,7 +28,7 @@ use crate::config::{self, DaemonConfig};
 use crate::control;
 use crate::logging;
 use crate::probes::{Probes, RealProbes};
-use crate::state::{CycleOrigin, Shared};
+use crate::state::{CycleOrigin, Shared, policy_config, stuck_cooldown};
 
 /// Set the cap on the logout request at shutdown (`DESIGN.md` §10.7).
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,7 +36,7 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
 /// Set the interval below which startup logs a warning (`DESIGN.md` §10.3).
 const SHORT_INTERVAL_FLOOR: Duration = Duration::from_secs(30);
-/// Set the consecutive re-login failures that end the daemon.
+/// Set the consecutive re-login auth rejections that end the daemon.
 const MAX_LOGIN_FAILURES: u32 = 3;
 /// Set the smallest interval that the loop accepts.
 const MIN_INTERVAL_SECS: u64 = 1;
@@ -126,11 +127,13 @@ impl Daemon {
 
     /// Log in once, run the loop until shutdown, then log out.
     ///
-    /// Return [`ExitStatus::Authentication`] after three consecutive re-login
-    /// failures, [`ExitStatus::Network`] when the startup login cannot reach a
-    /// usable modem, and [`ExitStatus::Success`] after a clean shutdown. A
-    /// shutdown request during the startup login returns success without a
-    /// logout, because no session exists yet (`DESIGN.md` §3.4).
+    /// Return [`ExitStatus::Authentication`] on a rejected startup login or
+    /// after three consecutive re-login auth rejections, and
+    /// [`ExitStatus::Success`] after a clean shutdown. A network or
+    /// unreachable failure at startup or on a re-login keeps the daemon
+    /// running, so the next cycle retries. A shutdown request during the
+    /// startup login returns success without a logout, because no session
+    /// exists yet (`DESIGN.md` §3.4).
     #[must_use]
     pub async fn run(self) -> ExitStatus {
         let shared = self.shared;
@@ -146,8 +149,11 @@ impl Daemon {
         if let Err(error) = attempt {
             let failure = classify_login_error(&error);
             tracing::warn!(?failure, %error, "the startup login failed");
-            log_shutdown(&shared, "startup_login_failed");
-            return startup_status(failure);
+            if matches!(failure, LoginFailure::Auth) {
+                log_shutdown(&shared, "startup_login_failed");
+                return ExitStatus::Authentication;
+            }
+            tracing::warn!("the daemon continues without a session; each cycle retries the login");
         }
         let interval = interval_from(&shared.config());
         if interval < SHORT_INTERVAL_FLOOR {
@@ -213,6 +219,8 @@ fn client_config(config: &DaemonConfig, password: &str) -> ClientConfig {
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Auto,
+        min_request_interval: u64::try_from(config.daemon.api_min_interval_ms)
+            .map_or(DEFAULT_MIN_REQUEST_INTERVAL, Duration::from_millis),
     }
 }
 
@@ -292,14 +300,6 @@ fn next_deadline(shared: &Shared) -> Instant {
         .unwrap_or(now)
 }
 
-/// Map one startup login failure to its exit status.
-fn startup_status(failure: LoginFailure) -> ExitStatus {
-    match failure {
-        LoginFailure::Auth => ExitStatus::Authentication,
-        LoginFailure::Network | LoginFailure::Unreachable => ExitStatus::Network,
-    }
-}
-
 /// Log in through the shared client.
 async fn login(shared: &Shared) -> Result<(), ApiError> {
     let mut client = shared.client().lock().await;
@@ -312,17 +312,26 @@ async fn logout(shared: &Shared) -> Result<(), ApiError> {
     client.logout().await
 }
 
-/// Run the loop until shutdown or a re-login failure limit.
+/// Run the loop until shutdown or the re-login auth-failure limit.
 ///
-/// The first cycle runs at once. After each cycle the loop waits the current
-/// configured interval, so an interval change applies from the next wait. The
-/// loop `try_lock`s the shared cycle lock: a tick that arrives while a control
-/// check holds it is skipped, never queued, so two cycles cannot overlap
-/// (`DESIGN.md` §3.4, §10.2).
+/// The first cycle runs at once. While the modem is quarantined as stuck the
+/// loop waits out the cooldown instead of running a cycle, and it then runs
+/// exactly one attempt. After each cycle the loop waits the current configured
+/// interval, so an interval change applies from the next wait. A re-login that
+/// fails on the network keeps the loop running; only an auth rejection counts
+/// toward [`MAX_LOGIN_FAILURES`], and a network failure feeds the stuck
+/// counter. The loop `try_lock`s the shared cycle lock: a tick that arrives
+/// while a control check holds it is skipped, never queued, so two cycles
+/// cannot overlap (`DESIGN.md` §3.4, §10.2).
 async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> ExitStatus {
     let mut login_failures = 0_u32;
     let mut deadline = Instant::now();
     loop {
+        match wait_out_stuck(shared, shutdown).await {
+            StuckWait::Idle => {}
+            StuckWait::Resumed => deadline = Instant::now(),
+            StuckWait::Shutdown => return ExitStatus::Success,
+        }
         tokio::select! {
             biased;
             () = shutdown_request(shutdown) => return ExitStatus::Success,
@@ -343,30 +352,178 @@ async fn run_loop(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> Exit
         if !run.relogin {
             continue;
         }
-        let limit = tokio::select! {
-            biased;
-            () = shutdown_request(shutdown) => return ExitStatus::Success,
-            limit = relogin(shared, &mut login_failures) => limit,
-        };
-        if limit {
-            return ExitStatus::Authentication;
+        if let Some(status) = relogin_with_lock(shared, shutdown, &mut login_failures).await {
+            return status;
         }
         deadline = next_deadline(shared);
     }
 }
 
-/// Run one re-login and report whether the failure limit is reached.
-async fn relogin(shared: &Shared, failures: &mut u32) -> bool {
+/// Re-login while holding the cycle lock and report whether the loop must stop.
+///
+/// The re-login and its failure count run under the cycle lock, so a stuck
+/// declaration and its counter are always taken under the same lock that a
+/// control check holds. The lock order stays cycle-lock-then-client everywhere.
+async fn relogin_with_lock(
+    shared: &Shared,
+    shutdown: &mut watch::Receiver<bool>,
+    failures: &mut u32,
+) -> Option<ExitStatus> {
+    let guard = tokio::select! {
+        biased;
+        () = shutdown_request(shutdown) => return Some(ExitStatus::Success),
+        guard = shared.cycle_lock().lock() => guard,
+    };
+    let status = reauthenticate(shared, shutdown, failures).await;
+    drop(guard);
+    status
+}
+
+/// Report what the top-of-loop stuck guard did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StuckWait {
+    /// Report that the modem is not stuck, so the tick runs.
+    Idle,
+    /// Report that a stuck cooldown ended, so one attempt runs at once.
+    Resumed,
+    /// Report that a shutdown request arrived during the cooldown.
+    Shutdown,
+}
+
+/// Wait out a stuck cooldown, or report that the tick may run.
+///
+/// A cooldown that already expired clears the slot and resumes at once. A live
+/// cooldown sleeps until its deadline inside the shutdown select, so a stop
+/// request never waits for the modem.
+async fn wait_out_stuck(shared: &Shared, shutdown: &mut watch::Receiver<bool>) -> StuckWait {
+    let Some(until) = shared.stuck_until() else {
+        return StuckWait::Idle;
+    };
+    if until > Instant::now() {
+        tokio::select! {
+            biased;
+            () = shutdown_request(shutdown) => return StuckWait::Shutdown,
+            () = sleep_until(until) => {}
+        }
+    }
+    shared.resume_after_stuck();
+    StuckWait::Resumed
+}
+
+/// Re-login after a cycle and report whether the loop must stop.
+///
+/// A successful or still-limited auth failure returns `None` and the loop
+/// retries; a transport-class network failure feeds the stuck counter; an
+/// unreachable failure (the modem answered, such as a lockout) keeps the loop
+/// running without a count; the auth limit stops the daemon with
+/// [`ExitStatus::Authentication`].
+async fn reauthenticate(
+    shared: &Shared,
+    shutdown: &mut watch::Receiver<bool>,
+    failures: &mut u32,
+) -> Option<ExitStatus> {
+    let outcome = tokio::select! {
+        biased;
+        () = shutdown_request(shutdown) => return Some(ExitStatus::Success),
+        outcome = relogin(shared, failures) => outcome,
+    };
+    match outcome {
+        ReloginOutcome::AuthFailure {
+            limit_reached: true,
+        } => Some(ExitStatus::Authentication),
+        ReloginOutcome::NetworkFailure => {
+            count_relogin_failure(shared);
+            None
+        }
+        ReloginOutcome::LoggedIn
+        | ReloginOutcome::Unreachable
+        | ReloginOutcome::AuthFailure {
+            limit_reached: false,
+        } => None,
+    }
+}
+
+/// Count one transport-class failed re-login and quarantine a stuck modem at
+/// the threshold.
+///
+/// The caller holds the cycle lock, so the count and any stuck declaration are
+/// taken under the same lock as a manual check. A cooldown of zero disables the
+/// quarantine, so the loop just keeps retrying under the API-wide limiter.
+fn count_relogin_failure(shared: &Shared) {
+    let failures = shared.record_api_failure();
+    let config = shared.config();
+    let cooldown = stuck_cooldown(&config);
+    if cooldown.is_zero() {
+        tracing::debug!(
+            failures,
+            "the stuck quarantine is disabled; the daemon keeps retrying"
+        );
+        return;
+    }
+    let threshold = policy_config(&config).failure_threshold;
+    if failures >= threshold {
+        shared.mark_stuck(cooldown, failures);
+    }
+}
+
+/// Report the result of one re-login attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReloginOutcome {
+    /// Report that the modem accepted the credentials.
+    LoggedIn,
+    /// Report an auth rejection and whether it reached the failure limit.
+    AuthFailure {
+        /// Report whether the consecutive auth rejections reached the limit.
+        limit_reached: bool,
+    },
+    /// Report a transport-class failure that feeds the stuck counter.
+    NetworkFailure,
+    /// Report a failure the modem answered, such as a lockout.
+    Unreachable,
+}
+
+/// Re-login once and report its outcome.
+///
+/// Only an auth rejection counts toward [`MAX_LOGIN_FAILURES`]. A
+/// transport-class failure reports [`ReloginOutcome::NetworkFailure`] and feeds
+/// the stuck counter; any other failure, such as a lockout or a protocol error,
+/// reports [`ReloginOutcome::Unreachable`] and leaves both counters unchanged,
+/// so an answering modem never ends the daemon. A successful login resets the
+/// auth counter and the stuck API failure count.
+async fn relogin(shared: &Shared, failures: &mut u32) -> ReloginOutcome {
     match login(shared).await {
         Ok(()) => {
             *failures = 0;
+            shared.reset_api_failures();
             tracing::info!("the re-login succeeded");
-            false
+            ReloginOutcome::LoggedIn
         }
         Err(error) => {
-            *failures = failures.saturating_add(1);
-            tracing::warn!(failures = *failures, %error, "the re-login failed");
-            *failures >= MAX_LOGIN_FAILURES
+            let failure = classify_login_error(&error);
+            match failure {
+                LoginFailure::Auth => {
+                    *failures = failures.saturating_add(1);
+                    let limit_reached = *failures >= MAX_LOGIN_FAILURES;
+                    tracing::warn!(failures = *failures, %error, "the re-login failed");
+                    ReloginOutcome::AuthFailure { limit_reached }
+                }
+                LoginFailure::Network => {
+                    tracing::warn!(
+                        ?failure,
+                        %error,
+                        "the re-login failed; the daemon keeps running"
+                    );
+                    ReloginOutcome::NetworkFailure
+                }
+                LoginFailure::Unreachable => {
+                    tracing::warn!(
+                        ?failure,
+                        %error,
+                        "the re-login failed; the daemon keeps running"
+                    );
+                    ReloginOutcome::Unreachable
+                }
+            }
         }
     }
 }
@@ -402,8 +559,13 @@ async fn shutdown_client(shared: &Shared, shutdown: &mut watch::Receiver<bool>) 
     }
 }
 
-/// Log out, unless a second shutdown request skips the wait.
+/// Log out, unless the modem is stuck or a second shutdown request skips the
+/// wait.
 async fn shutdown_sequence(shared: &Shared, shutdown: &mut watch::Receiver<bool>) {
+    if shared.is_stuck() {
+        tracing::debug!("the modem API is stuck; the logout is skipped");
+        return;
+    }
     let attempt = async {
         match tokio::time::timeout(LOGOUT_TIMEOUT, logout(shared)).await {
             Ok(Ok(())) => {}
@@ -525,8 +687,9 @@ async fn run_with_control_plane(
         shared.shutdown().subscribe(),
     ));
     let status = daemon.run().await;
-    // The loop also stops without a signal, after a failed startup login or at
-    // the re-login limit, so tell the server to drain on every path.
+    // The loop also stops without a signal, after a rejected startup login or
+    // at the re-login auth-failure limit, so tell the server to drain on every
+    // path.
     shared.request_shutdown();
     stop_server(server).await;
     if let Err(error) = bound.unlink_if_ours() {
