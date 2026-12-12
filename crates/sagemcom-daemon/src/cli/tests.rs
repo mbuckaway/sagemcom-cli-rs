@@ -19,6 +19,12 @@ fn no_env(_key: &str) -> Option<String> {
     None
 }
 
+/// Return the home directory and no data directory.
+fn home_only_env(home: &Path) -> impl Fn(&str) -> Option<String> {
+    let home = home.to_string_lossy().into_owned();
+    move |key: &str| (key == "HOME").then(|| home.clone())
+}
+
 /// Build the `init` arguments for one configuration file.
 fn init_cli(config: &Path, force: bool) -> Cli {
     let mut arguments = vec![
@@ -410,6 +416,49 @@ fn test_cli_install_renders_the_bundle_path() -> Result<(), Box<dyn Error>> {
     );
     assert!(
         !service.contains(&exe.display().to_string()),
+        "service: {service}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cli_install_reads_the_template_from_the_running_binary() -> Result<(), Box<dyn Error>> {
+    // Arrange — the package keeps the template under the prefix of the
+    // running binary and the bundle under libexec.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let bundle = root.join("libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon");
+    fs::create_dir_all(bundle.parent().expect("the bundle has a parent"))?;
+    fs::write(&bundle, "")?;
+    let packaging = root.join("share/sagemcom/packaging");
+    fs::create_dir_all(&packaging)?;
+    let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packaging/ca.buckaway.sagemcom-daemon.plist.in");
+    fs::copy(
+        template,
+        packaging.join("ca.buckaway.sagemcom-daemon.plist.in"),
+    )?;
+    let env = home_only_env(&home);
+
+    // Act
+    let (status, _, _) = install_on(Platform::MacOs, &exe, &env)?;
+
+    // Assert — the template came from the running prefix, and the plist runs
+    // the bundle instead of the running binary.
+    let target = home.join("Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist");
+    let service = fs::read_to_string(target)?;
+    assert_eq!(status, ExitStatus::Success);
+    assert!(
+        service.contains(&format!("<string>{}</string>", bundle.display())),
+        "service: {service}"
+    );
+    assert!(
+        !service.contains(&format!("<string>{}</string>", exe.display())),
         "service: {service}"
     );
     Ok(())

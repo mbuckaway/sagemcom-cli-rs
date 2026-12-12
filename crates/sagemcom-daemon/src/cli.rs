@@ -205,6 +205,7 @@ fn install_from_exe(
     let binary = service::resolve_daemon_binary(command.exe, context.env);
     let paths = service::InstallPaths {
         binary: &binary,
+        running: command.exe,
         config: command.cli.config.as_deref(),
     };
     match service::install(command.platform, paths, context.env) {
