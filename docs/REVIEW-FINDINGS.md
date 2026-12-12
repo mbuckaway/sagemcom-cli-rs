@@ -397,3 +397,48 @@ Scope: this arms `LIVE_ACCEPTANCE_SHA` for `3e76874`, the v1.1.0 tag commit.
   (`beff0456…e47d84`, matching the published `SHA256SUMS`).
 - The 1.1.0 pkg was installed on `markhomemac`; `sagemcom --version` and `sagemcom-daemon
   --version` both report `1.1.0`.
+
+### Daemon hot loop against a wedged modem (2026-12-12, `v1.2.0`)
+
+Found while verifying v1.1.0 on `markhomemac`. The modem's legacy `/cgi/json-req` endpoint returned
+no bytes (from this Mac and from `octopi.local`) while `GET /` answered 200, so its API needed a
+power cycle. The daemon exited on the startup login failure and launchd restarted it every ~15 s
+(`the daemon log showed 23:41:38, 23:41:53, 23:42:57`), which never reached the cycle loop and
+therefore never counted a failure.
+
+v1.2.0 fixes three things: only an auth rejection is fatal (network, timeout, lockout, protocol, and
+unusable-modem failures keep the daemon running and retry once per interval); every modem API
+request is paced in `sagemcom-api` under the transport (`RateLimited`, default 500 ms,
+`daemon.api_min_interval_ms` / `--min-request-interval-ms`, `0` disables); and a modem whose TCP port
+answers while its API fails with a connection error, timeout, login timeout, or TLS error is
+quarantined after `failure_threshold` consecutive failures for
+`daemon.stuck_modem_cooldown_secs` (default six hours, `0` disables), with no reboot attempt and no
+further connection during the cooldown.
+
+Live check on `markhomemac` with the modem still wedged, 1.2.0 pkg installed: one `starting the
+daemon` line, `the startup login failed failure=Network`, `the daemon continues without a session`,
+then one cycle per minute with `modem=failed`; at five failures the threshold reboot was attempted,
+failed (`connection failed`), and the 1800 s cooldown started. PID `88830` stayed the same for the
+whole observation — no restart loop — and `sagemcom daemon status` reported `1.2.0`,
+`last_reboot.reason=threshold`, and the cooldown. The stuck/quarantine branch itself was not
+observed live: from this host the modem's TCP port no longer accepts a connection, so the TCP probe
+fails and the daemon correctly takes the modem-off ladder. The quarantine path is covered by the
+paused-clock tests (`test_daemon_stuck_quarantine_lasts_the_configured_cooldown`,
+`test_daemon_stuck_cooldown_zero_disables_quarantine`, `test_daemon_stuck_from_failed_relogin`) and
+the control refusal tests.
+
+### Delivery verification (2026-12-12, `v1.2.0`)
+
+- GitHub release `v1.2.0` (final) published `sagemcom-1.2.0.pkg`/`.dmg` and
+  `sagemcom_1.2.0_{amd64,arm64,armhf}.deb` with `SHA256SUMS`/`SHA256SUMS.minisig`; the release run
+  (including the armhf cross-build) finished green.
+- The first release attempt failed in `prepare` because the `Gate success` check-run for the
+  squash-merged version bump had not landed yet; rerunning the job after the main-push Gate completed
+  succeeded. No workflow change was needed.
+- The Homebrew cask on `main` records `1.2.0` with the release pkg's real `sha256`
+  (`a6bc85fe…1ec015`, matching the published `SHA256SUMS`).
+- The live-acceptance release gate was retired in this release: the workflow no longer reads
+  `LIVE_ACCEPTANCE_SHA`, the repository variable was deleted, and the drill is an optional operator
+  run. No live reboot was performed for 1.2.0.
+- The 1.2.0 pkg was installed on `markhomemac`; `sagemcom --version` and `sagemcom-daemon
+  --version` both report `1.2.0`, and the daemon is running with the weekly Saturday 03:00 schedule.
