@@ -31,11 +31,24 @@ cask "sagemcom" do
             ]
 
   caveats <<~EOS
-    The sagemcom daemon does not start automatically.
-    To install, authorize and start the daemon, run:
+    The package cannot create your configuration file: installer scripts run
+    as root, and root is exempt from Local Network privacy. Create the
+    per-user file before you start the daemon:
+
+      sagemcom config init
+      sagemcom config set modem.host <modem-host>
+      sagemcom config set modem.user <user>
+      sagemcom config set modem.password --stdin
+
+    config init writes ~/.config/sagemcom/config.toml with mode 0600. The file
+    holds the modem password, so keep that mode.
+
+    Then install, authorize and start the daemon:
+
       sagemcom-daemon install
       sagemcom-daemon authorize
       sagemcom-daemon start
+
     authorize is a one-time step: it launches the app bundle so macOS asks for
     Local Network access. Click Allow, or enable "Sagemcom Daemon" under
     System Settings > Privacy & Security > Local Network if no prompt appears.

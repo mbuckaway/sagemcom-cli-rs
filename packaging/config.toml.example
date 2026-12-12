@@ -1,0 +1,80 @@
+schema_version = 1
+
+# Modem connection settings.
+[modem]
+# Host name or address of the modem (required).
+host = ""
+# Modem HTTP port (1..=65535).
+port = 80
+# Login user (required).
+user = ""
+# Login password (required).
+password = ""
+# API protocol: legacy, rest or auto.
+protocol = "auto"
+
+# Connection timing and TLS settings.
+[connection]
+# Total request timeout in seconds (> 0).
+timeout_secs = 30.0
+# Minimum milliseconds between API requests (0..=86400000).
+min_request_interval_ms = 500
+# Extra certificate authority PEM path (empty for none).
+ca_cert = ""
+# Verify the TLS certificate.
+verify_tls = true
+# Use the saltrouter-compatible login.
+saltrouter_compat = false
+
+# Command output settings.
+[output]
+# Output format: json, pretty, jsonl, tsv or raw.
+format = "json"
+
+# Daemon cycle and reboot settings.
+[daemon]
+# Seconds between probe cycles (1..=86400).
+interval_secs = 60
+# Seconds to wait for one probe (> 0).
+probe_timeout_secs = 5
+# Consecutive failures before a reboot (> 0).
+failure_threshold = 5
+# Seconds between reboots (>= 0).
+reboot_cooldown_secs = 1800
+# Most reboots in one daemon run (> 0).
+max_reboots_per_run = 12
+# Seconds to quarantine a stuck modem (0..=2592000).
+stuck_modem_cooldown_secs = 21600
+# Repeat reboot interval in seconds (0..=2592000).
+scheduled_reboot_secs = 0
+# Weekly reboot weekday (empty disables).
+scheduled_reboot_weekday = ""
+# Weekly reboot time as HH:MM (empty disables).
+scheduled_reboot_time = ""
+# Time zone for the weekly schedule, or system.
+schedule_timezone = "system"
+# Network interface to watch, or auto.
+interface = "auto"
+# Require the local network grant before a reboot.
+require_local_network_grant = true
+
+# Connectivity probe targets.
+[probes]
+# One to 16 absolute http or https URLs.
+sites = ["https://www.google.com/generate_204", "https://cloudflare.com/cdn-cgi/trace", "https://example.com"]
+
+# Local control plane settings.
+[control]
+# Unix socket path (empty for the platform default).
+socket_path = ""
+
+# Daemon log settings.
+[logging]
+# Log file path (empty for the platform default).
+file = ""
+# Log filter (non-empty).
+filter = "info"
+# Rotate the log after this many bytes (> 0).
+max_bytes = 10485760
+# Keep this many rotated files (1..=100).
+max_files = 5

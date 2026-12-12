@@ -48,6 +48,7 @@ assets = [
   ["target/release/sagemcom-daemon", "usr/bin/", "755"],
   ["../../packaging/ca.buckaway.sagemcom-daemon.plist.in", "usr/share/sagemcom/packaging/", "644"],
   ["../../packaging/sagemcom-daemon.service.in", "usr/share/sagemcom/packaging/", "644"],
+  ["../../packaging/config.toml.example", "usr/share/doc/sagemcom/", "644"],
   ["../../packaging/sagemcom.lintian-overrides", "usr/share/lintian/overrides/sagemcom", "644"],
 ]
 depends = "$auto"
