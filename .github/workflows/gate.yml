@@ -245,18 +245,42 @@ jobs:
           printf '%s\n' "$refusal"
           printf '%s\n' "$refusal" | grep -Fq 'This installer is Linux-only'
 
+  python:
+    # The image builder is a Python package. Its gate mirrors the repo's
+    # CODINGSTANDARDS-PYTHON.md: ruff (select ALL, py315), mypy strict, and
+    # pytest with line+branch coverage >= 90%.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: image-builder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - name: Install the package and dev tools
+        run: python -m pip install -e '.[dev]'
+      - name: Lint
+        run: ruff check .
+      - name: Type check
+        run: mypy src
+      - name: Test with branch coverage
+        run: pytest
+      - name: Check the provisioning script syntax
+        run: sh -n config/provisioning.sh
+
   gate-success:
     name: Gate success
     if: always()
-    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask, installer]
+    needs: [lint, docs, unit, coverage, secret-scan, supply-chain, msrv, drift, cask, installer, python]
     runs-on: ubuntu-24.04
     env:
       NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Assert every gate job succeeded
         run: |
-          if echo "$NEEDS" | jq -e 'length == 10 and all(.[]; .result == "success")'; then
-            echo 'all 10 gate jobs succeeded'
+          if echo "$NEEDS" | jq -e 'length == 11 and all(.[]; .result == "success")'; then
+            echo 'all 11 gate jobs succeeded'
           else
             echo 'a gate job did not succeed; refusing to report green' >&2
             printf '%s\n' "$NEEDS" >&2
