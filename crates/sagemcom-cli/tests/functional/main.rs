@@ -53,13 +53,27 @@ fn flags_in_help(help: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Build one CLI command with a private HOME, config root and cache root.
+///
+/// Keep the returned `TempDir` alive for the whole run. The CLI then reads no
+/// developer session cache and no developer `~/.config` file, so a cached
+/// session can never replace the fake modem reply that a test asserts.
+fn isolated_command() -> Result<(tempfile::TempDir, Command), Box<dyn std::error::Error>> {
+    let home = tempfile::TempDir::new()?;
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path());
+    Ok((home, command))
+}
+
 /// Return the group names whose `--help` exits zero.
 fn groups_with_help_exit_zero() -> Result<Vec<&'static str>, Box<dyn std::error::Error>> {
     let mut passed = Vec::new();
     for group in GROUP_NAMES {
-        let output = Command::cargo_bin("sagemcom")?
-            .args([group, "--help"])
-            .output()?;
+        let (_home, mut command) = isolated_command()?;
+        let output = command.args([group, "--help"]).output()?;
         if output.status.code() == Some(0) {
             passed.push(group);
         }
@@ -69,7 +83,8 @@ fn groups_with_help_exit_zero() -> Result<Vec<&'static str>, Box<dyn std::error:
 
 /// Return the exit code for one `--timeout` value.
 fn timeout_exit_code(timeout: &str) -> Result<Option<i32>, Box<dyn std::error::Error>> {
-    let output = Command::cargo_bin("sagemcom")?
+    let (_home, mut command) = isolated_command()?;
+    let output = command
         .args(["--timeout", timeout, "get", "Device/X"])
         .output()?;
     Ok(output.status.code())
@@ -78,7 +93,7 @@ fn timeout_exit_code(timeout: &str) -> Result<Option<i32>, Box<dyn std::error::E
 #[test]
 fn test_cli_root_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.arg("--help").output()?;
@@ -91,7 +106,7 @@ fn test_cli_root_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_cli_root_help_lists_global_flags() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.arg("--help").output()?;
@@ -108,7 +123,7 @@ fn test_cli_root_help_lists_global_flags() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn test_cli_get_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.args(["get", "--help"]).output()?;
@@ -121,7 +136,7 @@ fn test_cli_get_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_cli_get_help_shows_the_xpath_argument() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.args(["get", "--help"]).output()?;
@@ -135,7 +150,7 @@ fn test_cli_get_help_shows_the_xpath_argument() -> Result<(), Box<dyn std::error
 #[test]
 fn test_cli_unknown_flag_exits_two() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.args(["--bogus"]).output()?;
@@ -148,7 +163,7 @@ fn test_cli_unknown_flag_exits_two() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_cli_refused_connection_exits_five() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
     command.args([
         "--host",
         "http://127.0.0.1:1",
@@ -186,7 +201,7 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     modem.set_login_reply(Fixture::LoginAuthError);
     let url = modem.url();
     let password = "fixture-input"; // ggignore — non-secret test fixture
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
     command.args([
         "--host",
         url.as_str(),
@@ -276,7 +291,7 @@ fn test_cli_missing_password_exits_three() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn test_cli_root_help_lists_eleven_groups() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.arg("--help").output()?;
@@ -290,7 +305,7 @@ fn test_cli_root_help_lists_eleven_groups() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn test_cli_root_help_lists_output_flags() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command.arg("--help").output()?;
@@ -314,7 +329,7 @@ fn test_cli_group_help_exits_zero() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn test_cli_global_flag_after_subcommand() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
 
     // Act
     let output = command
@@ -349,7 +364,7 @@ fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> 
     let mut modem = runtime.block_on(FakeModem::start())?;
     modem.set_get_reply(Fixture::XpathValueObject);
     let url = modem.url();
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
     command.args([
         "--host",
         url.as_str(),
@@ -384,7 +399,7 @@ fn test_cli_get_output_jsonl() -> Result<(), Box<dyn std::error::Error>> {
     let mut modem = runtime.block_on(FakeModem::start())?;
     modem.set_get_reply(Fixture::XpathValueObject);
     let url = modem.url();
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
     command.args([
         "--host",
         url.as_str(),
@@ -425,7 +440,7 @@ fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
     let expected = b"{\"serial\":\"A1B2\",\"last_change\":\"2026-12-07T16:04:58Z\"}\n";
 
     let tz_read = |zone: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
-        let mut command = Command::cargo_bin("sagemcom")?;
+        let (_home, mut command) = isolated_command()?;
         command
             .args([
                 "--host",
@@ -466,7 +481,7 @@ fn test_cli_get_output_pretty() -> Result<(), Box<dyn std::error::Error>> {
     let mut modem = runtime.block_on(FakeModem::start())?;
     modem.set_get_reply(Fixture::XpathValueObject);
     let url = modem.url();
-    let mut command = Command::cargo_bin("sagemcom")?;
+    let (_home, mut command) = isolated_command()?;
     command.args([
         "--host",
         url.as_str(),

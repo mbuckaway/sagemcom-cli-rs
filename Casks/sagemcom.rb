@@ -25,14 +25,19 @@ cask "sagemcom" do
             delete:    [
               "/usr/local/bin/sagemcom",
               "/usr/local/bin/sagemcom-daemon",
+              "/usr/local/libexec/sagemcom",
               "/usr/local/share/doc/sagemcom",
               "/usr/local/share/sagemcom",
             ]
 
   caveats <<~EOS
     The sagemcom daemon does not start automatically.
-    To install and start the daemon, run:
+    To install, authorize and start the daemon, run:
       sagemcom-daemon install
+      sagemcom-daemon authorize
       sagemcom-daemon start
+    authorize is a one-time step: it launches the app bundle so macOS asks for
+    Local Network access. Click Allow, or enable "Sagemcom Daemon" under
+    System Settings > Privacy & Security > Local Network if no prompt appears.
   EOS
 end

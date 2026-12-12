@@ -2,7 +2,8 @@
 # Copy this file to ~/.config/sagemcom/daemon.toml, or run
 # `sagemcom-daemon init` to write the same template.
 # Install and start the user service with `sagemcom-daemon install` and
-# `sagemcom-daemon start`.
+# `sagemcom-daemon start`; on macOS run `sagemcom-daemon authorize` once
+# between them to grant Local Network access.
 # The log is size-based and rotating: macOS writes
 # ~/Library/Logs/sagemcom-daemon.log (+ .1-.4, 10 MiB each), Linux uses
 # journald. Override with `--log-file PATH` or SAGEMCOM_LOG_FILE.

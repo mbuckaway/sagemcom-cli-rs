@@ -214,9 +214,9 @@ named exclusion with a reason (§7.2). A `match` written ahead of a green gate t
 | API public methods | 15 |
 | Committed fixtures | 90 |
 | Fixtures with an asserting source test | 9 |
-| Daemon self-spec rows (separate gate) | 47 |
+| Daemon self-spec rows (separate gate) | 49 |
 
-The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE13, the post-RE15 `start` row, the weekly-schedule pair and the rate-limit/stuck pair they stand at 46 `match` / 1 `unverified` of 47 and change none of the oracle counts above.
+The counts are repeated per matrix in its `Total` row and summed in §8. The target-only CLI TLS row (§4.4) is not an oracle row and is excluded from every count above. The daemon self-spec rows are a separate gate: after RE13, the post-RE15 `start` row, the weekly-schedule pair, the rate-limit/stuck pair and the two 1.2.1 authorize rows they stand at 48 `match` / 1 `unverified` of 49 and change none of the oracle counts above.
 
 RE0 (RT11A–RT16), RE1 (RT23–RT27) and RE2 (RT28–RT34) promoted 29 oracle rows on 2026-12-06; RE3
 (RT35–RT45) promoted a further eight (seven `match`, `SpeedTestResult` `fixed`); RE4 (RT46–RT52)
@@ -248,8 +248,9 @@ policy row on 2026-12-11 (`daemon.scheduled_reboot_secs`), the weekly-schedule w
 config rows on 2026-12-11 (`daemon.scheduled_reboot_weekday`/`_time`), the post-RE15
 observability/delivery change added the fourth §6.6 `start` row, and the rate-limit/stuck work
 added two §6.1 config rows (`daemon.api_min_interval_ms`, `daemon.stuck_modem_cooldown_secs`) on
-2026-12-11. The daemon matrix is now 46 `match` / 0 `fixed` / 0 `mismatch` / 1 `unverified` of 47
-(47 = 18 config + 5 ladder + 6 policy + 8 control + 6 CLI + 4 service; the one `unverified` row is
+2026-12-11. The 1.2.1 macOS Local Network work added the two §6.6 authorize rows. The daemon matrix is
+now 48 `match` / 0 `fixed` / 0 `mismatch` / 1 `unverified` of 49
+(49 = 18 config + 5 ladder + 6 policy + 8 control + 6 CLI + 6 service; the one `unverified` row is
 policy-Kani).
 
 ---
@@ -953,7 +954,9 @@ self-spec surface (`DESIGN.md:828-837`).
 | daemon | `sagemcom-daemon install` renders the LaunchAgent plist or systemd unit, writes it, prints the enable command; never starts silently | `DESIGN.md` §10.8 | `service.rs::install` | `-P functional: daemon_install_render`; `-P unit: service::tests::daemon_templates_match_the_goldens` | semantic | match | Runtime templates under `packaging/*.in`; no `plist` crate, no `sd-notify`; the operator install is P2 (BLOCKING). |
 | daemon | `sagemcom-daemon start` starts the installed service: `launchctl bootstrap` or `kickstart -k` on macOS, `systemctl --user daemon-reload` then `start` on Linux; refuses when the service file is absent | `DESIGN.md` §10.8 | `service.rs::start`; `cli.rs::run_start` | `-P unit: service::tests::test_service_start_macos_not_loaded_bootstraps`; `-P unit: service::tests::test_service_start_macos_loaded_kickstarts`; `-P unit: service::tests::test_service_start_linux_reloads_then_starts`; `-P unit: service::tests::test_service_start_macos_missing_plist_is_usage`; `-P unit: service::tests::test_service_start_linux_start_failure_names_loginctl`; `-P functional: test_daemon_start_after_install_runs_the_manager` | semantic | match | Mock runner, no real service manager; macOS chooses `bootstrap` versus `kickstart -k` from `launchctl print`; a missing file is exit 2 naming `install`; the Linux failure carries the `loginctl enable-linger` hint. |
 | daemon | `sagemcom-daemon uninstall` stops the service and removes the unit/plist; leaves config and logs | `DESIGN.md` §10.8 | `service.rs::uninstall` | `-P functional: daemon_uninstall`; `-P unit: service::tests::service_uninstall_is_idempotent` | semantic | match | Mock runner; no real service manager in tests. |
-| **Total** | **4 service rows** | — | — | — | — | **4 match / 0 unverified** | `init` is unit-proven; `install`/`start`/`uninstall` are proven by the goldens and the mock-runner tests; the operator install is the separate §8 item 7. |
+| daemon | `sagemcom-daemon authorize` launches the installed app bundle once on macOS (`open -W -a <bundle> --args --authorize-local-network --config <path>`), accepts only a grant marker written within the last 120 s, and prints the System Settings path on a denial; Linux prints that no grant is needed and exits 0; a source build with no bundle reports that no bundle is installed | `DESIGN.md` §10.8 | `cli.rs::run_authorize`; `authorize.rs::subcommand`; `service.rs::resolve_bundle` | `-P unit: cli::tests::test_cli_parses_authorize_subcommand`; `-P unit: cli::tests::test_cli_authorize_granted_prints_success`; `-P unit: cli::tests::test_cli_authorize_denied_prints_the_settings_hint`; `-P unit: cli::tests::test_cli_authorize_on_linux_prints_not_required`; `-P unit: authorize::tests::test_authorize_subcommand_open_argv_is_exact`; `-P unit: authorize::tests::test_authorize_subcommand_with_a_stale_marker_is_denied`; `-P unit: authorize::tests::test_authorize_subcommand_without_a_bundle_reports_no_bundle`; `-P unit: service::tests::test_service_resolve_bundle_returns_the_app_ancestor` | semantic | match | `authorize` reuses the `open -W` runner that `start`/`uninstall` use; the bundle is resolved from the running binary, so an env override or a source build falls back without inventing a second seam. The marker only gates the CLI report — the daemon never reads it. |
+| daemon | hidden `--authorize-local-network` mode starts no service and installs no logging; it loads and validates the config, creates the socket parent (0700) if missing, probes `modem.host:modem.port` every 2 s for up to 90 s, and writes `<control.socket_path parent>/local-network-grant` (0600, Unix timestamp) on the first success; exit 0 on success, 5 on timeout | `DESIGN.md` §10.8 | `authorize.rs::run`; `authorize.rs::run_with`; `cli.rs::Cli` | `-P unit: authorize::tests::test_authorize_run_with_success_writes_the_marker`; `-P unit: authorize::tests::test_authorize_run_with_timeout_returns_network_status`; `-P unit: authorize::tests::test_authorize_grant_is_fresh_rejects_an_old_marker`; `-P unit: authorize::tests::test_authorize_data_directory_is_the_socket_parent`; `-P unit: cli::tests::test_cli_parses_authorize_local_network_flag`; `-P unit: cli::tests::test_cli_authorize_flag_is_hidden_from_help` | semantic | match | This is the process macOS prompts; the flag is hidden because an operator never types it. The marker lives beside the control socket, so a custom `control.socket_path` moves it too. No live modem is touched in the unit tests (injected probe and clock). |
+| **Total** | **6 service rows** | — | — | — | — | **6 match / 0 unverified** | `init` is unit-proven; `install`/`authorize`/`start`/`uninstall` are proven by the goldens and the mock-runner tests; the hidden authorize mode by the injected probe. The operator install is the separate §8 item 7. |
 
 ### 6.7 Daemon verification matrix and cutover criterion
 
@@ -1147,8 +1150,8 @@ The gate is open only when **all** of the following are true. Anything else is `
 | **CLI subtotal** | **109** | **105** | **3** | **0** | **1** |
 | **Oracle total** | **156** | **138** | **5** | **0** | **13** |
 | CLI target-only TLS row (§4.4; not an oracle row) | 1 | 1 | 0 | 0 | 0 |
-| Daemon self-spec (§6) | 47 | 46 | 0 | 0 | 1 |
-| **Grand total (as `parity-tests-verify.sh --check` counts it)** | **204** | **185** | **5** | **0** | **14** |
+| Daemon self-spec (§6) | 49 | 48 | 0 | 0 | 1 |
+| **Grand total (as `parity-tests-verify.sh --check` counts it)** | **206** | **187** | **5** | **0** | **14** |
 
 The oracle gate is **closed**: 138 of 156 rows are `match` and 5 are `fixed` (the sanctioned
 `SpeedTestResult`, `get_speed_test_results`, `request(actions)` under `RD-8`, the session cache
@@ -1170,10 +1173,10 @@ periodic-reboot work added the §6.1 `daemon.scheduled_reboot_secs` row and the 
 2026-12-11, the weekly-schedule work added the two §6.1 rows
 (`daemon.scheduled_reboot_weekday`/`_time`) the same day, and the rate-limit/stuck work added two
 more §6.1 rows (`daemon.api_min_interval_ms`, `daemon.stuck_modem_cooldown_secs`). The arithmetic:
-156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1 for the CLI subtotal, and 47 =
-46 + 0 + 0 + 1 for the daemon (18 config + 5 ladder + 6 policy + 8 control + 6 CLI + 4 service).
+156 = 138 + 5 + 0 + 13 for the oracle total, 109 = 105 + 3 + 0 + 1 for the CLI subtotal, and 49 =
+48 + 0 + 0 + 1 for the daemon (18 config + 5 ladder + 6 policy + 8 control + 6 CLI + 6 service).
 The script also parses the target-only CLI TLS row, which is not an oracle row, so the checked total
-is 204 = 156 + 1 + 47; its 190 match/fixed is 185 `match` + 5 `fixed`, and its 14 unverified is
+is 206 = 156 + 1 + 49; its 192 match/fixed is 187 `match` + 5 `fixed`, and its 14 unverified is
 13 + 1. The matrix is the contract the `/plan-run` epics must satisfy; it is not a claim that the
 port is done.
 

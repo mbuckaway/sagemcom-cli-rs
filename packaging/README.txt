@@ -12,6 +12,10 @@ What the package installs
   /usr/local/bin/sagemcom-daemon
       the connectivity monitor
 
+  /usr/local/libexec/sagemcom/sagemcom-daemon.app
+      the daemon app bundle; macOS uses its bundle identity to ask
+      for Local Network permission before the daemon contacts the modem
+
   /usr/local/share/sagemcom/packaging
       the LaunchAgent template and the systemd template that
       `sagemcom-daemon install` reads
@@ -80,10 +84,15 @@ Install the user service
 ------------------------
 
   sagemcom-daemon install
+  sagemcom-daemon authorize
   sagemcom-daemon start
 
 install writes ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist and
-prints the launchctl bootstrap line; it does not run the line. start runs
+prints the launchctl bootstrap line; it does not run the line. authorize is
+a one-time step: it launches the installed app bundle so macOS asks for
+Local Network access. Click Allow, or enable "Sagemcom Daemon" under System
+Settings > Privacy & Security > Local Network if no prompt appears. Without
+it the daemon cannot reach the modem. start runs
 launchctl bootstrap (or kickstart -k when the label is already loaded). The
 manual equivalent is:
 
@@ -119,6 +128,7 @@ package scripts must not touch it:
 
   sagemcom-daemon uninstall
   sudo rm -rf /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon
+  sudo rm -rf /usr/local/libexec/sagemcom
   sudo rm -rf /usr/local/share/sagemcom /usr/local/share/doc/sagemcom
   sudo pkgutil --forget com.mbuckaway.sagemcom
 

@@ -115,8 +115,14 @@ macOS:
 ```sh
 sagemcom-daemon uninstall
 sagemcom-daemon install
+sagemcom-daemon authorize
 sagemcom-daemon start
 ```
+
+`sagemcom-daemon install` re-renders the service against the upgraded app bundle; `sagemcom-daemon
+authorize` refreshes the Local Network grant marker. The bundle identifier is unchanged, so macOS
+usually keeps the earlier decision and the prompt does not reappear; a denial still prints the System
+Settings fallback.
 
 Linux:
 

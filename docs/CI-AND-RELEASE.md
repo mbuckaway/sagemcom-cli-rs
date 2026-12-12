@@ -567,7 +567,8 @@ any build, not in the build.
 
 ### 6.3 Build — macOS (`macos-15`)
 
-Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
+Artifacts: `sagemcom-<version>.pkg` (both binaries, the signed `sagemcom-daemon.app` bundle, the
+service templates and the docs) and `sagemcom-<version>.dmg`.
 
 1. `test "$(uname -m)" = arm64`.
 2. `cargo build --release --locked -p sagemcom-cli -p sagemcom-daemon`.
@@ -575,29 +576,37 @@ Artifacts: `sagemcom-<version>.pkg` and `sagemcom-<version>.dmg`.
    **each binary before packaging**.
 4. Stage `dist/pkgroot`:
    - `usr/local/bin/{sagemcom,sagemcom-daemon}` (0755)
+   - `usr/local/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon` (0755) and
+     its `Info.plist` (0644, rendered from `packaging/sagemcom-daemon.app.Info.plist`)
    - `usr/local/share/sagemcom/packaging/{ca.buckaway.sagemcom-daemon.plist.in,sagemcom-daemon.service.in}` (0644)
    - `usr/local/share/doc/sagemcom/{LICENSE,README.txt,daemon.toml.example}` (0644)
-5. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
+5. Sign the daemon app bundle, so its sealed `Info.plist` and nested executable share one identity:
+   `plutil -lint dist/pkgroot/usr/local/libexec/sagemcom/sagemcom-daemon.app/Contents/Info.plist`,
+   then `codesign --force --options runtime --timestamp --sign
+   "$DEVELOPER_ID_APPLICATION_IDENTITY" dist/pkgroot/usr/local/libexec/sagemcom/sagemcom-daemon.app`,
+   then `codesign --verify --strict` on the same bundle. Use no `--deep`: the bundle signs its own
+   main executable, and `--deep` would re-sign it.
+6. `pkgbuild --root dist/pkgroot --identifier com.mbuckaway.sagemcom --version "$PKG_VERSION"
    --install-location / dist/sagemcom-component.pkg`, then `productsign --sign
    "$DEVELOPER_ID_INSTALLER_IDENTITY" dist/sagemcom-component.pkg "dist/sagemcom-${VERSION}.pkg"`.
    Ship the flat component pkg: a `productbuild` product archive that wraps it makes the notary
    service unable to extract the payload (verified 2026-12-11 — the component pkg notarizes, the
    wrapped product is rejected with "contents could not be extracted"). The receipt version is
    `PKG_VERSION`, not the SemVer string (Installer does not order a hyphenated version; `rules` §4).
-6. Notarize and staple the pkg: `xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg"
+7. Notarize and staple the pkg: `xcrun notarytool submit "dist/sagemcom-${VERSION}.pkg"
    --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPSTORE_API_KEY_ID" [--issuer
    "$APPSTORE_API_ISSUER_ID"] --wait`, then `xcrun stapler staple
    "dist/sagemcom-${VERSION}.pkg"`. Pass `--issuer` for a Team API key and omit it for an
    Individual key; the workflow adds it only when `APPSTORE_API_ISSUER_ID` is set.
-7. Build the dmg with `hdiutil create -volname "sagemcom ${VERSION}" -srcfolder dist/dmg -ov
+8. Build the dmg with `hdiutil create -volname "sagemcom ${VERSION}" -srcfolder dist/dmg -ov
    -format UDZO "dist/sagemcom-${VERSION}.dmg"`. Sign it with
    `codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION_IDENTITY"`, then notarize and
    staple it the same way.
-8. Verify before upload: `pkgutil --check-signature "dist/sagemcom-${VERSION}.pkg"` and
+9. Verify before upload: `pkgutil --check-signature "dist/sagemcom-${VERSION}.pkg"` and
    `spctl --assess --type install "dist/sagemcom-${VERSION}.pkg"`.
 
-The binary is signed **before** `pkgbuild`; a package around an unsigned binary is rejected by
-Gatekeeper even when the package itself is signed.
+The binary **and the app bundle** are signed **before** `pkgbuild`; a package around an unsigned
+binary is rejected by Gatekeeper even when the package itself is signed.
 
 ### 6.4 Build — Linux `.deb` (`ubuntu-24.04`, `ubuntu-24.04-arm`; matrix)
 
@@ -761,9 +770,13 @@ Then, in a temporary `HOME`:
   idempotent: with no service loaded it still removes the file and exits 0, which is what the
   round-trip asserts (the job never bootstraps the service — starting it would make it probe and
   eventually reboot a nonexistent modem).
+- The installed daemon bundle exists at
+  `/usr/local/libexec/sagemcom/sagemcom-daemon.app`; `plutil -lint` and `codesign --verify --strict`
+  pass on it, `CFBundleIdentifier` is `ca.buckaway.sagemcom-daemon`, and the rendered LaunchAgent's
+  `ProgramArguments` names `Contents/MacOS/sagemcom-daemon`.
 - Remove the installed package: `sudo pkgutil --forget com.mbuckaway.sagemcom`, remove
-  `/usr/local/bin/sagemcom`, `/usr/local/bin/sagemcom-daemon`, `/usr/local/share/sagemcom` and
-  `/usr/local/share/doc/sagemcom`, then detach the dmg.
+  `/usr/local/bin/sagemcom`, `/usr/local/bin/sagemcom-daemon`, `/usr/local/libexec/sagemcom`,
+  `/usr/local/share/sagemcom` and `/usr/local/share/doc/sagemcom`, then detach the dmg.
 
 Data-dir override: the release ships no runtime data payload, so the `SAGEMCOM_DATA_DIR` relocation
 and "fails without data" legs are **not applicable**. This is a named exclusion — `gui_xpaths.json`
@@ -867,6 +880,7 @@ template, writes it into the invoking user's home, and prints the enable command
 |---|---|---|---|---|
 | `sagemcom` (CLI) | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
 | `sagemcom-daemon` | 0755 | root | `/usr/local/bin/` | `/usr/bin/` |
+| Daemon app bundle `sagemcom-daemon.app` (`Contents/Info.plist` 0644, `Contents/MacOS/sagemcom-daemon` 0755) | 0755 dir | root | `/usr/local/libexec/sagemcom/` | — |
 | LaunchAgent template `ca.buckaway.sagemcom-daemon.plist.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | systemd template `sagemcom-daemon.service.in` | 0644 | root | `/usr/local/share/sagemcom/packaging/` | `/usr/share/sagemcom/packaging/` |
 | `LICENSE`, `README.txt`, `daemon.toml.example` | 0644 | root | `/usr/local/share/doc/sagemcom/` | — |
@@ -887,7 +901,7 @@ Installed by `sagemcom-daemon install` to
 | Key | Value |
 |---|---|
 | `Label` | `ca.buckaway.sagemcom-daemon` |
-| `ProgramArguments` | `<abs path to sagemcom-daemon>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
+| `ProgramArguments` | `<abs path to the resolved daemon binary>`, `--config`, `<abs path to ~/.config/sagemcom/daemon.toml>` |
 | `RunAtLoad` | `true` |
 | `KeepAlive` | `true` |
 | `Umask` | `63` (decimal; umask `077`) |
@@ -913,9 +927,12 @@ launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
 launchctl bootout "gui/$(id -u)/ca.buckaway.sagemcom-daemon"
 ```
 
-`sagemcom-daemon install` prints the `bootstrap` line; it never runs it. `sagemcom-daemon start`
-runs `launchctl print` to decide between `bootstrap` (stopped label) and `kickstart -k` (loaded
-label). `uninstall` runs `bootout` and removes the plist, leaving the config and logs.
+`sagemcom-daemon install` prints the `bootstrap` line and the `sagemcom-daemon authorize` step; it
+never runs either. It resolves the program argument as `$SAGEMCOM_DAEMON_BINARY`, then the app
+bundle's executable when the bundle is installed, then the running binary (`DESIGN.md` §10.8).
+`sagemcom-daemon start` runs `launchctl print` to decide between `bootstrap` (stopped label) and
+`kickstart -k` (loaded label). `uninstall` runs `bootout` and removes the plist, leaving the config
+and logs.
 
 ### 7.3 systemd user unit (Linux)
 
@@ -971,8 +988,8 @@ macOS:
 
 1. `sagemcom-daemon init` → `~/.config/sagemcom/daemon.toml`; edit `modem.host`.
 2. Write the password to `~/.config/sagemcom/.env` (0600), not to the plist.
-3. `sagemcom-daemon install`; then `sagemcom-daemon start` (or run the printed `launchctl
-   bootstrap` line by hand).
+3. `sagemcom-daemon install`; then `sagemcom-daemon authorize` and answer the Local Network prompt;
+   then `sagemcom-daemon start` (or run the printed `launchctl bootstrap` line by hand).
 4. `sagemcom daemon status` (0600 socket), `tail -n 50 ~/Library/Logs/sagemcom-daemon.log`, and
    `tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log` for launchd stderr.
 5. Uninstall: `sagemcom-daemon uninstall`; then remove the package and, if desired, the config/logs.
@@ -1075,8 +1092,10 @@ Do not tag until every box is true.
       public key.
 - [ ] Operator installed the published `.pkg` on macOS ARM and the `.deb` on Linux arm64 and amd64;
       `sagemcom --version` matches; `sagemcom-daemon install` rendered the service;
-      `sagemcom-daemon start` started it; `sagemcom daemon status` answered. The armhf `.deb` is
-      cross-built and digest-verified, not CI-installed.
+      `sagemcom-daemon authorize` granted Local Network access (a fresh
+      `local-network-grant` marker on macOS, or the Linux no-op); `sagemcom-daemon start` started it;
+      `sagemcom daemon status` answered and the macOS log shows an `ok=true` cycle. The armhf `.deb`
+      is cross-built and digest-verified, not CI-installed.
 - [ ] The cask PR (`chore/cask-<version>`) is open or merged, and the cask's `version`/`sha256`
       match the published pkg.
 - [ ] `apt-repo.yml` is green for the published release; `dists/stable/InRelease` verifies with the
@@ -1154,8 +1173,8 @@ same PR.
   the tag remains as history) or mark it a pre-release with a warning. Then revert the change on
   `main` through a PR, bump the patch version, and cut a new tag.
 - **macOS:** the `.pkg` receipt is per-version; `sudo pkgutil --forget com.mbuckaway.sagemcom` plus
-  removing `/usr/local/bin/sagemcom*` and `/usr/local/share/sagemcom` returns the host to the
-  previous state. Installing the previous `.pkg` is the downgrade.
+  removing `/usr/local/bin/sagemcom*`, `/usr/local/libexec/sagemcom` and `/usr/local/share/sagemcom`
+  returns the host to the previous state. Installing the previous `.pkg` is the downgrade.
 - **Linux:** `sudo apt-mark hold sagemcom`, `sudo apt-get install --allow-downgrades
   sagemcom=<previous-deb-version>`, `sudo apt-mark unhold sagemcom`. The previous `.deb` stays a
   release asset for exactly this reason.
