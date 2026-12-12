@@ -266,6 +266,8 @@ jobs:
         run: mypy src
       - name: Test with branch coverage
         run: pytest
+      - name: Check the provisioning script syntax
+        run: sh -n config/provisioning.sh
 
   gate-success:
     name: Gate success

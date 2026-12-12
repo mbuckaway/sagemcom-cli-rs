@@ -33,5 +33,31 @@ build_image --config build.toml --hostname edge
 ```
 
 The builder requires `curl`, `xz`, and `tar`. On Linux it mounts the image with
-`losetup`, `partprobe`, and `mount`. On macOS it runs the same commands in a Lima
-VM named `orangepi-build` (change the name with `--vm-name`).
+`losetup`, `partprobe`, and `mount`.
+
+## macOS prerequisite
+
+The macOS backend runs `losetup`, `partprobe`, `mount`, and every rootfs file
+operation inside a Lima VM. The host cannot mount ext4, so the VM must mount the
+work directory read-write at the same absolute path as the host. Start the VM
+like this:
+
+```sh
+limactl start --name orangepi-build \
+  --mount-only '<work-dir>:<work-dir>:w' \
+  template://ubuntu-24.04
+```
+
+Replace `<work-dir>` with the absolute path of the builder work directory (the
+`--work-dir` value, normally the `work` directory under the current directory).
+The VM name defaults to `orangepi-build`; change it with `--vm-name`.
+
+Install the mount tools inside the VM:
+
+```sh
+limactl shell orangepi-build -- sudo apt-get update
+limactl shell orangepi-build -- sudo apt-get install -y util-linux e2fsprogs parted
+```
+
+`util-linux` provides `losetup`, `parted` provides `partprobe`, and `e2fsprogs`
+provides the ext4 tools.

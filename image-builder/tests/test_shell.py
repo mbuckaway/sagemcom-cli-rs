@@ -66,3 +66,38 @@ def test_run_dry_run_prints_command_without_executing(capsys: pytest.CaptureFixt
     assert result == ""
     assert capsys.readouterr().out == "+ bash -c 'echo hi'\n"
     mock_run.assert_not_called()
+
+
+def test_run_with_input_passes_text_stdin() -> None:
+    """A command with input receives the text on standard input."""
+    with patch("subprocess.run", return_value=completed()) as mock_run:
+        result = shell.run(["bash", "-s"], input_text="echo hi\n")
+    assert result == ""
+    mock_run.assert_called_once_with(
+        ["bash", "-s"],
+        check=False,
+        capture_output=False,
+        text=True,
+        input="echo hi\n",
+    )
+
+
+def test_run_dry_run_with_input_prints_command_and_script(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Dry-run prints the invocation followed by the script text."""
+    with patch("subprocess.run") as mock_run:
+        result = shell.run(["bash", "-s"], dry_run=True, input_text="echo hi\n")
+    assert result == ""
+    assert capsys.readouterr().out == "+ bash -s\necho hi\n"
+    mock_run.assert_not_called()
+
+
+def test_run_dry_run_with_input_without_newline_adds_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Dry-run terminates unterminated script text with a newline."""
+    with patch("subprocess.run") as mock_run:
+        shell.run(["bash", "-s"], dry_run=True, input_text="echo hi")
+    assert capsys.readouterr().out == "+ bash -s\necho hi\n"
+    mock_run.assert_not_called()

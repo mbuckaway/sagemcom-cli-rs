@@ -32,13 +32,20 @@ class CommandError(RuntimeError):
         super().__init__(message)
 
 
-def run(argv: Sequence[str], *, dry_run: bool = False, capture: bool = False) -> str:
+def run(
+    argv: Sequence[str],
+    *,
+    dry_run: bool = False,
+    capture: bool = False,
+    input_text: str | None = None,
+) -> str:
     """Run an external command and return its standard output.
 
     Args:
         argv: Command and arguments to execute.
-        dry_run: Print the command instead of running it.
+        dry_run: Print the command and any input instead of running it.
         capture: Capture standard output and standard error.
+        input_text: Text to pass on standard input.
 
     Returns:
         The captured standard output, or an empty string when output is not
@@ -50,14 +57,27 @@ def run(argv: Sequence[str], *, dry_run: bool = False, capture: bool = False) ->
     """
     if dry_run:
         sys.stdout.write(f"+ {shlex.join(argv)}\n")
+        if input_text is not None:
+            sys.stdout.write(input_text)
+            if not input_text.endswith("\n"):
+                sys.stdout.write("\n")
         return ""
     # The argv list is built inside this package; no shell or user string runs.
-    completed = subprocess.run(  # noqa: S603
-        argv,
-        check=False,
-        capture_output=capture,
-        text=True,
-    )
+    if input_text is None:
+        completed = subprocess.run(  # noqa: S603
+            argv,
+            check=False,
+            capture_output=capture,
+            text=True,
+        )
+    else:
+        completed = subprocess.run(  # noqa: S603
+            argv,
+            check=False,
+            capture_output=capture,
+            text=True,
+            input=input_text,
+        )
     if completed.returncode != 0:
         raise CommandError(argv, completed.returncode, completed.stderr or "")
     return completed.stdout or ""

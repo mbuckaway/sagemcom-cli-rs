@@ -16,6 +16,17 @@ from orangepi_image.shell import CommandError
 from tests.support import completed
 
 
+@pytest.fixture(autouse=True)
+def _linux_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run injection tests on the Linux backend unless a test selects macOS."""
+    monkeypatch.setattr(inject.sys, "platform", "linux")
+
+
+def _q(path: Path) -> str:
+    """Return a resolved, shell-quoted path for remote-script assertions."""
+    return shlex.quote(str(path.resolve()))
+
+
 def _plan(
     *,
     static: bool = True,
@@ -328,6 +339,241 @@ def test_inject_dry_run_prints_writes_and_creates_nothing(
     assert f"+ write {root / 'etc/hostname'}\n" in output
     assert f"+ remove {root / 'etc/netplan/10-dhcp-all-interfaces.yaml'}\n" in output
     assert not root.exists()
+
+
+def test_inject_linux_dry_run_prints_payload_copies(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Dry-run prints the payload copy operations for the host backend."""
+    deb = tmp_path / "source" / "sagemcom_1.1.0_armhf.deb"
+    deb.parent.mkdir()
+    deb.write_bytes(b"deb")
+    binary = tmp_path / "source" / "AdGuardHome"
+    binary.write_bytes(b"bin")
+    root = tmp_path / "root"
+    inject.inject(root, _plan(sagemcom=deb, adguard=binary), dry_run=True)
+    output = capsys.readouterr().out
+    assert f"+ copy {deb.resolve()} {root / 'root/payload' / deb.name}\n" in output
+    assert f"+ copy {binary.resolve()} {root / 'opt/AdGuardHome/AdGuardHome'}\n" in output
+    assert not root.exists()
+
+
+def test_inject_linux_writes_directly_without_limactl(tmp_path: Path) -> None:
+    """The Linux backend writes through the host filesystem."""
+    with patch("subprocess.run", return_value=completed()) as mock_run:
+        inject.inject(tmp_path, _plan())
+    assert (tmp_path / "etc/hostname").read_text() == "adguard\n"
+    mock_run.assert_not_called()
+
+
+def test_inject_macos_routes_operations_through_limactl(tmp_path: Path) -> None:
+    """macOS renders one script and runs it inside the Lima VM."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "provisioning.sh").write_text(
+        '#!/bin/sh\nmodem="@@MODEM_HOST@@"\npassword="@@SAGEMCOM_PASSWORD@@"\n',
+    )
+    root = tmp_path / "root"
+    plan = _plan(static=False, modem_host="10.1.2.3", sagemcom_password="s3cret")
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run", return_value=completed()) as mock_run:
+            inject.inject(root, plan, config_dir=config_dir, vm_name="test-vm")
+    assert mock_run.call_count == 1
+    assert mock_run.call_args.args == (["limactl", "shell", "test-vm", "--", "sudo", "bash", "-s"],)
+    assert mock_run.call_args.kwargs["check"] is False
+    assert mock_run.call_args.kwargs["capture_output"] is True
+    assert mock_run.call_args.kwargs["text"] is True
+    script = mock_run.call_args.kwargs["input"]
+    assert isinstance(script, str)
+    assert script.startswith("set -eu\n")
+    hostname = root / "etc/hostname"
+    assert (
+        f"mkdir -p {_q(hostname.parent)}\n"
+        f"cat > {_q(hostname)} <<'EOF'\n"
+        "adguard\n"
+        "EOF\n"
+        f"chmod 644 {_q(hostname)}"
+    ) in script
+    hosts = root / "etc/hosts"
+    assert (
+        f"cat > {_q(hosts)} <<'EOF'\n127.0.1.1 adguard.local adguard\nEOF\nchmod 644 {_q(hosts)}"
+    ) in script
+    assert f"rm -f {_q(root / 'etc/netplan/10-dhcp-all-interfaces.yaml')}" in script
+    netplan = root / "etc/netplan/30-ethernets-dhcp.yaml"
+    assert f"cat > {_q(netplan)} <<'EOF'\n{inject.DHCP_NETPLAN}EOF" in script
+    avahi = root / "etc/avahi/avahi-daemon.conf"
+    assert (
+        f"cat > {_q(avahi)} <<'EOF'\n[server]\nhost-name=adguard\ndomain-name=local\nEOF"
+    ) in script
+    login = root / "root/.not_logged_in_yet"
+    assert (
+        f"cat > {_q(login)} <<'EOF'\n"
+        'PRESET_ROOT_PASSWORD="rootpw"\n'
+        'PRESET_ROOT_SSH_KEY="ssh-rsa BBB"\n'
+        'PRESET_USER_NAME="mark"\n'
+        'PRESET_USER_PASSWORD="pw"\n'
+        'PRESET_USER_SSH_KEY="ssh-rsa AAA"\n'
+        'PRESET_DEFAULT_REALNAME="mark"\n'
+        "EOF"
+    ) in script
+    provisioning = root / "root/provisioning.sh"
+    assert (
+        f"cat > {_q(provisioning)} <<'EOF'\n"
+        "#!/bin/sh\n"
+        'modem="10.1.2.3"\n'
+        'password="s3cret"\n'
+        "EOF\n"
+        f"chmod 755 {_q(provisioning)}"
+    ) in script
+    service = root / "etc/systemd/system/orangepi-provision.service"
+    assert f"cat > {_q(service)} <<'EOF'\n{inject.PROVISION_SERVICE}EOF" in script
+    assert not root.exists()
+
+
+def test_inject_macos_real_provisioning_uses_safe_heredoc_delimiter(
+    tmp_path: Path,
+) -> None:
+    """The real script contains EOF lines, so the remote heredoc uses EOF_."""
+    root = tmp_path / "root"
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run", return_value=completed()) as mock_run:
+            inject.inject(
+                root,
+                _plan(modem_host="10.1.2.3", sagemcom_password="s3cret"),
+            )
+    script = mock_run.call_args.kwargs["input"]
+    assert isinstance(script, str)
+    provisioning = root / "root/provisioning.sh"
+    assert f"cat > {_q(provisioning)} <<'EOF_'\n" in script
+    assert 'host = "10.1.2.3"\n' in script
+    assert "SAGEMCOM_PASSWORD=s3cret\n" in script
+    assert f"chmod 755 {_q(provisioning)}" in script
+
+
+def test_inject_macos_copies_payloads_from_shared_work_dir(tmp_path: Path) -> None:
+    """The VM copies payload files from the shared work directory."""
+    work = tmp_path / "work"
+    deb = work / "sagemcom_1.1.0_armhf.deb"
+    deb.parent.mkdir()
+    deb.write_bytes(b"deb")
+    binary = work / "adguard" / "AdGuardHome" / "AdGuardHome"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"bin")
+    root = tmp_path / "mnt"
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "provisioning.sh").write_text("#!/bin/sh\n")
+    plan = _plan(
+        sagemcom=deb,
+        adguard=binary,
+        upstream_dns=(
+            "https://one.example/dns-query",
+            "https://two.example/dns-query",
+        ),
+    )
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run", return_value=completed()) as mock_run:
+            inject.inject(root, plan, config_dir=config_dir, vm_name="test-vm")
+    script = mock_run.call_args.kwargs["input"]
+    assert isinstance(script, str)
+    assert (f"install -D -m 644 {_q(deb)} {_q(root / 'root/payload' / deb.name)}") in script
+    assert (f"install -D -m 755 {_q(binary)} {_q(root / 'opt/AdGuardHome/AdGuardHome')}") in script
+    assert (f"cat > {_q(root / 'opt/AdGuardHome/AdGuardHome.yaml')} <<'EOF'\n") in script
+    assert "schema_version: 35\n" in script
+    assert "  address: 192.168.2.9:80\n" in script
+    assert "      addresses: [192.168.2.9/24]\n" in script
+    assert "    - https://one.example/dns-query\n" in script
+    assert (f"cat > {_q(root / 'etc/systemd/system/AdGuardHome.service')} <<'EOF'\n") in script
+
+
+def test_inject_macos_dry_run_prints_remote_script(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Dry-run prints the invocation and the generated remote script."""
+    root = tmp_path / "root"
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run") as mock_run:
+            inject.inject(root, _plan(), dry_run=True)
+    output = capsys.readouterr().out
+    assert "+ limactl shell orangepi-build -- sudo bash -s\n" in output
+    assert f"cat > {_q(root / 'etc/hostname')} <<'EOF'\n" in output
+    assert "chmod 644" in output
+    assert "rm -f" in output
+    assert not root.exists()
+    mock_run.assert_not_called()
+
+
+def test_install_payload_macos_uses_vm_for_mount_and_injection(
+    tmp_path: Path,
+) -> None:
+    """The macOS install sequence mounts and injects inside the same VM."""
+    image = tmp_path / "base.img"
+    work_dir = tmp_path / "work"
+    outputs = [
+        completed("/dev/loop0\n"),
+        completed(),
+        completed(),
+        completed(),
+        completed(),
+    ]
+    with patch("orangepi_image.inject.sys.platform", "darwin"):
+        with patch("subprocess.run", side_effect=outputs) as mock_run:
+            inject.install_payload(
+                image,
+                _plan(),
+                work_dir=work_dir,
+                vm_name="test-vm",
+            )
+    assert mock_run.call_count == 5
+    assert mock_run.call_args_list[0].args[0][:4] == [
+        "limactl",
+        "shell",
+        "test-vm",
+        "--",
+    ]
+    assert mock_run.call_args_list[1].args[0][:4] == [
+        "limactl",
+        "shell",
+        "test-vm",
+        "--",
+    ]
+    inject_call = mock_run.call_args_list[2]
+    assert inject_call.args[0] == [
+        "limactl",
+        "shell",
+        "test-vm",
+        "--",
+        "sudo",
+        "bash",
+        "-s",
+    ]
+    assert inject_call.kwargs["capture_output"] is True
+    assert isinstance(inject_call.kwargs["input"], str)
+    assert mock_run.call_args_list[3].args[0][:4] == [
+        "limactl",
+        "shell",
+        "test-vm",
+        "--",
+    ]
+    assert mock_run.call_args_list[4].args[0][:4] == [
+        "limactl",
+        "shell",
+        "test-vm",
+        "--",
+    ]
+    assert not (work_dir / "mnt/etc/hostname").exists()
+
+
+def test_inject_unsupported_platform_raises(tmp_path: Path) -> None:
+    """An unsupported host platform raises before writing any file."""
+    with patch("orangepi_image.inject.sys.platform", "win32"):
+        with pytest.raises(
+            inject.UnsupportedPlatformError,
+            match=re.escape("Unsupported host platform: win32"),
+        ):
+            inject.inject(tmp_path, _plan())
 
 
 def test_mounted_image_linux_mounts_and_unmounts(tmp_path: Path) -> None:
