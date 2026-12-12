@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from orangepi_image import shell
-from tests.support import completed
+from tests.support import completed, completed_bytes
 
 
 def test_run_captured_command_returns_stdout() -> None:
@@ -100,4 +100,41 @@ def test_run_dry_run_with_input_without_newline_adds_one(
     with patch("subprocess.run") as mock_run:
         shell.run(["bash", "-s"], dry_run=True, input_text="echo hi")
     assert capsys.readouterr().out == "+ bash -s\necho hi\n"
+    mock_run.assert_not_called()
+
+
+def test_run_bytes_captured_command_returns_stdout_bytes() -> None:
+    """A byte-captured command returns its raw standard output."""
+    with patch("subprocess.run", return_value=completed_bytes(b"out")) as mock_run:
+        result = shell.run_bytes(["echo", "hi"])
+    assert result == b"out"
+    mock_run.assert_called_once_with(
+        ["echo", "hi"],
+        check=False,
+        capture_output=True,
+        text=False,
+    )
+
+
+def test_run_bytes_failed_command_raises_command_error() -> None:
+    """A failed byte command raises an error with decoded stderr."""
+    with patch(
+        "subprocess.run",
+        return_value=completed_bytes(returncode=2, stderr=b"boom"),
+    ):
+        with pytest.raises(
+            shell.CommandError,
+            match=re.escape("Command failed (2): echo hi: boom"),
+        ):
+            shell.run_bytes(["echo", "hi"])
+
+
+def test_run_bytes_dry_run_prints_command_without_executing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Dry-run prints the command and returns empty bytes."""
+    with patch("subprocess.run") as mock_run:
+        result = shell.run_bytes(["echo", "hi"], dry_run=True)
+    assert result == b""
+    assert capsys.readouterr().out == "+ echo hi\n"
     mock_run.assert_not_called()

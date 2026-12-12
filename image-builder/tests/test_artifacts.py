@@ -13,7 +13,7 @@ from unittest.mock import call, patch
 import pytest
 
 from orangepi_image import artifacts, download
-from tests.support import completed
+from tests.support import completed, completed_bytes
 
 DIGEST = "a" * 64
 OTHER_DIGEST = "b" * 64
@@ -56,20 +56,20 @@ def test_adguard_url_accepts_version_with_or_without_v(version: str) -> None:
 def test_resolve_sagemcom_version_returns_tag_without_v() -> None:
     """The latest release tag is returned without its leading ``v``."""
     payload = json.dumps({"tag_name": "v1.1.0"})
-    with patch("subprocess.run", return_value=completed(payload)) as mock_run:
+    with patch("subprocess.run", return_value=completed_bytes(payload.encode())) as mock_run:
         result = artifacts.resolve_sagemcom_version()
     assert result == "1.1.0"
     mock_run.assert_called_once_with(
         ["curl", "-fsSL", artifacts.SAGEMCOM_LATEST_URL],
         check=False,
         capture_output=True,
-        text=True,
+        text=False,
     )
 
 
 def test_resolve_sagemcom_version_invalid_json_raises() -> None:
     """Invalid release metadata raises a metadata error."""
-    with patch("subprocess.run", return_value=completed("not json")):
+    with patch("subprocess.run", return_value=completed_bytes(b"not json")):
         with pytest.raises(
             artifacts.ReleaseMetadataError,
             match=re.escape("Could not read a release tag"),
@@ -83,7 +83,7 @@ def test_resolve_sagemcom_version_invalid_json_raises() -> None:
 )
 def test_resolve_sagemcom_version_unusable_tag_raises(payload: str) -> None:
     """Metadata without a non-empty tag raises a metadata error."""
-    with patch("subprocess.run", return_value=completed(payload)):
+    with patch("subprocess.run", return_value=completed_bytes(payload.encode())):
         with pytest.raises(
             artifacts.ReleaseMetadataError,
             match=re.escape("Could not read a release tag"),
@@ -146,7 +146,7 @@ def test_download_sagemcom_returns_verified_path(tmp_path: Path) -> None:
     destination = tmp_path / name
     destination.write_bytes(content)
     expected = _sha(content)
-    outputs = [completed(f"{expected}  {name}\n"), completed()]
+    outputs = [completed_bytes(f"{expected}  {name}\n".encode()), completed()]
     with patch("subprocess.run", side_effect=outputs) as mock_run:
         result = artifacts.download_sagemcom("1.1.0", tmp_path)
     assert result == destination
@@ -155,7 +155,7 @@ def test_download_sagemcom_returns_verified_path(tmp_path: Path) -> None:
             ["curl", "-fsSL", artifacts.sagemcom_sums_url("1.1.0")],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
         ),
         call(
             ["curl", "-fL", "-o", str(destination), artifacts.sagemcom_deb_url("1.1.0")],
@@ -168,7 +168,7 @@ def test_download_sagemcom_returns_verified_path(tmp_path: Path) -> None:
 
 def test_download_sagemcom_missing_sums_entry_raises(tmp_path: Path) -> None:
     """A missing ``SHA256SUMS`` entry stops before the download."""
-    with patch("subprocess.run", return_value=completed("")) as mock_run:
+    with patch("subprocess.run", return_value=completed_bytes(b"")) as mock_run:
         with pytest.raises(artifacts.SumsEntryError, match=re.escape("No SHA256SUMS entry")):
             artifacts.download_sagemcom("1.1.0", tmp_path)
     assert mock_run.call_args_list == [
@@ -176,7 +176,7 @@ def test_download_sagemcom_missing_sums_entry_raises(tmp_path: Path) -> None:
             ["curl", "-fsSL", artifacts.sagemcom_sums_url("1.1.0")],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
         ),
     ]
 
@@ -185,7 +185,7 @@ def test_download_sagemcom_checksum_mismatch_raises(tmp_path: Path) -> None:
     """A ``.deb`` with the wrong digest raises a checksum error."""
     name = artifacts.sagemcom_asset_name("1.1.0")
     (tmp_path / name).write_bytes(b"deb")
-    outputs = [completed(f"{DIGEST}  {name}\n"), completed()]
+    outputs = [completed_bytes(f"{DIGEST}  {name}\n".encode()), completed()]
     with patch("subprocess.run", side_effect=outputs):
         with pytest.raises(download.ChecksumError, match=re.escape("SHA-256 mismatch")):
             artifacts.download_sagemcom("1.1.0", tmp_path)

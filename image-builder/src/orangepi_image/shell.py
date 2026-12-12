@@ -81,3 +81,37 @@ def run(
     if completed.returncode != 0:
         raise CommandError(argv, completed.returncode, completed.stderr or "")
     return completed.stdout or ""
+
+
+def run_bytes(argv: Sequence[str], *, dry_run: bool = False) -> bytes:
+    """Run an external command and return its raw standard output.
+
+    Args:
+        argv: Command and arguments to execute.
+        dry_run: Print the command instead of running it.
+
+    Returns:
+        The captured standard output as bytes, or empty bytes in dry-run mode.
+
+    Raises:
+        CommandError: If the command exits with a non-zero status.
+
+    """
+    if dry_run:
+        sys.stdout.write(f"+ {shlex.join(argv)}\n")
+        return b""
+    # The argv list is built inside this package; no shell or user string runs.
+    completed = subprocess.run(  # noqa: S603
+        argv,
+        check=False,
+        capture_output=True,
+        text=False,
+    )
+    if completed.returncode != 0:
+        stderr = completed.stderr or b""
+        raise CommandError(
+            argv,
+            completed.returncode,
+            stderr.decode("utf-8", errors="replace"),
+        )
+    return completed.stdout or b""

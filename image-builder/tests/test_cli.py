@@ -16,7 +16,7 @@ from unittest.mock import call, patch
 import pytest
 
 from orangepi_image import cli
-from tests.support import completed
+from tests.support import completed, completed_bytes
 
 MOUNT_CALLS = 5
 
@@ -410,7 +410,9 @@ def test_main_dry_run_prints_commands_without_side_effects(
             )
     text = capsys.readouterr().out
     assert result == 0
-    assert "+ curl -fsSIL" in text
+    assert f"+ curl -fsSL {cli.download.BASE_IMAGE_URL}.sha\n" in text
+    assert f"+ curl -fL -o {work}/base.img.xz {cli.download.BASE_IMAGE_URL}\n" in text
+    assert "-fsSIL" not in text
     assert "sagemcom_latest_armhf.deb" in text
     assert "AdGuardHome_linux_armv7.tar.gz" in text
     assert "+ losetup -Pf --show" in text
@@ -483,7 +485,7 @@ def test_main_payloads_are_downloaded_and_injected(
     root_key = tmp_path / "root.pub"
     root_key.write_text("ssh-rsa ROOT\n")
     outputs = [
-        completed(f"{hashlib.sha256(b'deb').hexdigest()}  {deb.name}\n"),
+        completed_bytes(f"{hashlib.sha256(b'deb').hexdigest()}  {deb.name}\n".encode()),
         completed(),
         completed(),
         completed(),
@@ -541,8 +543,8 @@ def test_main_latest_sagemcom_version_is_resolved(tmp_path: Path) -> None:
     deb = work / "sagemcom_1.2.0_armhf.deb"
     deb.write_bytes(b"deb")
     outputs = [
-        completed('{"tag_name": "v1.2.0"}'),
-        completed(f"{hashlib.sha256(b'deb').hexdigest()}  {deb.name}\n"),
+        completed_bytes(b'{"tag_name": "v1.2.0"}'),
+        completed_bytes(f"{hashlib.sha256(b'deb').hexdigest()}  {deb.name}\n".encode()),
         completed(),
         *_mount_outputs(),
     ]
@@ -565,7 +567,7 @@ def test_main_latest_sagemcom_version_is_resolved(tmp_path: Path) -> None:
         ["curl", "-fsSL", cli.artifacts.SAGEMCOM_LATEST_URL],
         check=False,
         capture_output=True,
-        text=True,
+        text=False,
     )
     assert (work / "mnt/root/payload/sagemcom_1.2.0_armhf.deb").read_bytes() == b"deb"
 

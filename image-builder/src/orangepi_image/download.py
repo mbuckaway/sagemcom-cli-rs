@@ -2,12 +2,12 @@
 # Copyright (c) 2026 Mark Buckaway. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for
 # full text.
-"""Resolve, download, and verify the Armbian base image.
+"""Download and verify the Armbian base image.
 
-The current image is resolved through the Armbian download redirect. A
-pinned URL or a local image may replace the resolution step. Every download
-is checked with SHA-256, and compressed images are checked with ``xz -t``
-before use.
+The default image URL is the Armbian shortlink; ``curl -fL`` follows the
+redirect to the signed release asset. A pinned URL or a local image may
+replace the shortlink. Every download is checked with SHA-256, and
+compressed images are checked with ``xz -t`` before use.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from orangepi_image.shell import run
+from orangepi_image.shell import run, run_bytes
 
 BASE_IMAGE_URL = "https://dl.armbian.com/orangepizero/Resolute_current_minimal"
 PINNED_IMAGE_URL = (
@@ -31,7 +31,7 @@ _SHA256_TOKEN = re.compile(r"\b[0-9a-fA-F]{64}\b")
 
 
 class DownloadError(RuntimeError):
-    """Raised when the base image cannot be resolved, fetched, or verified."""
+    """Raised when the base image cannot be fetched, decoded, or verified."""
 
 
 class ImageNotFoundError(DownloadError):
@@ -41,6 +41,15 @@ class ImageNotFoundError(DownloadError):
         """Record the missing path."""
         self.path = path
         super().__init__(f"Base image not found: {path}")
+
+
+class DownloadTextError(DownloadError):
+    """Raised when a text download is not valid UTF-8."""
+
+    def __init__(self, url: str) -> None:
+        """Record the URL that returned non-UTF-8 data."""
+        self.url = url
+        super().__init__(f"Response is not UTF-8 text: {url}")
 
 
 class ShaParseError(DownloadError):
@@ -138,17 +147,24 @@ def verify_xz(path: Path, *, dry_run: bool = False) -> None:
 
 
 def fetch_text(url: str, *, dry_run: bool = False) -> str:
-    """Fetch a short text resource with curl.
+    """Fetch a UTF-8 text resource with curl.
 
     Args:
         url: Resource URL.
         dry_run: Print the command instead of running it.
 
     Returns:
-        The response body.
+        The decoded response body.
+
+    Raises:
+        DownloadTextError: If the response is not valid UTF-8.
 
     """
-    return run(["curl", "-fsSL", url], dry_run=dry_run, capture=True)
+    body = run_bytes(["curl", "-fsSL", url], dry_run=dry_run)
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DownloadTextError(url) from exc
 
 
 def fetch_file(url: str, destination: Path, *, dry_run: bool = False) -> Path:
@@ -180,32 +196,6 @@ def sha_url(url: str) -> str:
     return f"{url}.sha"
 
 
-def resolve_current_image_url(*, dry_run: bool = False) -> str:
-    """Resolve the current Armbian image redirect to its final URL.
-
-    Args:
-        dry_run: Print the command instead of running it.
-
-    Returns:
-        The final URL reported by curl.
-
-    """
-    output = run(
-        [
-            "curl",
-            "-fsSIL",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{url_effective}",
-            BASE_IMAGE_URL,
-        ],
-        dry_run=dry_run,
-        capture=True,
-    )
-    return output.strip()
-
-
 def decompress(archive: Path, *, dry_run: bool = False) -> Path:
     """Decompress an ``.xz`` archive while keeping the archive.
 
@@ -233,7 +223,7 @@ def obtain_base_image(
 
     Args:
         image: Local image path that replaces the download step.
-        image_url: Pinned image URL that replaces resolution.
+        image_url: Pinned image URL that replaces the default shortlink.
         work_dir: Directory for downloaded files.
         dry_run: Print the commands instead of running them.
 
@@ -248,7 +238,7 @@ def obtain_base_image(
     """
     if image is not None:
         return _local_image(image, dry_run=dry_run)
-    url = image_url or resolve_current_image_url(dry_run=dry_run) or BASE_IMAGE_URL
+    url = image_url or BASE_IMAGE_URL
     return _download_image(url, work_dir, dry_run=dry_run)
 
 

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import pytest
 
 from orangepi_image import download
-from tests.support import completed
+from tests.support import completed, completed_bytes
 
 DIGEST = "a" * 64
 OTHER_DIGEST = "b" * 64
@@ -105,16 +105,31 @@ def test_verify_xz_runs_xz_test(tmp_path: Path) -> None:
     )
 
 
-def test_fetch_text_runs_curl_with_capture() -> None:
-    """Text fetching captures the curl response."""
-    with patch("subprocess.run", return_value=completed("body")) as mock_run:
+def test_fetch_text_runs_curl_with_byte_capture() -> None:
+    """Text fetching captures raw bytes and decodes them as UTF-8."""
+    with patch("subprocess.run", return_value=completed_bytes(b"body")) as mock_run:
         result = download.fetch_text("https://example.test/data")
     assert result == "body"
     mock_run.assert_called_once_with(
         ["curl", "-fsSL", "https://example.test/data"],
         check=False,
         capture_output=True,
-        text=True,
+        text=False,
+    )
+
+
+def test_fetch_text_non_utf8_body_raises_download_text_error() -> None:
+    """A non-UTF-8 response raises a clear error that names the URL."""
+    url = "https://example.test/image.img.xz.sha"
+    with patch("subprocess.run", return_value=completed_bytes(b"\xfd7zXZ\x00")) as mock_run:
+        with pytest.raises(download.DownloadTextError, match=re.escape(url)) as excinfo:
+            download.fetch_text(url)
+    assert excinfo.value.url == url
+    mock_run.assert_called_once_with(
+        ["curl", "-fsSL", url],
+        check=False,
+        capture_output=True,
+        text=False,
     )
 
 
@@ -136,30 +151,6 @@ def test_sha_url_appends_sha_suffix() -> None:
     """The checksum URL is the image URL plus ``.sha``."""
     assert download.sha_url("https://example.test/image.img.xz") == (
         "https://example.test/image.img.xz.sha"
-    )
-
-
-def test_resolve_current_image_url_returns_final_url() -> None:
-    """Resolution returns the redirect target reported by curl."""
-    with patch(
-        "subprocess.run",
-        return_value=completed(f"{download.PINNED_IMAGE_URL}\n"),
-    ) as mock_run:
-        result = download.resolve_current_image_url()
-    assert result == download.PINNED_IMAGE_URL
-    mock_run.assert_called_once_with(
-        [
-            "curl",
-            "-fsSIL",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{url_effective}",
-            download.BASE_IMAGE_URL,
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
     )
 
 
@@ -262,7 +253,7 @@ def test_obtain_base_image_url_downloads_verifies_and_decompresses(tmp_path: Pat
     archive.write_bytes(content)
     expected = _sha(content)
     outputs = [
-        completed(f"{expected}  {PINNED_NAME}\n"),
+        completed_bytes(f"{expected}  {PINNED_NAME}\n".encode()),
         completed(),
         completed(),
         completed(),
@@ -282,7 +273,7 @@ def test_obtain_base_image_url_downloads_verifies_and_decompresses(tmp_path: Pat
             ["curl", "-fsSL", f"{download.PINNED_IMAGE_URL}.sha"],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
         ),
         call(
             ["curl", "-fL", "-o", str(archive), download.PINNED_IMAGE_URL],
@@ -301,7 +292,7 @@ def test_obtain_base_image_url_plain_img_skips_decompression(tmp_path: Path) -> 
     archive = tmp_path / "plain.img"
     archive.write_bytes(b"image")
     expected = _sha(b"image")
-    outputs = [completed(f"{expected}  plain.img\n"), completed()]
+    outputs = [completed_bytes(f"{expected}  plain.img\n".encode()), completed()]
     with patch("subprocess.run", side_effect=outputs) as mock_run:
         result = download.obtain_base_image(image=None, image_url=url, work_dir=tmp_path)
     assert result == download.BaseImage(path=archive, sha256=expected)
@@ -310,7 +301,7 @@ def test_obtain_base_image_url_plain_img_skips_decompression(tmp_path: Path) -> 
             ["curl", "-fsSL", f"{url}.sha"],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
         ),
         call(
             ["curl", "-fL", "-o", str(archive), url],
@@ -326,7 +317,7 @@ def test_obtain_base_image_url_checksum_mismatch_raises(tmp_path: Path) -> None:
     content = b"image"
     archive = tmp_path / PINNED_NAME
     archive.write_bytes(content)
-    outputs = [completed(f"{DIGEST}  {PINNED_NAME}\n"), completed()]
+    outputs = [completed_bytes(f"{DIGEST}  {PINNED_NAME}\n".encode()), completed()]
     with patch("subprocess.run", side_effect=outputs):
         with pytest.raises(download.ChecksumError, match=re.escape("SHA-256 mismatch")):
             download.obtain_base_image(
@@ -338,7 +329,7 @@ def test_obtain_base_image_url_checksum_mismatch_raises(tmp_path: Path) -> None:
 
 def test_obtain_base_image_url_without_digest_raises(tmp_path: Path) -> None:
     """A checksum file without a digest stops before the image download."""
-    with patch("subprocess.run", return_value=completed("no digest")) as mock_run:
+    with patch("subprocess.run", return_value=completed_bytes(b"no digest")) as mock_run:
         with pytest.raises(download.ShaParseError, match=re.escape("No 64-character")):
             download.obtain_base_image(
                 image=None,
@@ -350,7 +341,7 @@ def test_obtain_base_image_url_without_digest_raises(tmp_path: Path) -> None:
             ["curl", "-fsSL", f"{download.PINNED_IMAGE_URL}.sha"],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
         ),
     ]
 
@@ -375,43 +366,46 @@ def test_obtain_base_image_url_dry_run_prints_commands(
     mock_run.assert_not_called()
 
 
-def test_obtain_base_image_default_resolves_current_url(tmp_path: Path) -> None:
-    """Without a pinned URL the current image redirect is resolved first."""
+def test_obtain_base_image_default_uses_shortlink_for_sha_and_image(
+    tmp_path: Path,
+) -> None:
+    """The default path fetches the shortlink and its ``.sha`` companion."""
     content = b"image"
-    archive = tmp_path / PINNED_NAME
+    archive = tmp_path / "base.img.xz"
     archive.write_bytes(content)
     expected = _sha(content)
     outputs = [
-        completed(download.PINNED_IMAGE_URL),
-        completed(f"{expected}  {PINNED_NAME}\n"),
+        completed_bytes(f"{expected}  base.img.xz\n".encode()),
         completed(),
         completed(),
         completed(),
     ]
     with patch("subprocess.run", side_effect=outputs) as mock_run:
         result = download.obtain_base_image(image=None, image_url=None, work_dir=tmp_path)
-    assert result.sha256 == expected
-    assert mock_run.call_args_list[0] == call(
-        [
-            "curl",
-            "-fsSIL",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{url_effective}",
-            download.BASE_IMAGE_URL,
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    assert result == download.BaseImage(path=tmp_path / "base.img", sha256=expected)
+    assert mock_run.call_args_list == [
+        call(
+            ["curl", "-fsSL", f"{download.BASE_IMAGE_URL}.sha"],
+            check=False,
+            capture_output=True,
+            text=False,
+        ),
+        call(
+            ["curl", "-fL", "-o", str(archive), download.BASE_IMAGE_URL],
+            check=False,
+            capture_output=False,
+            text=True,
+        ),
+        call(["xz", "-t", str(archive)], check=False, capture_output=False, text=True),
+        call(["xz", "-dk", str(archive)], check=False, capture_output=False, text=True),
+    ]
 
 
-def test_obtain_base_image_default_dry_run_falls_back_to_base_url(
+def test_obtain_base_image_default_dry_run_uses_base_url(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Dry-run falls back to the base URL when no redirect is read."""
+    """Dry-run uses the shortlink for the checksum and the image."""
     with patch("subprocess.run") as mock_run:
         result = download.obtain_base_image(
             image=None,
@@ -419,6 +413,9 @@ def test_obtain_base_image_default_dry_run_falls_back_to_base_url(
             work_dir=tmp_path,
             dry_run=True,
         )
+    output = capsys.readouterr().out
     assert result.path == tmp_path / "base.img"
-    assert f"+ curl -fsSL {download.BASE_IMAGE_URL}.sha\n" in capsys.readouterr().out
+    assert f"+ curl -fsSL {download.BASE_IMAGE_URL}.sha\n" in output
+    assert f"+ curl -fL -o {tmp_path / 'base.img.xz'} {download.BASE_IMAGE_URL}\n" in output
+    assert "-fsSIL" not in output
     mock_run.assert_not_called()

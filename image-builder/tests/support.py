@@ -19,3 +19,17 @@ def completed(
         stdout=stdout,
         stderr=stderr,
     )
+
+
+def completed_bytes(
+    stdout: bytes = b"",
+    returncode: int = 0,
+    stderr: bytes = b"",
+) -> subprocess.CompletedProcess[bytes]:
+    """Return a completed-process result with byte output for a mocked command."""
+    return subprocess.CompletedProcess(
+        args=["command"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
