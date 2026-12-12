@@ -280,9 +280,9 @@ The built-in defaults target one specific LAN — `192.168.2.9/24`, gateway and 
 login `mark`, hostname `adguard`, modem `192.168.2.1`. Pass `--ip`, `--gateway`, `--dns`, `--user`,
 `--hostname`, `--modem-host` and `--sagemcom-version` explicitly for any other network.
 
-> **The image builder was not part of the 2.0.0 configuration change.** Its provisioning script
-> still writes `daemon.toml` and `.env` and starts the daemon with `--env-file`, which 2.0.0 removed,
-> so a board built from a 2.0.0 or later `.deb` starts with no `config.toml` and the daemon exits 8.
+> **The image builder was not part of the 1.3.0 configuration change.** Its provisioning script
+> still writes `daemon.toml` and `.env` and starts the daemon with `--env-file`, which 1.3.0 removed,
+> so a board built from a 1.3.0 or later `.deb` starts with no `config.toml` and the daemon exits 8.
 > Run `sagemcom config migrate` and `sagemcom config set modem.password --stdin` on first boot, or
 > update `image-builder/config/provisioning.sh` to write `config.toml` directly, before relying on a
 > fresh image.

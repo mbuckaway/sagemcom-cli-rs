@@ -433,7 +433,10 @@ jobs:
           fi
 
           cask="Casks/sagemcom.rb"
-          test -f "$cask"
+          if [ ! -f "$cask" ]; then
+            echo "no $cask; skipping the cask update" >&2
+            exit 0
+          fi
           sha="$(awk -v name="sagemcom-${VERSION}.pkg" \
             '$2 == name { print $1 }' dist/SHA256SUMS)"
           test -n "$sha"
