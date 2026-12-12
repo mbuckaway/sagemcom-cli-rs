@@ -1,0 +1,68 @@
+[project]
+name = "orangepi-image-builder"
+version = "0.1.0"
+description = "Build a customized Armbian image for the Orange Pi Zero"
+readme = "README.md"
+requires-python = ">=3.15"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-cov>=6.2",
+    "ruff>=0.15",
+]
+
+[project.scripts]
+build_image = "orangepi_image.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orangepi_image"]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    # D203/D213 conflict with the D211/D212 rules that ruff keeps enabled.
+    "D203",
+    "D213",
+    # COM812/ISC001 conflict with the ruff formatter.
+    "COM812",
+    "ISC001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "D",       # test names are the specification; they are not public API
+    "S101",    # assert is the pytest assertion mechanism
+    "S106",    # credential values in tests are non-secret fixtures
+    "S108",    # explicit temporary paths are test fixtures
+    "SLF001",  # tests exercise concrete private helpers
+    "PLR2004", # expected literals keep assertions readable
+    "FBT001",  # parametrized boolean rows describe scenarios
+    "SIM117",  # nested with blocks keep each test double in scope
+    "SIM300",  # set comparisons read left to right
+    "PT012",   # context-manager bodies need more than one statement
+    "TC003",   # runtime annotation imports are harmless in tests
+    "PLR0913", # plan helpers enumerate the dataclass fields under test
+    "S104",    # bind-all addresses are expected fixture values, not live binds
+]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "--cov=orangepi_image --cov-branch --cov-fail-under=90 --cov-report=term-missing"
+testpaths = ["tests"]
