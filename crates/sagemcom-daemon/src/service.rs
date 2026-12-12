@@ -55,8 +55,14 @@ const FILE_MODE: u32 = 0o644;
 /// Hold the binary and config paths that one service file renders.
 #[derive(Debug, Clone, Copy)]
 pub struct InstallPaths<'a> {
-    /// Set the daemon binary path.
+    /// Set the daemon binary path that the service file runs.
     pub binary: &'a Path,
+    /// Set the running executable path that locates the install prefix.
+    ///
+    /// A macOS package puts the app bundle under `libexec`, so the prefix is
+    /// the parent of the binary that the operator invoked, never the parent
+    /// of [`InstallPaths::binary`].
+    pub running: &'a Path,
     /// Set the resolved config path, or `None` for the platform default.
     pub config: Option<&'a Path>,
 }
@@ -206,10 +212,12 @@ impl Placeholders {
 /// platform default. A relative config path is resolved against the working
 /// directory. On Linux it renders the systemd `%h` form only when the config
 /// path is the home default; any other config path is rendered absolute. On
-/// macOS the config path is always absolute. It escapes each substituted value
-/// for the file syntax, writes through a temporary file and a rename, and never
-/// runs a service manager. It returns the enable command so the caller can
-/// print it and the operator stays in control.
+/// macOS the config path is always absolute. It finds the template from the
+/// prefix of [`InstallPaths::running`], renders [`InstallPaths::binary`] as the
+/// program to run, escapes each substituted value for the file syntax, writes
+/// through a temporary file and a rename, and never runs a service manager. It
+/// returns the enable command so the caller can print it and the operator stays
+/// in control.
 ///
 /// # Errors
 ///
@@ -440,19 +448,19 @@ fn template_name(platform: Platform) -> &'static str {
 /// Return the data directory that holds the platform template.
 ///
 /// `$SAGEMCOM_DATA_DIR` is the explicit override and is authoritative. Without
-/// it, the search tries `<dir(exe)>/../share/sagemcom/packaging`, then each
+/// it, the search tries `<dir(running)>/../share/sagemcom/packaging`, then each
 /// `$XDG_DATA_DIRS` entry plus `/sagemcom/packaging`. Only Linux falls back to
 /// `/usr/local/share:/usr/share` when `$XDG_DATA_DIRS` is unset.
 fn template_dir(
     platform: Platform,
-    exe: &Path,
+    running: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<PathBuf, ServiceError> {
     let name = template_name(platform);
     if let Some(dir) = env("SAGEMCOM_DATA_DIR").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    if let Ok(canonical) = exe.canonicalize()
+    if let Ok(canonical) = running.canonicalize()
         && let Some(prefix) = canonical.parent().and_then(Path::parent)
     {
         let candidate = prefix.join("share/sagemcom/packaging");
@@ -501,11 +509,11 @@ fn template_file(candidate: &Path, name: &str) -> Result<bool, ServiceError> {
 /// Read the platform template from its resolved data directory.
 fn load_template(
     platform: Platform,
-    exe: &Path,
+    running: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, ServiceError> {
     let name = template_name(platform);
-    let path = template_dir(platform, exe, env)?.join(name);
+    let path = template_dir(platform, running, env)?.join(name);
     fs::read_to_string(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => ServiceError::MissingTemplate { name },
         _ => ServiceError::ReadTemplate {
@@ -599,7 +607,7 @@ fn render_platform(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, ServiceError> {
     let values = placeholders(platform, paths, env)?;
-    let template = load_template(platform, paths.binary, env)?;
+    let template = load_template(platform, paths.running, env)?;
     render(&template, &values)
 }
 

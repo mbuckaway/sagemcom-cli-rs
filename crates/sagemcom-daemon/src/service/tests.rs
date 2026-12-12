@@ -37,12 +37,18 @@ const PLIST_GOLDEN: &str =
 /// Hold the systemd unit that the renderer must reproduce.
 const UNIT_GOLDEN: &str = include_str!("../../tests/service/golden/sagemcom-daemon.service");
 
-/// Return the service paths that use the platform default config.
-fn default_paths(binary: &Path) -> InstallPaths<'_> {
+/// Return the service paths that run one executable and render another.
+fn service_paths<'a>(running: &'a Path, binary: &'a Path) -> InstallPaths<'a> {
     InstallPaths {
         binary,
+        running,
         config: None,
     }
+}
+
+/// Return the service paths that use the platform default config.
+fn default_paths(binary: &Path) -> InstallPaths<'_> {
+    service_paths(binary, binary)
 }
 
 /// Return the fixed environment that both goldens render against.
@@ -195,6 +201,68 @@ fn service_template_dir_xdg_fallbacks() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert_eq!(result, Ok(packaging));
+    Ok(())
+}
+
+#[test]
+fn service_install_reads_the_template_from_the_running_binary() -> Result<(), Box<dyn Error>> {
+    // Arrange — the package keeps the template under the prefix of the
+    // running binary and the bundle under libexec.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let bundle = write_bundle(&root)?;
+    let running = root.join("bin/sagemcom-daemon");
+    let packaging = root.join("share/sagemcom/packaging");
+    fs::create_dir_all(&packaging)?;
+    let template = "ca.buckaway.sagemcom-daemon.plist.in";
+    fs::copy(packaging_dir().join(template), packaging.join(template))?;
+    let env = env(vec![("HOME", path_string(&home))]);
+
+    // Act
+    let report = install(Platform::MacOs, service_paths(&running, &bundle), &env)?;
+
+    // Assert — the template came from the running prefix, and the plist runs
+    // the bundle instead of the running binary.
+    let body = fs::read_to_string(&report.target)?;
+    assert!(body.contains(&format!("<string>{}</string>", bundle.display())));
+    assert!(!body.contains(&format!("<string>{}</string>", running.display())));
+    Ok(())
+}
+
+#[test]
+fn service_install_outside_a_prefix_is_usage() -> Result<(), Box<dyn Error>> {
+    // Arrange — a running binary in a directory that has no prefix share/.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    fs::create_dir_all(&home)?;
+    let running = root.join("loose/sagemcom-daemon");
+    fs::create_dir_all(running.parent().expect("the running binary has a parent"))?;
+    fs::write(&running, "")?;
+    let env = env(vec![("HOME", path_string(&home))]);
+
+    // Act
+    let error = install(
+        Platform::MacOs,
+        service_paths(&running, Path::new("/opt/sagemcom/bin/sagemcom-daemon")),
+        &env,
+    )
+    .expect_err("the prefix holds no template");
+
+    // Assert — the operator still sees the package hint.
+    assert_eq!(
+        error,
+        ServiceError::MissingTemplate {
+            name: "ca.buckaway.sagemcom-daemon.plist.in",
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "cannot find the service template ca.buckaway.sagemcom-daemon.plist.in; \
+         set SAGEMCOM_DATA_DIR or install the package"
+    );
     Ok(())
 }
 
@@ -424,6 +492,7 @@ fn service_unit_uses_an_absolute_custom_config() -> Result<(), Box<dyn Error>> {
     let env = home_env(&home);
     let paths = InstallPaths {
         binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        running: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
         config: Some(Path::new("/etc/sagemcom/daemon.toml")),
     };
 
@@ -447,6 +516,7 @@ fn service_install_makes_a_relative_config_absolute() -> Result<(), Box<dyn Erro
     let relative = Path::new("daemon.toml");
     let paths = InstallPaths {
         binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        running: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
         config: Some(relative),
     };
 
@@ -468,6 +538,7 @@ fn service_unit_quotes_a_path_with_spaces() -> Result<(), Box<dyn Error>> {
     let env = home_env(&home);
     let paths = InstallPaths {
         binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        running: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
         config: Some(Path::new("/tmp/with space/daemon.toml")),
     };
 
@@ -490,6 +561,7 @@ fn service_unit_escapes_a_percent_in_a_custom_config() -> Result<(), Box<dyn Err
     let env = home_env(&home);
     let paths = InstallPaths {
         binary: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
+        running: Path::new("/opt/sagemcom/bin/sagemcom-daemon"),
         config: Some(Path::new("/tmp/100%/daemon.toml")),
     };
 
