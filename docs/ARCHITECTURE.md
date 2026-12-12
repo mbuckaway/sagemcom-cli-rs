@@ -294,15 +294,21 @@ The endpoint table is in `DESIGN.md` §11.
 
 - Binary: `sagemcom-daemon`, installed by the operator through the Homebrew cask
   (`brew install --cask sagemcom`, from the tap in this repository) or `cargo install --path`.
+- App bundle: `/usr/local/libexec/sagemcom/sagemcom-daemon.app`, identifier
+  `ca.buckaway.sagemcom-daemon`, `LSUIElement`. The service runs its executable so macOS records the
+  Local Network decision against a bundle identity; the bare `/usr/local/bin/sagemcom-daemon` stays
+  for the operator commands. A source build has no bundle and falls back to the bare binary.
 - LaunchAgent: `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist`.
-- Keys: `RunAtLoad = true`, `KeepAlive = true`, `Umask = 077`, `ProgramArguments` = binary +
+- Keys: `RunAtLoad = true`, `KeepAlive = true`, `Umask = 077`, `ProgramArguments` = the bundle
+  executable (`/usr/local/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon`) +
   `--config` path. The plist stores the umask as the decimal integer `63` (`0o077`); launchd reads
   an integer as decimal.
 - Logs: `StandardErrorPath` under `~/Library/Logs/`, mode 0600; the daemon writes its own
   rotating `~/Library/Logs/sagemcom-daemon.log` (0600).
 - Socket: `~/Library/Application Support/sagemcom/daemon.sock`, mode 0600.
 - Config: `~/.config/sagemcom/daemon.toml`.
-- Install/start: `sagemcom-daemon install` then `sagemcom-daemon start` (or
+- Install/authorize/start: `sagemcom-daemon install`, then `sagemcom-daemon authorize` (answer the
+  one-time Local Network prompt), then `sagemcom-daemon start` (or
   `launchctl bootstrap gui/$UID <plist>`). Uninstall:
   `launchctl bootout gui/$UID/ca.buckaway.sagemcom-daemon`.
 - No `plist` crate, no `sd-notify`: the plist is a static template with substituted paths.

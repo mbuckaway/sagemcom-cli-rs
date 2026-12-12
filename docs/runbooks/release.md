@@ -73,6 +73,10 @@ The `.pkg` is Developer ID-signed with `productsign`, notarized and stapled. It 
 
 - `/usr/local/bin/sagemcom` and `/usr/local/bin/sagemcom-daemon`, each signed with
   `codesign --force --options runtime --timestamp` before the package is built;
+- `/usr/local/libexec/sagemcom/sagemcom-daemon.app`, the signed daemon app bundle
+  (`Contents/MacOS/sagemcom-daemon` 0755 and `Contents/Info.plist` 0644), assembled in the staging
+  step and signed as one bundle before `pkgbuild` so macOS can record the Local Network grant
+  against its identity;
 - `/usr/local/share/sagemcom/packaging/` with `ca.buckaway.sagemcom-daemon.plist.in` and
   `sagemcom-daemon.service.in`;
 - `/usr/local/share/doc/sagemcom/` with `LICENSE`, `README.txt` and `daemon.toml.example`.
@@ -351,7 +355,8 @@ A rollback is forward-only.
 3. **Bump and re-tag.** New patch version, new tag, new run; the old artifacts stay as evidence.
 4. **Hosts.** macOS: `sagemcom-daemon uninstall`, `sudo pkgutil --forget com.mbuckaway.sagemcom`,
    remove `/usr/local/bin/sagemcom`, `/usr/local/bin/sagemcom-daemon`,
-   `/usr/local/share/sagemcom` and `/usr/local/share/doc/sagemcom`, then install the previous pkg.
+   `/usr/local/libexec/sagemcom`, `/usr/local/share/sagemcom` and `/usr/local/share/doc/sagemcom`,
+   then install the previous pkg.
    Linux: `sudo apt-mark hold sagemcom`, install the previous deb with `--allow-downgrades`, then
    `sudo apt-mark unhold sagemcom`.
 

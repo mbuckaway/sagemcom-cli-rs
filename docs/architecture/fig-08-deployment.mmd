@@ -1,9 +1,15 @@
 ---
 title: "Figure 8 - Deployment topology"
 ---
+%% NOTE: the rendered fig-08-deployment.png/.svg predates the daemon app bundle and the
+%% install -> authorize -> start sequence. Re-render from this source; do not hand-edit the image.
 flowchart TB
     subgraph MAC["macOS ARM"]
-        LA["launchd LaunchAgent<br/>ca.buckaway.sagemcom-daemon.plist<br/>RunAtLoad, KeepAlive"]
+        OP["operator: sagemcom-daemon install"]
+        AU["sagemcom-daemon authorize<br/>open -W, one-time Local Network grant"]
+        ST["sagemcom-daemon start"]
+        LA["launchd LaunchAgent<br/>ca.buckaway.sagemcom-daemon.plist<br/>RunAtLoad, KeepAlive<br/>ProgramArguments = bundle executable + --config"]
+        AB["/usr/local/libexec/sagemcom/sagemcom-daemon.app<br/>Contents/MacOS/sagemcom-daemon<br/>CFBundleIdentifier ca.buckaway.sagemcom-daemon"]
         DM["sagemcom-daemon process<br/>user session"]
         MS["~/Library/Application Support/sagemcom/daemon.sock<br/>mode 0600"]
         ML["log file, mode 0600"]
@@ -18,7 +24,11 @@ flowchart TB
         LC["~/.config/sagemcom/daemon.toml"]
     end
 
-    LA --> DM
+    OP --> AU
+    AU --> ST
+    ST --> LA
+    LA --> AB
+    AB --> DM
     DM --> MS
     DM --> ML
     DM --> MC

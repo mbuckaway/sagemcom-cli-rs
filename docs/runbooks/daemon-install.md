@@ -1,8 +1,8 @@
 # Runbook — install and remove the `sagemcom-daemon` service
 
-**Status:** implemented (RE13). `init`, `install`, `start` and `uninstall` exist, the monitor loop is
-implemented (RE11), and the templates ship under `packaging/`. The operator acceptance on macOS ARM
-and Linux is still pending; see §10, which carries the blocker.
+**Status:** implemented (RE13). `init`, `install`, `authorize`, `start` and `uninstall` exist, the
+monitor loop is implemented (RE11), and the templates ship under `packaging/`. The operator
+acceptance on macOS ARM and Linux is still pending; see §10, which carries the blocker.
 
 **Decides:** the platform payload paths, file modes, service definitions, the template data
 directory, and the enable/disable commands for `sagemcom-daemon` on macOS ARM and on Linux ARM/x86.
@@ -48,11 +48,13 @@ the modem.
 |---|---|---|
 | CLI binary | `/usr/local/bin/sagemcom` | `/usr/bin/sagemcom` |
 | Daemon binary | `/usr/local/bin/sagemcom-daemon` | `/usr/bin/sagemcom-daemon` |
+| Daemon app bundle (the service executable) | `/usr/local/libexec/sagemcom/sagemcom-daemon.app` | — |
 | LaunchAgent template | `/usr/local/share/sagemcom/packaging/ca.buckaway.sagemcom-daemon.plist.in` | — |
 | systemd template | — | `/usr/share/sagemcom/packaging/sagemcom-daemon.service.in` |
 | Config | `~/.config/sagemcom/daemon.toml` | `~/.config/sagemcom/daemon.toml` |
 | Secret | `~/.config/sagemcom/.env` (0600) | `~/.config/sagemcom/.env` (0600) |
 | Control socket | `~/Library/Application Support/sagemcom/daemon.sock` (0600) | `$XDG_RUNTIME_DIR/sagemcom-daemon.sock` (0600), else `~/.local/state/sagemcom/daemon.sock` (parent 0700) |
+| Local Network grant marker (parent of `control.socket_path`) | `~/Library/Application Support/sagemcom/local-network-grant` (0600) by default | — |
 | Service file | `~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist` | `~/.config/systemd/user/sagemcom-daemon.service` |
 | Logs | `~/Library/Logs/sagemcom-daemon.log` (0600, rotating: `.log` + `.1`–`.4`, 10 MiB each) and `.err.log` for launchd stderr | journald (`journalctl --user -u sagemcom-daemon`); no file by default |
 
@@ -101,6 +103,12 @@ export SAGEMCOM_DATA_DIR="$PWD/packaging"     # the two *.in templates
 `install` resolves the template from `SAGEMCOM_DATA_DIR` first, then from
 `<dir(binary)>/../share/sagemcom/packaging/`, then from `$XDG_DATA_DIRS`. A release package installs
 the templates under `share/sagemcom/packaging/`, so the override is only needed for a local build.
+
+A source build has no app bundle: `sagemcom-daemon authorize` reports that no bundle is installed,
+and the launchd job has no bundle identity, so macOS denies it Local Network access. To reach the
+modem from a local build, run the daemon in the foreground from a terminal that already holds the
+grant (see §2.7), or install the package. The same applies to the operator acceptance run before a
+release is published.
 
 ### 2.2 Create the config
 
@@ -169,10 +177,16 @@ and (after the threshold) reboot or quarantine.
 ```sh
 sagemcom-daemon install
 # prints, but does not run:
+#   run `sagemcom-daemon authorize` to grant Local Network access
 #   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.buckaway.sagemcom-daemon.plist
+sagemcom-daemon authorize       # answer Allow once; see §2.7
 sagemcom-daemon start
 launchctl print "gui/$(id -u)/ca.buckaway.sagemcom-daemon" | head -30
 ```
+
+`authorize` launches the installed app bundle once through `open -W`, which raises the Local Network
+prompt, and succeeds only when the grant marker is fresh. It is a one-time step per user; a Linux
+install has no such permission and no `authorize` step.
 
 `sagemcom-daemon start` asks `launchctl print` whether the label is already loaded: it runs
 `launchctl bootstrap` for a stopped label and `launchctl kickstart -k` for a running one. It refuses
@@ -200,6 +214,55 @@ tail -n 50 ~/Library/Logs/sagemcom-daemon.err.log
 `daemon status` talks to the 0600 Unix socket. If it reports "daemon socket not found", the service
 did not start — read both logs before touching the plist. Override the log path with
 `--log-file PATH` or `SAGEMCOM_LOG_FILE`; the flag wins.
+
+### 2.7 Local Network access on macOS
+
+macOS records the Local Network privacy decision against a bundle identifier, so the service runs
+from the signed app bundle `/usr/local/libexec/sagemcom/sagemcom-daemon.app`, not the bare LaunchAgent
+binary. The package installs the bundle and `sagemcom-daemon install` points the plist at its
+executable.
+
+**Symptom.** Every cycle logs `the modem does not answer` (and the startup login fails with
+`connection failed`), while `ping`, `curl` and `nc` reach the modem from a shell.
+
+**Cause.** The daemon has no Local Network grant, so macOS silently drops every connection to the
+modem's subnet. The system log shows `nehelper`/`UserEventAgent` cannot find a bundle ID for the job.
+
+**Fix.** Run the command, then answer the prompt:
+
+```sh
+sagemcom-daemon authorize
+```
+
+Click **Allow** when macOS asks for Local Network access. If no prompt appears — a background app can
+be denied without one — open **System Settings → Privacy & Security → Local Network** and enable
+**Sagemcom Daemon**.
+
+**Verify.** The next cycle logs `ok=true`, and `sagemcom daemon status` reports
+`consecutive_failures` 0:
+
+```sh
+grep 'ok=true' ~/Library/Logs/sagemcom-daemon.log | tail -n 1
+sagemcom daemon status
+```
+
+`authorize` succeeds only when the marker is fresh (written within the last 120 s). The marker is
+`local-network-grant` (0600) in the parent directory of `control.socket_path` — by default
+`~/Library/Application Support/sagemcom/local-network-grant`, but a custom socket path moves it. It
+is diagnostic only: the daemon never reads it. `authorize` always launches the bundle; the marker only
+decides whether the run is reported as a success. Deleting it resets the freshness check (for example
+to force a re-check) but does not erase the macOS decision, so if the prompt does not return, toggle
+**Sagemcom Daemon** off and on in the Settings list:
+
+```sh
+rm ~/Library/Application\ Support/sagemcom/local-network-grant
+```
+
+**CLI caveat.** The same permission gates any local-subnet client. An interactive `sagemcom` inherits
+the grant of the terminal it runs in, so it works from your shell. A `cron` job or a bare,
+non-bundled `launchd` agent gets no grant and hits the same silent block — the daemon's own
+LaunchAgent avoids this by running the app-bundle executable. Schedule automation through the daemon,
+not through CLI calls.
 
 ---
 
@@ -253,6 +316,9 @@ sagemcom-daemon start
 systemctl --user status sagemcom-daemon
 journalctl --user -u sagemcom-daemon -n 50 --no-pager
 ```
+
+Linux has no Local Network permission, so there is no `authorize` step here; the command prints that
+no grant is needed.
 
 `sagemcom-daemon start` runs `systemctl --user daemon-reload` then `systemctl --user start
 sagemcom-daemon`. It refuses when the unit is absent (exit 2) and tells you to run `install`; a failed
@@ -372,7 +438,8 @@ macOS:
 
 ```sh
 sagemcom-daemon uninstall          # bootout + remove the plist; leaves config and logs
-sudo rm -rf /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon /usr/local/share/sagemcom
+sudo rm -rf /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon \
+  /usr/local/libexec/sagemcom /usr/local/share/sagemcom
 sudo pkgutil --forget com.mbuckaway.sagemcom
 # optional: rm -rf ~/.config/sagemcom ~/Library/Logs/sagemcom-daemon.*.log
 ```
@@ -395,6 +462,7 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| Every cycle logs `the modem does not answer` while `ping`/`curl` work | macOS Local Network permission missing for the daemon bundle | `sagemcom-daemon authorize` and click Allow, or enable `Sagemcom Daemon` in System Settings → Privacy & Security → Local Network (§2.7) |
 | `daemon socket not found` | service not started, or socket path differs | Check the service status and `control.socket_path`; the CLI reads it from `daemon.toml` or `--socket` |
 | `status=203/EXEC` after an upgrade | unit points at a removed binary | `sagemcom-daemon uninstall` then `install`, or `systemctl --user daemon-reload` |
 | LaunchAgent loads then exits immediately | config invalid (exit 2) or password missing (exit 3) | Read the `.err.log`; run the config check |
@@ -417,6 +485,8 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 - [ ] `~/.config/sagemcom/.env` is mode 0600 and contains `SAGEMCOM_PASSWORD`.
 - [ ] Config validates; password is accepted (a login succeeds).
 - [ ] `sagemcom-daemon install` rendered the service file with absolute paths and no secret.
+- [ ] macOS only: `sagemcom-daemon authorize` succeeded (the Allow prompt was answered); Linux needs
+      no grant.
 - [ ] `sagemcom-daemon start` started it (or the printed enable command was run by a human); the
       service is `running`/`loaded`.
 - [ ] `sagemcom daemon status` answers; the socket is 0600.
@@ -429,7 +499,8 @@ survives in `~/.config/systemd/user` and systemd will try to start a missing bin
 ## 9. Keeping this file true
 
 The paths, modes, unit keys, log paths and commands here change in the same PR as the packaging
-templates, the `install`/`start`/`uninstall` renderer, the logging sink, or `CI-AND-RELEASE.md` §7. If a template key changes, this runbook and
+templates, the daemon app bundle, the `install`/`authorize`/`start`/`uninstall` renderer, the logging
+sink, or `CI-AND-RELEASE.md` §7. If a template key changes, this runbook and
 the round-trip assertions in `CI-AND-RELEASE.md` §6.7 change together — the round-trip is what proves
 this runbook is still executable.
 

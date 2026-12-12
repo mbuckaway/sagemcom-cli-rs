@@ -78,7 +78,7 @@ Rules:
 - The CLI never imports `axum` in production code (dev-dependencies for the fake modem are
   allowed), `getifaddrs`, `tokio::signal` or the daemon crate.
 - The daemon does not import the CLI's command tree. It uses `clap` only for its own `init`,
-  `install` and `uninstall` subcommands.
+  `install`, `authorize`, `start` and `uninstall` subcommands.
 
 ## 2. Workspace manifest and toolchain
 
@@ -841,8 +841,17 @@ catches the underlying fault. Recorded as a design decision.
 4. Prepare the socket directory, bind the control socket.
 5. Install signal handlers, run the loop.
 
-**As built (RE11):** `init` is the only synchronous subcommand. The default command builds the
-multi-thread runtime, then runs the prelude (config, validation, secret), builds the client and
+**Local Network privacy (macOS).** macOS gates every connection to the local subnet behind the
+Local Network privacy permission. It is not specific to the daemon: any local-subnet client is
+subject to it. An interactive `sagemcom` inherits the grant of the terminal it runs in, so it works
+in a shell the operator has already approved; a `cron` job or a bare, non-bundled `launchd` agent
+runs without that grant and is silently denied. Automation therefore goes through the daemon, which
+holds its own grant against its bundle identity (§10.8).
+
+**As built:** `init`, `install`, `authorize`, `start` and `uninstall` are the synchronous
+subcommands, dispatched by `cli::run`. The hidden `--authorize-local-network` mode builds the runtime
+before the log subscriber and runs `authorize::run`. With no subcommand the default command builds
+the multi-thread runtime, then runs the prelude (config, validation, secret), builds the client and
 logs in. Exit codes: 2 for an invalid configuration or unresolved path, 3 for a missing password or
 an auth rejection, 5 only when the HTTP client cannot be built, 0 on a clean shutdown.
 
@@ -892,12 +901,13 @@ memory, so a daemon restart clears it.
 
 ### 10.8 Service subcommands
 
-`sagemcom-daemon` has four operator subcommands, independent of the control plane:
+`sagemcom-daemon` has five operator subcommands, independent of the control plane:
 
 | Command | Effect |
 |---|---|
 | `init` | Write a commented `daemon.toml` with defaults and an empty `modem.host` placeholder; refuse to overwrite without `--force` |
-| `install` | Render the platform template (LaunchAgent plist or systemd unit), write it, print the enable command |
+| `install` | Render the platform template (LaunchAgent plist or systemd unit), write it, print the enable command, and on macOS print the `authorize` line before it |
+| `authorize` | macOS: launch the installed app bundle once (`open -W`), which raises the Local Network prompt, then accept only a grant marker written within the last 120 s. Linux: print that no grant is needed and exit 0 |
 | `start` | Start the installed service: `launchctl bootstrap` (or `kickstart -k` when the label is already loaded) on macOS, `systemctl --user daemon-reload` then `systemctl --user start sagemcom-daemon` on Linux |
 | `uninstall` | Stop the service and remove the unit/plist; leave the config and logs in place |
 
@@ -908,7 +918,24 @@ failed start. On macOS, `start` bootstraps the `gui/<uid>` domain with the plist
 (`launchctl bootstrap gui/<uid> <plist>`); passing a service target instead makes `launchctl` exit
 64. On Linux `start` runs `systemctl --user start` and does **not** enable the unit at
 login; `install` prints the `enable --now` form for that. This keeps the operator in control and
-makes the install auditable.
+makes the install auditable. On macOS the sequence is `install` → `authorize` → `start`.
+
+**macOS bundle and Local Network.** A Local Network decision is recorded against a bundle
+identifier. A bare LaunchAgent binary has none, so `nehelper` cannot attribute it and macOS silently
+denies every connect to the modem's subnet: every cycle logs `the modem does not answer` while
+`ping` and `curl` from a shell succeed. The package therefore installs a signed app bundle at
+`/usr/local/libexec/sagemcom/sagemcom-daemon.app` — identifier `ca.buckaway.sagemcom-daemon`,
+`LSUIElement`, `NSLocalNetworkUsageDescription` — and the LaunchAgent runs its executable. `install`
+resolves `$SAGEMCOM_DAEMON_BINARY` first, then the bundle when it sits beside the running binary,
+then the running binary itself, so a source build still renders a working job. The bare
+`/usr/local/bin/sagemcom-daemon` stays for the operator commands.
+
+`authorize` runs `open -W <bundle> --args --authorize-local-network --config <path>` through the
+same runner as `start` and `uninstall`. The hidden mode starts no service and installs no logging: it
+makes one TCP probe to `modem.host:modem.port`, retries every 2 s for up to 90 s, and writes
+`<socket dir>/local-network-grant` (0600, Unix timestamp) on the first success. `authorize` accepts
+the marker only when it is fresh (within 120 s); a denial prints the manual path — System Settings →
+Privacy & Security → Local Network. The marker is diagnostic: the daemon never reads it.
 
 ### 10.9 Logging
 

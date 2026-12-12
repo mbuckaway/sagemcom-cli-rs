@@ -113,9 +113,15 @@ Install the daemon as a user service after the package is installed. The package
 ```sh
 sagemcom-daemon init      # writes ~/.config/sagemcom/daemon.toml; refuses to overwrite without --force
 sagemcom-daemon install   # renders the LaunchAgent or systemd user unit; prints the enable command
+sagemcom-daemon authorize # macOS: launches the app bundle once to grant Local Network access
 sagemcom-daemon start     # starts the installed service (launchctl / systemctl --user)
 sagemcom-daemon uninstall # stops the service and removes the unit; leaves the config and logs
 ```
+
+On macOS, `authorize` launches the app bundle and may raise a one-time Local Network prompt — click
+Allow. If no prompt appears, enable **Sagemcom Daemon** under System Settings → Privacy & Security →
+Local Network; the daemon cannot reach the modem without either. A source build has no app bundle, so
+`authorize` reports that no bundle is installed and you skip it.
 
 The daemon keeps its own rotating log at `~/Library/Logs/sagemcom-daemon.log` on macOS (current file
 plus `.1`–`.4`, 10 MiB each); Linux uses journald. `--log-file`/`SAGEMCOM_LOG_FILE` select another
@@ -181,6 +187,7 @@ DST-aware. Either schedule consumes the same `max_reboots_per_run` cap as a fail
 ```sh
 sagemcom-daemon init [--config PATH] [--force]    # write a commented daemon.toml template
 sagemcom-daemon install                           # render the LaunchAgent or systemd user unit
+sagemcom-daemon authorize                         # macOS: grant Local Network access via the app bundle
 sagemcom-daemon start                             # start the installed service
 sagemcom-daemon uninstall                         # stop it and remove the unit; keep config and logs
 sagemcom-daemon [--config PATH] [--env-file PATH] [--log-file PATH] # run the monitor loop

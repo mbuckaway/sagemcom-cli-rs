@@ -6,9 +6,11 @@
 //! Monitor a Sagemcom modem and reboot it after repeated connection failures.
 //!
 //! The crate holds the strict `daemon.toml` schema, the password loader, the
-//! operator `init`, `install` and `uninstall` commands, the modem-client seam,
-//! the monitor loop and the shared runtime that the control plane reads.
+//! operator `init`, `install`, `authorize`, `start` and `uninstall` commands,
+//! the macOS Local Network grant mode, the modem-client seam, the monitor loop
+//! and the shared runtime that the control plane reads.
 
+pub mod authorize;
 pub mod cli;
 pub mod client;
 pub mod config;

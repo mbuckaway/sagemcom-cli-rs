@@ -159,6 +159,13 @@ jobs:
           install -d -m 755 "$root/usr/local/bin"
           install -m 755 target/release/sagemcom "$root/usr/local/bin/sagemcom"
           install -m 755 target/release/sagemcom-daemon "$root/usr/local/bin/sagemcom-daemon"
+          bundle="$root/usr/local/libexec/sagemcom/sagemcom-daemon.app"
+          install -d -m 755 "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+          install -m 755 target/release/sagemcom-daemon \
+            "$bundle/Contents/MacOS/sagemcom-daemon"
+          sed "s/__VERSION__/${PKG_VERSION}/g" packaging/sagemcom-daemon.app.Info.plist \
+            > "$bundle/Contents/Info.plist"
+          chmod 644 "$bundle/Contents/Info.plist"
           install -d -m 755 "$root/usr/local/share/sagemcom/packaging"
           install -m 644 packaging/ca.buckaway.sagemcom-daemon.plist.in \
             "$root/usr/local/share/sagemcom/packaging/"
@@ -170,6 +177,16 @@ jobs:
             "$root/usr/local/share/doc/sagemcom/README.txt"
           install -m 644 packaging/daemon.toml.example \
             "$root/usr/local/share/doc/sagemcom/daemon.toml.example"
+      - name: Sign the daemon app bundle
+        # Sign the bundle itself so its sealed Info.plist and nested executable
+        # share one identity. Do not use --deep; it would re-sign the nested copy.
+        run: |
+          set -euo pipefail
+          bundle=dist/pkgroot/usr/local/libexec/sagemcom/sagemcom-daemon.app
+          plutil -lint "$bundle/Contents/Info.plist"
+          codesign --force --options runtime --timestamp \
+            --sign "$DEVELOPER_ID_APPLICATION_IDENTITY" "$bundle"
+          codesign --verify --strict "$bundle"
       - name: Build and sign the pkg
         # A flat component pkg: signing the product archive that productbuild wraps around it
         # makes the notary service unable to extract the payload (verified 2026-12-11).
@@ -565,6 +582,17 @@ jobs:
           set -euo pipefail
           /usr/local/bin/sagemcom --version | grep -Fx "sagemcom ${VERSION}"
           /usr/local/bin/sagemcom-daemon --version | grep -Fx "sagemcom-daemon ${VERSION}"
+      - name: Assert the installed daemon bundle
+        # The LaunchAgent runs the bundle executable, so the installed bundle
+        # must be present, well-formed and signed with the same identity.
+        run: |
+          set -euo pipefail
+          bundle=/usr/local/libexec/sagemcom/sagemcom-daemon.app
+          test -x "$bundle/Contents/MacOS/sagemcom-daemon"
+          plutil -lint "$bundle/Contents/Info.plist"
+          codesign --verify --strict "$bundle"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
+            "$bundle/Contents/Info.plist")" = "ca.buckaway.sagemcom-daemon"
       - name: Prove the daemon service round-trip
         # The service file is rendered, never loaded: the daemon must not run
         # and must never contact a modem.
@@ -597,6 +625,7 @@ jobs:
             exit 1
           fi
           grep -q '<integer>63</integer>' "$plist"
+          grep -q 'Contents/MacOS/sagemcom-daemon' "$plist"
           if grep -q 'SAGEMCOM_PASSWORD' "$plist"; then
             echo 'the plist contains a password' >&2
             exit 1
@@ -611,6 +640,7 @@ jobs:
           set -euo pipefail
           sudo pkgutil --forget com.mbuckaway.sagemcom || true
           sudo rm -f /usr/local/bin/sagemcom /usr/local/bin/sagemcom-daemon
+          sudo rm -rf /usr/local/libexec/sagemcom
           sudo rm -rf /usr/local/share/sagemcom /usr/local/share/doc/sagemcom
           hdiutil detach "$RUNNER_TEMP/sagemcom-dmg" || true
 

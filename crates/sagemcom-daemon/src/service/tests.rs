@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::{
-    DEFAULT_XDG_DATA_DIRS, InstallPaths, Placeholders, ServiceError, install, render,
-    render_platform, start, template_dir, uninstall, xdg_data_dirs,
+    DEFAULT_XDG_DATA_DIRS, InstallPaths, Placeholders, ServiceError, bundle_root, install, render,
+    render_platform, resolve_bundle, resolve_daemon_binary, start, template_dir, uninstall,
+    xdg_data_dirs,
 };
 use crate::cli::ExitStatus;
 use crate::config::Platform;
@@ -99,6 +100,17 @@ fn install_unit(home: &Path) -> Result<PathBuf, Box<dyn Error>> {
     fs::create_dir_all(target.parent().expect("the unit has a parent"))?;
     fs::write(&target, "unit\n")?;
     Ok(target)
+}
+
+/// Create the app-bundle executable beside one temporary binary.
+fn write_bundle(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let bin = root.join("bin");
+    let bundle = root.join("libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(bundle.parent().expect("the bundle has a parent"))?;
+    fs::write(bin.join("sagemcom-daemon"), "")?;
+    fs::write(&bundle, "")?;
+    Ok(bundle)
 }
 
 /// Return a runner that records each call and chooses the macOS probe result.
@@ -1371,4 +1383,229 @@ fn test_service_start_linux_hint_uses_the_placeholder_without_a_user() -> Result
             .contains("run `loginctl enable-linger <user>`")
     );
     Ok(())
+}
+
+#[test]
+fn test_service_resolve_env_override_wins() -> Result<(), Box<dyn Error>> {
+    // Arrange — a real bundle and a competing environment override.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    write_bundle(&root)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    let override_path = root.join("custom/sagemcom-daemon");
+    let env = env(vec![(
+        "SAGEMCOM_DAEMON_BINARY",
+        path_string(&override_path),
+    )]);
+
+    // Act
+    let resolved = resolve_daemon_binary(&exe, &env);
+
+    // Assert
+    assert_eq!(resolved, override_path);
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_bundle_present_wins_over_the_exe() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let bundle = write_bundle(&root)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    let no_env = env(vec![]);
+
+    // Act
+    let resolved = resolve_daemon_binary(&exe, &no_env);
+
+    // Assert — the bundle sits at `<dir(exe)>/../libexec/...` and the file exists.
+    assert_eq!(resolved.canonicalize()?, bundle.canonicalize()?);
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_without_bundle_falls_back_to_the_exe() -> Result<(), Box<dyn Error>> {
+    // Arrange — a binary with no app bundle beside it.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let no_env = env(vec![]);
+
+    // Act
+    let resolved = resolve_daemon_binary(&exe, &no_env);
+
+    // Assert
+    assert_eq!(resolved, exe);
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_empty_env_falls_through_to_the_bundle() -> Result<(), Box<dyn Error>> {
+    // Arrange — an empty override must not win over the bundle.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let bundle = write_bundle(&root)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    let env = env(vec![("SAGEMCOM_DAEMON_BINARY", String::new())]);
+
+    // Act
+    let resolved = resolve_daemon_binary(&exe, &env);
+
+    // Assert
+    assert_eq!(resolved.canonicalize()?, bundle.canonicalize()?);
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_root_exe_falls_back_to_the_exe() {
+    // Arrange — the filesystem root has no parent directory.
+    let no_env = env(vec![]);
+    let exe = Path::new("/");
+
+    // Act
+    let resolved = resolve_daemon_binary(exe, &no_env);
+
+    // Assert
+    assert_eq!(resolved, PathBuf::from("/"));
+}
+
+#[test]
+fn test_service_resolve_bundle_returns_the_app_ancestor() -> Result<(), Box<dyn Error>> {
+    // Arrange — a real bundle beside the running binary.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    write_bundle(&root)?;
+    let exe = root.join("bin/sagemcom-daemon");
+    let no_env = env(vec![]);
+
+    // Act
+    let bundle = resolve_bundle(&exe, &no_env);
+
+    // Assert
+    assert_eq!(
+        bundle,
+        Some(root.join("libexec/sagemcom/sagemcom-daemon.app"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_bundle_for_a_source_build_is_none() -> Result<(), Box<dyn Error>> {
+    // Arrange — a binary with no app bundle beside it.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let exe = root.join("bin/sagemcom-daemon");
+    fs::create_dir_all(exe.parent().expect("the exe has a parent"))?;
+    fs::write(&exe, "")?;
+    let no_env = env(vec![]);
+
+    // Act
+    let bundle = resolve_bundle(&exe, &no_env);
+
+    // Assert
+    assert_eq!(bundle, None);
+    Ok(())
+}
+
+#[test]
+fn test_service_resolve_bundle_env_override_under_macos_is_some() -> Result<(), Box<dyn Error>> {
+    // Arrange — an override that names a bundle executable.
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let binary = root.join("My.app/Contents/MacOS/sagemcom-daemon");
+    let env = env(vec![("SAGEMCOM_DAEMON_BINARY", path_string(&binary))]);
+
+    // Act
+    let bundle = resolve_bundle(Path::new("/opt/bin/sagemcom-daemon"), &env);
+
+    // Assert
+    assert_eq!(bundle, Some(root.join("My.app")));
+    Ok(())
+}
+
+#[test]
+fn test_service_bundle_root_returns_the_app_ancestor() {
+    // Arrange
+    let binary =
+        Path::new("/opt/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(
+        bundle,
+        Some(PathBuf::from("/opt/libexec/sagemcom/sagemcom-daemon.app"))
+    );
+}
+
+#[test]
+fn test_service_bundle_root_without_a_parent_is_none() {
+    // Act
+    let bundle = bundle_root(Path::new("/"));
+
+    // Assert
+    assert_eq!(bundle, None);
+}
+
+#[test]
+fn test_service_bundle_root_without_a_file_name_is_none() {
+    // Arrange — the `Contents` directory is the filesystem root.
+    let binary = Path::new("/MacOS/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(bundle, None);
+}
+
+#[test]
+fn test_service_bundle_root_without_macos_is_none() {
+    // Arrange — the parent directory is not named `MacOS`.
+    let binary = Path::new("/opt/foo.app/Other/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(bundle, None);
+}
+
+#[test]
+fn test_service_bundle_root_without_contents_is_none() {
+    // Arrange — the grandparent directory is not named `Contents`.
+    let binary = Path::new("/opt/foo.app/MacOS/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(bundle, None);
+}
+
+#[test]
+fn test_service_bundle_root_with_a_missing_extension_is_none() {
+    // Arrange — the bundle directory has no `.app` extension.
+    let binary = Path::new("/opt/foo/Contents/MacOS/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(bundle, None);
+}
+
+#[test]
+fn test_service_bundle_root_with_a_non_app_extension_is_none() {
+    // Arrange — the bundle directory ends in `.bin`.
+    let binary = Path::new("/opt/foo.bin/Contents/MacOS/sagemcom-daemon");
+
+    // Act
+    let bundle = bundle_root(binary);
+
+    // Assert
+    assert_eq!(bundle, None);
 }
