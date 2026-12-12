@@ -14,6 +14,8 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
     <key>Umask</key>
     <!-- 0o077 -->
     <integer>63</integer>

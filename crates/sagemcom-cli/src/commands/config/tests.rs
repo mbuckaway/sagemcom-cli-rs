@@ -21,6 +21,11 @@ use super::{
 
 /// Set the fixed grant timestamp that the marker test writes.
 const GRANT_STAMP: &str = "1770000000";
+/// Set the fixture app bundle that the doctor resolves.
+const FIXTURE_BUNDLE: &str = "/opt/sagemcom-cli-test/libexec/sagemcom/sagemcom-daemon.app";
+/// Set the fixture bundle binary that the doctor resolves through the environment.
+const FIXTURE_BINARY: &str =
+    "/opt/sagemcom-cli-test/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon";
 
 /// Return an environment lookup over the given key-value pairs.
 fn env_with<'a, const N: usize>(
@@ -31,6 +36,7 @@ fn env_with<'a, const N: usize>(
             .iter()
             .find(|pair| pair.0 == name)
             .map(|pair| pair.1.to_owned())
+            .or_else(|| (name == "SAGEMCOM_DAEMON_BINARY").then(|| FIXTURE_BINARY.to_owned()))
     }
 }
 
@@ -59,11 +65,11 @@ fn write_sample(dir: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(path)
 }
 
-/// Write the macOS grant marker beside the socket.
+/// Write the macOS grant record beside the socket.
 fn write_grant(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     save::write_atomic(
         &dir.join("local-network-grant"),
-        format!("{GRANT_STAMP}\n").as_bytes(),
+        format!("v1 {GRANT_STAMP} ca.buckaway.sagemcom-daemon {FIXTURE_BUNDLE}\n").as_bytes(),
     )?;
     Ok(())
 }

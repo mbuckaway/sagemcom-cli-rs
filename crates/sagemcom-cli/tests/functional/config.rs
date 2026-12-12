@@ -24,6 +24,10 @@ use tokio::net::UnixListener;
 
 /// Set the password that every fixture config holds.
 const FIXTURE_PASSWORD: &str = "fixture-input"; // ggignore — non-secret test fixture
+/// Set the fixture app bundle that the doctor resolves.
+const FIXTURE_BUNDLE: &str = "/opt/sagemcom-functional-test/libexec/sagemcom/sagemcom-daemon.app";
+/// Set the fixture bundle binary that the doctor resolves through the environment.
+const FIXTURE_BINARY: &str = "/opt/sagemcom-functional-test/libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon";
 
 /// Build one `sagemcom` command with a private HOME and XDG root.
 fn isolated(home: &Path) -> Result<Command, Box<dyn std::error::Error>> {
@@ -70,9 +74,12 @@ fn write_config(path: &Path, config: &Config) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Write the macOS grant marker beside the socket.
+/// Write the macOS grant record beside the socket.
 fn write_grant(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    save::write_atomic(&dir.join("local-network-grant"), b"1770000000\n")?;
+    save::write_atomic(
+        &dir.join("local-network-grant"),
+        format!("v1 1770000000 ca.buckaway.sagemcom-daemon {FIXTURE_BUNDLE}\n").as_bytes(),
+    )?;
     Ok(())
 }
 
@@ -635,12 +642,10 @@ fn test_config_doctor_good_config_exits_zero() -> Result<(), Box<dyn std::error:
     write_service_files(home.path())?;
     let listener = std::os::unix::net::UnixListener::bind(config_dir.join("daemon.sock"))?;
     let mut command = Command::cargo_bin("sagemcom")?;
-    command.env("HOME", home.path()).args([
-        "--config",
-        &path.to_string_lossy(),
-        "config",
-        "doctor",
-    ]);
+    command
+        .env("HOME", home.path())
+        .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
+        .args(["--config", &path.to_string_lossy(), "config", "doctor"]);
 
     // Act
     let output = command.output()?;
@@ -670,12 +675,10 @@ fn test_config_doctor_loose_mode_exits_eight() -> Result<(), Box<dyn std::error:
     write_grant(&config_dir)?;
     write_service_files(home.path())?;
     let mut command = Command::cargo_bin("sagemcom")?;
-    command.env("HOME", home.path()).args([
-        "--config",
-        &path.to_string_lossy(),
-        "config",
-        "doctor",
-    ]);
+    command
+        .env("HOME", home.path())
+        .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
+        .args(["--config", &path.to_string_lossy(), "config", "doctor"]);
 
     // Act
     let output = command.output()?;

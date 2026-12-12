@@ -171,7 +171,7 @@ fn install_from_exe(
     command: &OperatorCommand<'_>,
     context: &mut RunContext<'_>,
 ) -> io::Result<ExitStatus> {
-    let binary = service::resolve_daemon_binary(command.exe, context.env);
+    let binary = sagemcom_config::paths::resolve_daemon_binary(command.exe, context.env);
     let paths = service::InstallPaths {
         binary: &binary,
         running: command.exe,

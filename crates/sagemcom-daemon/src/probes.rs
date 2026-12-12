@@ -274,6 +274,12 @@ impl Probes for RealProbes {
     }
 }
 
+/// Return the configured probe timeout, kept at one second or more.
+#[must_use]
+pub(crate) fn probe_timeout(secs: i64) -> Duration {
+    Duration::from_secs(u64::try_from(secs).unwrap_or(1))
+}
+
 /// Return whether the host accepts a TCP connection before the timeout.
 ///
 /// A timeout, a refused connection or a name that does not resolve is `false`;

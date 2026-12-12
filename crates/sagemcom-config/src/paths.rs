@@ -12,6 +12,12 @@ pub const MAX_SOCKET_PATH: usize = 107;
 #[cfg(not(target_os = "linux"))]
 pub const MAX_SOCKET_PATH: usize = 103;
 
+/// Set the environment variable that overrides the daemon binary path.
+const BINARY_ENV: &str = "SAGEMCOM_DAEMON_BINARY";
+/// Set the app-bundle executable path relative to the binary directory.
+const BUNDLE_BINARY: &str =
+    "../libexec/sagemcom/sagemcom-daemon.app/Contents/MacOS/sagemcom-daemon";
+
 /// Select the operating system that fixes the platform paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -74,6 +80,48 @@ pub fn default_log_path(platform: Platform, home: Option<&Path>) -> Option<PathB
         Platform::MacOs => home.map(|home| home.join("Library/Logs/sagemcom-daemon.log")),
         Platform::Linux => None,
     }
+}
+
+/// Return the daemon binary that the service file should run.
+///
+/// `$SAGEMCOM_DAEMON_BINARY` wins when it is set and non-empty. Otherwise the
+/// app bundle beside the running binary wins when its executable exists, so
+/// macOS records a Local Network grant against a bundle identity. A source
+/// build without the bundle runs the running binary itself. The returned path
+/// is not canonicalized; the caller canonicalizes a binary that exists.
+#[must_use]
+pub fn resolve_daemon_binary(exe: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(path) = env(BINARY_ENV).filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(parent) = exe.parent() {
+        let candidate = parent.join(BUNDLE_BINARY);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// Return the `.app` ancestor of a binary under `Contents/MacOS`.
+///
+/// Return `None` for a binary that does not sit at
+/// `<bundle>.app/Contents/MacOS/<name>`.
+#[must_use]
+pub fn bundle_root(binary: &Path) -> Option<PathBuf> {
+    let macos = binary.parent()?;
+    if macos.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents = macos.parent()?;
+    if contents.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle = contents.parent()?;
+    if bundle.extension()?.to_str()? != "app" {
+        return None;
+    }
+    Some(bundle.to_path_buf())
 }
 
 #[cfg(test)]

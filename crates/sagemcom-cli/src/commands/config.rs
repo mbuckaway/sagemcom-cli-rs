@@ -40,9 +40,6 @@ const GROUP_OR_OTHER_WRITE: u32 = 0o022;
 const MAX_NEAR_MATCHES: usize = 5;
 /// Set the daemon reload path.
 const DAEMON_RELOAD_PATH: &str = "/v1/reload";
-/// Name the macOS grant marker that `sagemcom-daemon authorize` writes.
-#[cfg(target_os = "macos")]
-const GRANT_MARKER: &str = "local-network-grant";
 /// Name the installed macOS launch agent.
 #[cfg(target_os = "macos")]
 const PLIST_FILE: &str = "ca.buckaway.sagemcom-daemon.plist";
@@ -731,7 +728,7 @@ fn config_checks(
     match daemon_client::resolve_socket_path(&config.control.socket_path, env) {
         Ok(socket) => {
             checks.push(socket_parent_check(&socket));
-            checks.push(grant_check(config, &socket));
+            checks.push(grant_check(config, &socket, env));
             checks.push(reachability_check(&socket, reachable));
         }
         Err(error) => {
@@ -877,58 +874,28 @@ fn socket_parent_check(socket: &Path) -> Check {
     }
 }
 
-/// Check the macOS Local Network grant marker.
+/// Check the macOS Local Network grant record.
 ///
-/// Phase 6 changes the marker format, so it is read in this one function. The
-/// current marker is a Unix timestamp beside the socket.
+/// The check reuses the daemon's reader and rule: the record must name the
+/// expected bundle and the bundle path that the installed package uses.
 #[cfg(target_os = "macos")]
-fn grant_check(config: &Config, socket: &Path) -> Check {
-    if !config.daemon.require_local_network_grant {
-        return Check::ok("local network grant", Severity::Config);
-    }
-    let Some(parent) = socket
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        return Check::failed(
-            "local network grant",
-            Severity::Config,
-            "cannot find the socket directory; set `control.socket_path` to an absolute path"
-                .to_owned(),
-        );
-    };
-    let marker = parent.join(GRANT_MARKER);
-    match std::fs::read_to_string(&marker) {
-        Ok(text) if text.trim().parse::<i64>().is_ok() => {
-            Check::ok("local network grant", Severity::Config)
-        }
-        Ok(_text) => Check::failed(
-            "local network grant",
-            Severity::Config,
-            format!(
-                "the grant record {} is not a timestamp; run `sagemcom-daemon authorize`",
-                marker.display()
-            ),
-        ),
-        Err(error) if error.kind() == ErrorKind::NotFound => Check::failed(
-            "local network grant",
-            Severity::Config,
-            format!(
-                "no grant record at {}; run `sagemcom-daemon authorize`",
-                marker.display()
-            ),
-        ),
-        Err(error) => Check::failed(
-            "local network grant",
-            Severity::Config,
-            format!("cannot read {}: {error}", marker.display()),
-        ),
+fn grant_check(config: &Config, socket: &Path, env: &dyn Fn(&str) -> Option<String>) -> Check {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let bundle = sagemcom_config::grant::bundle_identity(&exe, env);
+    match sagemcom_config::grant::check_at(
+        socket,
+        config,
+        sagemcom_config::paths::Platform::current(),
+        bundle.as_ref(),
+    ) {
+        Ok(_status) => Check::ok("local network grant", Severity::Config),
+        Err(error) => Check::failed("local network grant", Severity::Config, error.to_string()),
     }
 }
 
 /// Report that Linux needs no grant.
 #[cfg(not(target_os = "macos"))]
-fn grant_check(_config: &Config, _socket: &Path) -> Check {
+fn grant_check(_config: &Config, _socket: &Path, _env: &dyn Fn(&str) -> Option<String>) -> Check {
     Check::ok(
         "local network grant (not required on this platform)",
         Severity::Config,

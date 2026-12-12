@@ -29,8 +29,9 @@ use crate::client::{LoginFailure, ModemClient, classify_login_error};
 use crate::config::{self, Prepared};
 use crate::control;
 use crate::logging;
-use crate::probes::{Probes, RealProbes};
+use crate::probes::{self, Probes, RealProbes};
 use crate::state::{CycleOrigin, Shared, policy_config, stuck_cooldown};
+use sagemcom_config::grant::{self, BundleIdentity, GrantStatus};
 
 /// Set the cap on the logout request at shutdown (`DESIGN.md` §10.7).
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -171,6 +172,104 @@ fn prepare(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<PreparedOutcom
             Ok(PreparedOutcome::Exit(ExitStatus::Config))
         }
     }
+}
+
+/// Report whether the startup checks continue or stop with a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupVerdict {
+    /// Report that the daemon may continue.
+    Continue,
+    /// Report that startup stops with this status.
+    Exit(ExitStatus),
+}
+
+/// Hold the inputs of the startup checks.
+struct StartupInputs<'a> {
+    /// Set the running bundle identity.
+    bundle: Option<&'a BundleIdentity>,
+    /// Hold the grant record bytes, or `None` when the record is absent.
+    record: Option<&'a [u8]>,
+    /// Report whether the startup LAN probe reached the modem.
+    reachable: bool,
+}
+
+/// Check the Local Network grant, then log the startup LAN probe.
+///
+/// The grant refusal exits 8. The LAN probe never stops startup: a powered-off
+/// modem, an unreachable host and a missing Local Network permission all look
+/// the same at the socket layer.
+fn startup_checks(
+    prepared: &Prepared,
+    inputs: &StartupInputs<'_>,
+    stderr: &mut dyn io::Write,
+) -> io::Result<StartupVerdict> {
+    match grant::evaluate(
+        &prepared.config,
+        prepared.platform,
+        inputs.bundle,
+        inputs.record,
+    ) {
+        Ok(GrantStatus::NotRequired) => {
+            tracing::info!("the local network grant is not required");
+        }
+        Ok(GrantStatus::Allowed) => {
+            tracing::debug!("the local network grant record matches the running bundle");
+        }
+        Err(error) => {
+            writeln!(stderr, "error: {error}")?;
+            return Ok(StartupVerdict::Exit(ExitStatus::Config));
+        }
+    }
+    log_startup_probe(&prepared.config, inputs.reachable);
+    Ok(StartupVerdict::Continue)
+}
+
+/// Log the startup LAN probe result and never stop startup.
+fn log_startup_probe(config: &Config, reachable: bool) {
+    let host_port = format!("{}:{}", config.modem.host, config.modem.port);
+    if reachable {
+        tracing::debug!(host_port = %host_port, "the modem answered the startup probe");
+        return;
+    }
+    tracing::warn!(
+        host_port = %host_port,
+        "the modem did not answer at startup; the modem may be off, the host may be unreachable, \
+         or the Local Network permission may not be granted"
+    );
+}
+
+/// Resolve the app bundle that holds the running daemon binary.
+fn current_bundle(env: &dyn Fn(&str) -> Option<String>) -> Option<BundleIdentity> {
+    let exe = std::env::current_exe().unwrap_or_default();
+    grant::bundle_identity(&exe, env)
+}
+
+/// Read the grant record, probe the modem and run the startup checks.
+async fn check_startup(
+    prepared: &Prepared,
+    env: &dyn Fn(&str) -> Option<String>,
+    stderr: &mut dyn io::Write,
+) -> io::Result<StartupVerdict> {
+    let bundle = current_bundle(env);
+    let record = match grant::read_record_at(Path::new(&prepared.config.control.socket_path)) {
+        Ok(record) => record,
+        Err(error) => {
+            writeln!(stderr, "error: {error}")?;
+            return Ok(StartupVerdict::Exit(ExitStatus::Config));
+        }
+    };
+    let reachable = probes::tcp_reachable(
+        &prepared.config.modem.host,
+        prepared.config.modem.port,
+        probes::probe_timeout(prepared.config.daemon.probe_timeout_secs),
+    )
+    .await;
+    let inputs = StartupInputs {
+        bundle: bundle.as_ref(),
+        record: record.as_deref(),
+        reachable,
+    };
+    startup_checks(prepared, &inputs, stderr)
 }
 
 /// Build the API client settings from the daemon configuration and password.
@@ -614,6 +713,11 @@ pub async fn run(cli: &Cli, context: &mut RunContext<'_>) -> io::Result<ExitStat
     // Install the subscriber only after the configuration loads, so a config
     // error goes to stderr where launchd and systemd capture it.
     logging::install(&prepared.config, context.env);
+    if let StartupVerdict::Exit(status) =
+        check_startup(&prepared, context.env, context.stderr).await?
+    {
+        return Ok(status);
+    }
     let transport = match ReqwestTransport::new() {
         Ok(transport) => transport,
         Err(error) => {

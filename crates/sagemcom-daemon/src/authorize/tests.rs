@@ -13,10 +13,11 @@ use tempfile::TempDir;
 
 use super::{
     AuthorizeError, AuthorizeInputs, AuthorizeOutcome, Grant, GrantOutcome, ProbeTarget,
-    RetryPolicy, await_grant, data_directory, grant_is_fresh, read_marker, run_with, subcommand,
-    subcommand_with, unix_now, write_marker,
+    RetryPolicy, await_grant, grant_is_fresh, read_marker, run_with, subcommand, subcommand_with,
+    unix_now, write_marker,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
+use sagemcom_config::grant::{BUNDLE_ID, BundleIdentity, data_directory};
 use sagemcom_config::paths::Platform;
 use sagemcom_config::{Config, HiddenString, template};
 
@@ -88,6 +89,19 @@ fn write_config_with_socket(root: &Path, socket: &Path) -> Result<PathBuf, Box<d
     write_document(root, &config)
 }
 
+/// Return the fixture bundle identity that the hidden mode records.
+fn bundle() -> BundleIdentity {
+    BundleIdentity {
+        id: BUNDLE_ID.to_owned(),
+        path: PathBuf::from("/opt/sagemcom/libexec/sagemcom/sagemcom-daemon.app"),
+    }
+}
+
+/// Return one v1 grant record for a bundle path and a timestamp.
+fn record_text(bundle: &Path, epoch_secs: i64) -> String {
+    format!("v1 {epoch_secs} {BUNDLE_ID} {}\n", path_string(bundle))
+}
+
 /// Build a grant seam with a fixed clock and a no-op sleep.
 fn grant<'a>(
     policy: RetryPolicy,
@@ -100,6 +114,7 @@ fn grant<'a>(
         sleep: &|_| {},
         now,
         elapsed: &|| Duration::ZERO,
+        bundle: Some(bundle()),
     }
 }
 
@@ -160,7 +175,10 @@ fn test_authorize_run_with_success_writes_the_marker() -> Result<(), Box<dyn Err
     assert_eq!(stderr, "");
     let data = dir.path().join("data");
     let marker = data.join("local-network-grant");
-    assert_eq!(fs::read_to_string(&marker)?, "4242\n");
+    assert_eq!(
+        fs::read_to_string(&marker)?,
+        format!("v1 4242 {BUNDLE_ID} {}\n", path_string(&bundle().path))
+    );
     assert_eq!(fs::metadata(&marker)?.permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::metadata(&data)?.permissions().mode() & 0o777, 0o700);
     Ok(())
@@ -189,6 +207,7 @@ fn test_authorize_run_with_timeout_returns_network_status() -> Result<(), Box<dy
         sleep: &sleep,
         now: &|| 4_242,
         elapsed: &elapsed,
+        bundle: Some(bundle()),
     };
 
     // Act
@@ -323,7 +342,7 @@ fn test_authorize_write_marker_reports_a_read_only_directory() -> Result<(), Box
     fs::set_permissions(&data, fs::Permissions::from_mode(0o500))?;
 
     // Act
-    let result = write_marker(&data, 1);
+    let result = write_marker(&data, 1, &bundle());
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
 
     // Assert
@@ -442,6 +461,7 @@ fn test_authorize_await_grant_counts_probe_time_in_the_budget() {
         sleep: &sleep,
         now: &|| 0,
         elapsed: &elapsed,
+        bundle: Some(bundle()),
     };
     let target = ProbeTarget {
         host: "modem.invalid",
@@ -519,6 +539,23 @@ fn test_authorize_read_marker_with_a_malformed_file_is_none() -> Result<(), Box<
 
     // Assert
     assert_eq!(marker, None);
+    Ok(())
+}
+
+#[test]
+fn test_authorize_read_marker_with_a_v1_record_reads_the_timestamp() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    fs::write(
+        dir.path().join("local-network-grant"),
+        record_text(Path::new("/opt/sagemcom-daemon.app"), 4_242),
+    )?;
+
+    // Act
+    let marker = read_marker(dir.path());
+
+    // Assert
+    assert_eq!(marker, Some(4_242));
     Ok(())
 }
 
@@ -609,7 +646,7 @@ fn test_authorize_subcommand_open_argv_is_exact() -> Result<(), Box<dyn Error>> 
         fs::create_dir_all(&data)?;
         fs::write(
             data.join("local-network-grant"),
-            format!("{}\n", unix_now()),
+            record_text(&bundle, unix_now()),
         )?;
         Ok(())
     };
@@ -652,7 +689,7 @@ fn test_authorize_subcommand_with_a_stale_marker_is_denied() -> Result<(), Box<d
     let data = root.join("data");
     fs::create_dir_all(&data)?;
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
-    fs::write(data.join("local-network-grant"), "0\n")?;
+    fs::write(data.join("local-network-grant"), record_text(&bundle, 0))?;
     let run = |_args: &[&str]| Ok(());
     let env = bundle_env(&bundle);
     let inputs = AuthorizeInputs {
@@ -734,7 +771,7 @@ fn test_authorize_subcommand_with_a_marker_seeded_before_the_launch_is_denied()
     let data = root.join("data");
     fs::create_dir_all(&data)?;
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
-    fs::write(data.join("local-network-grant"), "999\n")?;
+    fs::write(data.join("local-network-grant"), record_text(&bundle, 999))?;
     let run = |_args: &[&str]| Ok(());
     let env = bundle_env(&bundle);
     let inputs = AuthorizeInputs {
@@ -763,7 +800,7 @@ fn test_authorize_subcommand_with_a_fresh_seeded_marker_and_a_noop_launcher_is_d
     let data = root.join("data");
     fs::create_dir_all(&data)?;
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
-    fs::write(data.join("local-network-grant"), "1000\n")?;
+    fs::write(data.join("local-network-grant"), record_text(&bundle, 1000))?;
     let run = |_args: &[&str]| Ok(());
     let env = bundle_env(&bundle);
     let inputs = AuthorizeInputs {
@@ -793,7 +830,7 @@ fn test_authorize_subcommand_with_a_marker_older_than_the_launch_is_denied()
     let data = root.join("data");
     let run = |_args: &[&str]| -> io::Result<()> {
         fs::create_dir_all(&data)?;
-        fs::write(data.join("local-network-grant"), "999\n")?;
+        fs::write(data.join("local-network-grant"), record_text(&bundle, 999))?;
         Ok(())
     };
     let env = bundle_env(&bundle);
@@ -822,7 +859,7 @@ fn test_authorize_subcommand_with_a_future_marker_is_denied() -> Result<(), Box<
     let data = root.join("data");
     let run = |_args: &[&str]| -> io::Result<()> {
         fs::create_dir_all(&data)?;
-        fs::write(data.join("local-network-grant"), "1001\n")?;
+        fs::write(data.join("local-network-grant"), record_text(&bundle, 1001))?;
         Ok(())
     };
     let env = bundle_env(&bundle);
@@ -851,7 +888,7 @@ fn test_authorize_subcommand_with_an_unremovable_marker_is_a_remove_error()
     let bundle = root.join("libexec/sagemcom/sagemcom-daemon.app");
     let data = root.join("data");
     fs::create_dir_all(&data)?;
-    fs::write(data.join("local-network-grant"), "1000\n")?;
+    fs::write(data.join("local-network-grant"), record_text(&bundle, 1000))?;
     fs::set_permissions(&data, fs::Permissions::from_mode(0o500))?;
     let run = |_args: &[&str]| Ok(());
     let env = bundle_env(&bundle);
@@ -886,7 +923,7 @@ fn test_authorize_subcommand_forwards_an_absolute_config_path() -> Result<(), Bo
     let run = |args: &[&str]| -> io::Result<()> {
         calls.borrow_mut().push(owned(args));
         fs::create_dir_all(&data)?;
-        fs::write(data.join("local-network-grant"), "1000\n")?;
+        fs::write(data.join("local-network-grant"), record_text(&bundle, 1000))?;
         Ok(())
     };
     let env = bundle_env(&bundle);
@@ -1016,7 +1053,7 @@ fn test_authorize_subcommand_resolves_the_bundle_beside_the_exe() -> Result<(), 
         fs::create_dir_all(&data)?;
         fs::write(
             data.join("local-network-grant"),
-            format!("{}\n", unix_now()),
+            record_text(&bundle, unix_now()),
         )?;
         Ok(())
     };

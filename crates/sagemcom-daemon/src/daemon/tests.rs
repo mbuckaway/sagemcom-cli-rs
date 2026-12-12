@@ -19,9 +19,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{
-    Daemon, LOGOUT_TIMEOUT, PreparedOutcome, ReloginOutcome, SHUTDOWN_DEADLINE, client_config,
-    interval_from, log_startup, next_deadline, prepare, relogin, resolve_log_file,
-    run_with_control_plane, shutdown_reason, shutdown_request,
+    Daemon, LOGOUT_TIMEOUT, Prepared, PreparedOutcome, ReloginOutcome, SHUTDOWN_DEADLINE,
+    StartupInputs, StartupVerdict, client_config, interval_from, log_startup, log_startup_probe,
+    next_deadline, prepare, relogin, resolve_log_file, run_with_control_plane, shutdown_reason,
+    shutdown_request, startup_checks,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
@@ -29,6 +30,9 @@ use crate::policy::{Decision, decide};
 use crate::probes::{LinkStatus, ProbeError, Probes};
 use crate::state::{CycleOrigin, Shared, StepState, policy_config};
 use crate::test_util::capture_logs;
+use sagemcom_config::grant::{BUNDLE_ID, BundleIdentity, GrantStatus};
+use sagemcom_config::paths::Platform;
+use secrecy::SecretString;
 
 /// Hold the calls that one recording client saw.
 #[derive(Debug, Default)]
@@ -1355,6 +1359,376 @@ fn write_config(dir: &Path, config: &Config) -> Result<PathBuf, io::Error> {
     fs::write(&path, template::render(config))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     Ok(path)
+}
+
+/// Return the fixture bundle identity of the startup matrix.
+fn grant_bundle() -> BundleIdentity {
+    BundleIdentity {
+        id: BUNDLE_ID.to_owned(),
+        path: PathBuf::from("/opt/sagemcom/libexec/sagemcom/sagemcom-daemon.app"),
+    }
+}
+
+/// Return one v1 grant record for a bundle path.
+fn grant_record(path: &Path, epoch_secs: i64) -> Vec<u8> {
+    format!("v1 {epoch_secs} {BUNDLE_ID} {}\n", path.display()).into_bytes()
+}
+
+/// Build one prepared startup input.
+fn prepared_with(platform: Platform) -> Prepared {
+    let mut config = config();
+    config.modem.user = "admin".to_owned();
+    config.modem.password = HiddenString::from("hunter2");
+    config.control.socket_path = "/tmp/sagemcom-test/daemon.sock".to_owned();
+    Prepared {
+        path: PathBuf::new(),
+        config,
+        password: SecretString::from("hunter2"),
+        platform,
+    }
+}
+
+/// Run the startup checks and capture the standard error text.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the test helper mirrors the four startup inputs"
+)]
+fn startup(
+    prepared: &Prepared,
+    bundle: Option<&BundleIdentity>,
+    record: Option<&[u8]>,
+    reachable: bool,
+) -> Result<(StartupVerdict, String), Box<dyn Error>> {
+    let mut stderr = Vec::new();
+    let inputs = StartupInputs {
+        bundle,
+        record,
+        reachable,
+    };
+    let verdict = startup_checks(prepared, &inputs, &mut stderr)?;
+    Ok((verdict, String::from_utf8(stderr)?))
+}
+
+#[test]
+fn test_daemon_startup_empty_host_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.host = String::new();
+    let path = write_config(dir.path(), &config)?;
+
+    // Act
+    let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
+
+    // Assert
+    let PreparedOutcome::Exit(status) = outcome else {
+        panic!("the prelude must stop");
+    };
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("modem.host"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("sagemcom config set modem.host"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_empty_user_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.user = String::new();
+    let path = write_config(dir.path(), &config)?;
+
+    // Act
+    let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
+
+    // Assert
+    let PreparedOutcome::Exit(status) = outcome else {
+        panic!("the prelude must stop");
+    };
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("modem.user"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("sagemcom config set modem.user"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_empty_password_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.modem.password = HiddenString::from("");
+    let path = write_config(dir.path(), &config)?;
+
+    // Act
+    let (outcome, stderr) = prepare_with(&startup_cli(&path), &no_env)?;
+
+    // Assert
+    let PreparedOutcome::Exit(status) = outcome else {
+        panic!("the prelude must stop");
+    };
+    assert_eq!(status, ExitStatus::Config);
+    assert!(stderr.contains("modem.password"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("sagemcom config set modem.password --stdin"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_linux_grant_is_not_required() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let prepared = prepared_with(Platform::Linux);
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, None, None, true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Continue);
+    assert_eq!(stderr, "");
+    let text = capture.text();
+    assert!(text.contains("not required"), "log: {text}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_gate_disabled_is_not_required() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let mut prepared = prepared_with(Platform::MacOs);
+    prepared.config.daemon.require_local_network_grant = false;
+
+    // Act
+    let (verdict, _stderr) = startup(&prepared, None, None, true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Continue);
+    let text = capture.text();
+    assert!(text.contains("not required"), "log: {text}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_source_build_with_gate_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange — no app bundle and the gate enabled.
+    let prepared = prepared_with(Platform::MacOs);
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, None, None, true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Exit(ExitStatus::Config));
+    assert!(
+        stderr.contains("no sagemcom-daemon.app bundle"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("daemon.require_local_network_grant = false"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_absent_record_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), None, true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Exit(ExitStatus::Config));
+    assert!(
+        stderr.contains("no local network grant record"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("local-network-grant"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("sagemcom-daemon authorize"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("proves that the permission step ran on this machine"),
+        "stderr: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_malformed_record_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), Some(b"not a record\n"), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Exit(ExitStatus::Config));
+    assert!(stderr.contains("is malformed"), "stderr: {stderr}");
+    assert!(stderr.contains("local-network-grant"), "stderr: {stderr}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_foreign_record_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange — a record that another bundle identifier earned.
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = format!("v1 1 com.example.other {}\n", bundle.path.display());
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), Some(record.as_bytes()), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Exit(ExitStatus::Config));
+    assert!(
+        stderr.contains("issued for bundle `com.example.other`"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(BUNDLE_ID),
+        "the message names the expected bundle: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_moved_record_exits_config() -> Result<(), Box<dyn Error>> {
+    // Arrange — a record that names another bundle path.
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = format!("v1 1 {BUNDLE_ID} /old/sagemcom-daemon.app\n");
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), Some(record.as_bytes()), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Exit(ExitStatus::Config));
+    assert!(
+        stderr.contains("names bundle path /old/sagemcom-daemon.app"),
+        "stderr: {stderr}"
+    );
+    let running = bundle.path.display().to_string();
+    assert!(stderr.contains(&running), "stderr: {stderr}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_matching_record_is_allowed() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = grant_record(&bundle.path, 1);
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), Some(&record), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Continue);
+    assert_eq!(stderr, "");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_stale_record_is_allowed() -> Result<(), Box<dyn Error>> {
+    // Arrange — the daemon ignores the authorize freshness window.
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = grant_record(&bundle.path, 0);
+
+    // Act
+    let (verdict, _stderr) = startup(&prepared, Some(&bundle), Some(&record), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Continue);
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_powered_off_modem_warns_and_continues() -> Result<(), Box<dyn Error>> {
+    // Arrange — a matching record, but the modem does not answer the probe.
+    let (capture, _guard) = capture_logs();
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = grant_record(&bundle.path, 1);
+
+    // Act
+    let (verdict, stderr) = startup(&prepared, Some(&bundle), Some(&record), false)?;
+
+    // Assert — startup continues and the warning names the address and causes.
+    assert_eq!(verdict, StartupVerdict::Continue);
+    assert_eq!(stderr, "");
+    let text = capture.text();
+    assert!(text.contains("WARN"), "log: {text}");
+    assert!(
+        text.contains("host_port=192.168.1.1:80"),
+        "the warning names host:port: {text}"
+    );
+    assert!(text.contains("may be off"), "log: {text}");
+    assert!(text.contains("unreachable"), "log: {text}");
+    assert!(text.contains("Local Network permission"), "log: {text}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_reachable_modem_logs_no_warning() -> Result<(), Box<dyn Error>> {
+    // Arrange
+    let (capture, _guard) = capture_logs();
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = grant_record(&bundle.path, 1);
+
+    // Act
+    let (verdict, _stderr) = startup(&prepared, Some(&bundle), Some(&record), true)?;
+
+    // Assert
+    assert_eq!(verdict, StartupVerdict::Continue);
+    let text = capture.text();
+    assert!(!text.contains("WARN"), "log: {text}");
+    Ok(())
+}
+
+#[test]
+fn test_daemon_startup_probe_warning_is_a_constant_path() {
+    // Arrange — the probe result is a boolean, so the warning cannot stop the
+    // daemon. This test pins the pure logging helper.
+    let (capture, _guard) = capture_logs();
+
+    // Act
+    log_startup_probe(&config(), false);
+
+    // Assert
+    let text = capture.text();
+    assert!(text.contains("did not answer at startup"), "log: {text}");
+}
+
+#[test]
+fn test_daemon_startup_grant_status_is_not_consumed() {
+    // Arrange — the allowed status is an inert value, not an error.
+    let prepared = prepared_with(Platform::MacOs);
+    let bundle = grant_bundle();
+    let record = grant_record(&bundle.path, 1);
+
+    // Act
+    let status = sagemcom_config::grant::evaluate(
+        &prepared.config,
+        Platform::MacOs,
+        Some(&bundle),
+        Some(&record),
+    );
+
+    // Assert
+    assert_eq!(status, Ok(GrantStatus::Allowed));
 }
 
 /// Run the startup prelude and capture the standard error text.

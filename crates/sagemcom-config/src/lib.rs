@@ -12,6 +12,7 @@
 //! atomic write, the documented template and the dotted key store that the
 //! loader and the saver share.
 
+pub mod grant;
 pub mod keys;
 pub mod load;
 pub mod migrate;
@@ -22,6 +23,10 @@ pub mod secret;
 pub mod template;
 pub mod validate;
 
+pub use grant::{
+    BUNDLE_ID, BundleIdentity, GrantError, GrantRecord, GrantStatus, RECORD_NAME, RecordError,
+    bundle_identity, check_at, evaluate, record_path,
+};
 pub use keys::{GetOptions, KeyError, get, get_with_options, list, set, set_partial};
 pub use load::{ParseError, parse};
 pub use migrate::{MigrateError, Migration};

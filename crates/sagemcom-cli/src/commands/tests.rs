@@ -7,7 +7,7 @@
 //! `get_value_by_xpath` leaf receives decamelized keys. The write tests cover
 //! the value parser and the destructive gate without any HTTP request.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sagemcom_api::{
@@ -5950,4 +5950,41 @@ fn test_redact_xpath_secrets_ignores_a_non_array() {
 
     // Assert
     assert_eq!(value, json!("not an action list"));
+}
+
+/// Assert that the CLI crate never references the daemon crate.
+///
+/// `CODE_STRUCTURE.md` makes the dependency one-way: `sagemcom-cli` and
+/// `sagemcom-daemon` both depend on `sagemcom-config`, and neither binary
+/// depends on the other. Reading this crate's own sources fails here when a
+/// future change reintroduces the edge.
+#[test]
+fn test_cli_sources_never_reference_the_daemon_crate() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange — spell the forbidden token in two halves so this test does not
+    // match its own source.
+    let needle = concat!("sagemcom", "_daemon");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut directories = vec![root];
+    let mut offenders = Vec::new();
+
+    // Act
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().and_then(std::ffi::OsStr::to_str) == Some("rs")
+                && std::fs::read_to_string(&path)?.contains(needle)
+            {
+                offenders.push(path);
+            }
+        }
+    }
+
+    // Assert
+    assert!(
+        offenders.is_empty(),
+        "the CLI crate must not reference {needle}: {offenders:?}"
+    );
+    Ok(())
 }
