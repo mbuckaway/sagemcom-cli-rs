@@ -116,7 +116,7 @@ fn test_config_resolve_missing_file_message_names_the_file_and_fix() {
 
     // Assert
     assert!(message.contains("/sagemcom-cli-test-does-not-exist/config.toml"));
-    assert!(message.contains("sagemcom config set modem.host"));
+    assert!(message.contains("sagemcom config init"));
 }
 
 #[test]

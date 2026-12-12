@@ -1869,10 +1869,7 @@ fn test_daemon_startup_missing_config_file_exits_config() -> Result<(), Box<dyn 
     };
     assert_eq!(status, ExitStatus::Config);
     assert!(stderr.contains("does not exist"), "stderr: {stderr}");
-    assert!(
-        stderr.contains("sagemcom config set modem.host"),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("sagemcom config init"), "stderr: {stderr}");
     Ok(())
 }
 

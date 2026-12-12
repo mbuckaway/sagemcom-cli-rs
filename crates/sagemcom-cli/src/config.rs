@@ -167,8 +167,7 @@ fn read_source(path: &Path) -> Result<String, CliError> {
 fn read_error(path: &Path, error: &std::io::Error) -> CliError {
     if error.kind() == std::io::ErrorKind::NotFound {
         CliError::Config(format!(
-            "cannot read {}: the file does not exist; run `sagemcom config set modem.host <host>` \
-             to create it",
+            "cannot read {}: the file does not exist; run `sagemcom config init` to create it",
             path.display()
         ))
     } else {

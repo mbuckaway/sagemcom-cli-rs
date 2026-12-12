@@ -64,10 +64,7 @@ pub enum ConfigError {
     )]
     Path,
     /// Report a configuration file that does not exist.
-    #[error(
-        "cannot read {path}: the file does not exist; run `sagemcom config set modem.host <host>` \
-         to create it"
-    )]
+    #[error("cannot read {path}: the file does not exist; run `sagemcom config init` to create it")]
     Missing {
         /// Set the configuration path.
         path: PathBuf,

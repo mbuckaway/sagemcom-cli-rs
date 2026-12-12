@@ -206,7 +206,7 @@ fn test_config_load_missing_file_is_missing() -> Result<(), Box<dyn Error>> {
 
     // Assert
     assert!(matches!(error, ConfigError::Missing { .. }));
-    assert!(error.to_string().contains("sagemcom config set modem.host"));
+    assert!(error.to_string().contains("sagemcom config init"));
     Ok(())
 }
 
