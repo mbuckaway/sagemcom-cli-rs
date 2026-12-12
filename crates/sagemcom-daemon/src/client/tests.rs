@@ -17,15 +17,16 @@ fn test_client_classify_login_authentication_is_auth() {
 }
 
 #[test]
-fn test_client_classify_login_login_retry_is_auth() {
-    // Arrange
+fn test_client_classify_login_login_retry_is_unreachable() {
+    // Arrange — a lockout is answered by the modem, so it is not a transport
+    // class and must not feed the stuck counter.
     let error = ApiError::LoginRetry("locked".to_owned());
 
     // Act
     let failure = classify_login_error(&error);
 
     // Assert
-    assert_eq!(failure, LoginFailure::Auth);
+    assert_eq!(failure, LoginFailure::Unreachable);
 }
 
 #[test]
@@ -41,15 +42,15 @@ fn test_client_classify_login_invalid_session_is_auth() {
 }
 
 #[test]
-fn test_client_classify_login_login_timeout_is_auth() {
-    // Arrange
+fn test_client_classify_login_login_timeout_is_network() {
+    // Arrange — a timeout is transient, not a rejected credential.
     let error = ApiError::LoginTimeout;
 
     // Act
     let failure = classify_login_error(&error);
 
     // Assert
-    assert_eq!(failure, LoginFailure::Auth);
+    assert_eq!(failure, LoginFailure::Network);
 }
 
 #[test]

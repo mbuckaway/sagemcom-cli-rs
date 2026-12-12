@@ -1,19 +1,19 @@
-# Runbook — live reboot acceptance test (OPERATOR ONLY)
+# Runbook — live reboot acceptance test (OPERATOR ONLY, optional drill)
 
 **Status:** specification, and a **hard prohibition on agents**. No agent — main session or
 subagent — may execute any part of this runbook that issues a reboot: not `client.reboot()`, not
 `sagemcom system reboot`, not `sagemcom daemon reboot`, not `POST /v1/reboot`. An agent may read this
 file, prepare commands, and review a transcript. That is all.
 
-**Decides:** whether the release candidate is allowed to be tagged. It is the only test that proves
-the modem accepts a reboot and recovers.
+**Decides:** nothing about a release. This is an optional operator drill that proves the modem
+accepts a reboot and recovers; it records no release state and no tag waits on it.
 
-**Applies to:** the repo owner/operator, on the machine with the live modem, once per release
-candidate. **Trigger:** run it only when every epic is complete and the operator is onsite at the
-modem; until then reboot testing is deferred and no agent runs any part of it.
+**Applies to:** the repo owner/operator, on the machine with the live modem, once per candidate when
+they want a live proof. **Trigger:** run it only when the operator is onsite at the modem; until
+then reboot testing is deferred and no agent runs any part of it.
 
 **Companions:** `docs/runbooks/release.md` (the release procedure), `docs/CI-AND-RELEASE.md` §8 (the
-gate this test arms), `docs/PARITY.md` §5.5 (the cutover row),
+drill description), `docs/PARITY.md` §5.5 (the cutover row),
 `scripts/operator/reboot-acceptance.sh` (the operator wrapper for §3–§6),
 `docs/PINS.md:42-47`, `AGENTS.md`.
 
@@ -32,8 +32,7 @@ a live modem. None of the current in-gate tests opens a connection to the real m
 capture proves the action shape only; it sends nothing.
 
 This test drops the link. It cannot run in CI, it cannot be automated, and it cannot be delegated.
-The release workflow cannot run it either; it only checks that the operator recorded it
-(`LIVE_ACCEPTANCE_SHA`).
+The release workflow cannot run it either, and nothing in the workflow waits for it.
 
 ---
 
@@ -44,15 +43,15 @@ The release workflow cannot run it either; it only checks that the operator reco
    the commands; the operator runs them.
 2. **Wait for the trigger.** Every epic must be complete and the operator must be onsite at the
    modem. Reboot testing is deferred until then; a partly-finished port is not a candidate.
-3. **Run it once per release candidate**, on the exact commit that will be tagged, **after** the
-   version-bump PR merges and **before** the tag. No merges between this test and the tag.
+3. **Run it on the exact commit you want to test**, ideally `origin/main` HEAD after the
+   version-bump PR merges. The tag does not depend on it.
 4. **Use a test/rotated password and a non-secret read target.** Never commit a real `auth-key`,
    `pass_hash`, session id, nonce or cookie (`PARITY.md` §5.7).
 5. **Do not retry the reboot request.** The connection drops by design. A retry can reboot twice; the
    library's `ConnectorOnly` policy exists precisely to not resend after the request was sent.
 6. **Have physical access.** If the modem does not come back within ~5 minutes, the recovery is a
    power-cycle by hand. Do not run this while you are remote from the device.
-7. **Record the result or the release is blocked.** There is no "probably fine".
+7. **Record the result either way.** There is no "probably fine".
 
 ---
 
@@ -107,8 +106,7 @@ cargo build --release --locked
 ./target/release/sagemcom --version
 ```
 
-Record `SHA` in the transcript. The release guard will compare `LIVE_ACCEPTANCE_SHA` to the tag's
-commit, so a test on any other commit is worthless.
+Record `SHA` in the transcript; a transcript that does not name its commit proves nothing.
 
 ---
 
@@ -166,7 +164,7 @@ TZ=UTC date -u +%Y-%m-%dT%H:%M:%SZ | tee "$OUT/back-time.txt"
 ```
 
 If the loop times out: power-cycle the modem by hand, wait for it, record the failure, and **stop**.
-The release is blocked. Do not tag and hope; a modem that needed a physical power-cycle is a finding.
+Do not record a failed drill as a pass; a modem that needed a physical power-cycle is a finding.
 
 ---
 
@@ -256,11 +254,7 @@ for the window or record the daemon-path reboot as blocked with the reason.
 
 ## 8. Record the evidence
 
-Set the release variable (non-secret, names the tested commit):
-
-```sh
-gh variable set LIVE_ACCEPTANCE_SHA --body "$SHA"
-```
+The transcript names the tested commit; there is no repository variable to set.
 
 The transcript template:
 
@@ -287,7 +281,7 @@ Redaction: keep key names, replace every value that matches the oracle's secret 
 `auth-key`, `pass_hash`, a session id, a nonce, or a cookie. A transcript is evidence, not a
 credential dump.
 
-Store the transcript with the release ticket and summarize it in the release notes. Do not commit a
+Store the transcript with the ticket; it records no release state. Do not commit a
 transcript that contains live credential material; if one accidentally does, rotate the credential,
 delete the file from history, and record the incident.
 
@@ -299,15 +293,15 @@ delete the file from history, and record the incident.
 |---|---|---|
 | Login fails before the reboot | credentials/config, not the reboot path | Fix and restart from §3 |
 | Reboot request errors before sending | the modem was unreachable; nothing happened | Fix reachability; restart from §3 |
-| Modem not back in ~5 min | a real recovery problem | Power-cycle by hand; record FAIL; block the release |
-| Back, but `RebootCount` unchanged and `UpTime` not reset | the firmware ignored the reboot | Record FAIL; the must-have is not proven; block the release |
-| Back, WAN down | the reboot worked but the uplink did not recover | Wait one more minute and re-check; if still down, record FAIL and block |
+| Modem not back in ~5 min | a real recovery problem | Power-cycle by hand; record FAIL |
+| Back, but `RebootCount` unchanged and `UpTime` not reset | the firmware ignored the reboot | Record FAIL; the must-have is not proven |
+| Back, WAN down | the reboot worked but the uplink did not recover | Wait one more minute and re-check; if still down, record FAIL |
 | Daemon returns 409 | the cap/cooldown did the right thing | Record it; do not raise the cap to force a pass |
 | Daemon returns 400 | missing `confirm` (a CLI bug) | Record FAIL for the daemon path; fix the CLI; re-run |
 | Anything unexpected | — | Record the literal line; do not improvise a second reboot |
 
-A failed acceptance is a legitimate outcome. The release is blocked, the finding is fixed on `main`,
-and the test runs again on the new candidate. What is forbidden is tagging anyway.
+A failed drill is a legitimate outcome. Record the finding, fix it on `main`, and re-run on the new
+commit if you need the proof.
 
 ---
 
@@ -323,14 +317,12 @@ and the test runs again on the new candidate. What is forbidden is tagging anywa
 - [ ] `RebootCount` incremented or `UpTime` reset; WAN up; site probe succeeds.
 - [ ] Daemon path exercised once: `sagemcom daemon reboot --yes` (202, or a recorded 409/400).
 - [ ] Transcript written, redacted, stored with the ticket.
-- [ ] `LIVE_ACCEPTANCE_SHA` set to the tested commit.
-- [ ] Result PASS. If FAIL, the release is blocked and the finding is recorded.
+- [ ] Result PASS. If FAIL, the finding is recorded and fixed on `main`.
 
 ---
 
 ## 11. Keeping this file true
 
-The sequence, the assertions and the variable name change in the same PR as
-`docs/CI-AND-RELEASE.md` §8 and `release.yml`'s `prepare` guard. The prohibition does not change: no
-agent executes this runbook, ever, and the only agent-runnable reboot evidence is a mock or a
-`--dry-run` shape.
+The sequence and the assertions change in the same PR as `docs/CI-AND-RELEASE.md` §8. The
+prohibition does not change: no agent executes this runbook, ever, and the only agent-runnable
+reboot evidence is a mock or a `--dry-run` shape.

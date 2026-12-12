@@ -407,6 +407,7 @@ fn cli_error_cases() -> Vec<(CliError, u8, &'static str)> {
             "validation",
         ),
         (daemon_response(409, DaemonKind::Busy, None), 4, "busy"),
+        (daemon_response(409, DaemonKind::Stuck, None), 4, "stuck"),
         (daemon_response(502, DaemonKind::Modem, None), 4, "modem"),
         (CliError::Daemon(DaemonError::Malformed), 4, "internal"),
         (

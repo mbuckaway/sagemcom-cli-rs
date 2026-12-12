@@ -23,8 +23,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{
-    ApiFailure, ControlError, ErrorType, RebootRequest, bind_with_home, error_body, peer_allowed,
-    post_check, post_reboot, post_stop, put_config,
+    ApiFailure, ControlError, ErrorType, RebootRequest, bind_with_home, error_body, get_status,
+    peer_allowed, post_check, post_reboot, post_stop, put_config, take_cycle_lock,
 };
 use crate::client::ModemClient;
 use crate::config::DaemonConfig;
@@ -769,6 +769,109 @@ async fn control_reboot_busy_409() {
     assert_eq!(failure.status(), StatusCode::CONFLICT);
     assert_eq!(failure.kind(), ErrorType::Busy);
     assert_eq!(reboot_count(&reboots), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_control_check_refused_while_stuck() {
+    // Arrange — the modem is inside a stuck cooldown.
+    let (capture, _guard) = capture_logs();
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+
+    // Act
+    let failure = post_check(State(Arc::clone(&shared)))
+        .await
+        .expect_err("a stuck modem refuses the check");
+
+    // Assert — a 409 stuck before any modem I/O, and no cycle ran.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Stuck);
+    assert_eq!(failure.field(), None);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"stuck","message":"the modem API is stuck; power-cycle it or wait for the stuck cooldown"}}"#
+    );
+    assert_eq!(reboot_count(&reboots), 0);
+    assert_eq!(shared.status_snapshot().last_check, None);
+    let text = capture.text();
+    assert!(
+        text.contains("reason=stuck"),
+        "the stuck refusal is logged: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_control_reboot_refused_while_stuck() {
+    // Arrange — the modem is inside a stuck cooldown.
+    let client = FakeClient::default();
+    let reboots = Arc::clone(&client.reboots);
+    let shared = shared(client, FakeProbes::up());
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+
+    // Act
+    let failure = post_reboot(
+        State(Arc::clone(&shared)),
+        Ok(Json(RebootRequest { confirm: true })),
+    )
+    .await
+    .expect_err("a stuck modem refuses the reboot");
+
+    // Assert — a 409 stuck and no call reached the modem.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Stuck);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"stuck","message":"the modem API is stuck; power-cycle it or wait for the stuck cooldown"}}"#
+    );
+    assert_eq!(reboot_count(&reboots), 0);
+    assert_eq!(shared.status_snapshot().last_reboot, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_control_take_cycle_lock_refused_after_a_quarantine_began() {
+    // Arrange — a cycle takes the lock, quarantines the modem and releases it
+    // while the control request is still waiting for its turn.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+    let guard = shared.cycle_lock().lock().await;
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+    drop(guard);
+
+    // Act — the post-lock check sees the quarantine that the early check
+    // could not see.
+    let failure = take_cycle_lock(&shared)
+        .expect_err("the post-lock check refuses a quarantine that began first");
+
+    // Assert — a 409 stuck before any modem I/O.
+    assert_eq!(failure.status(), StatusCode::CONFLICT);
+    assert_eq!(failure.kind(), ErrorType::Stuck);
+    assert_eq!(
+        failure.body(),
+        r#"{"error":{"type":"stuck","message":"the modem API is stuck; power-cycle it or wait for the stuck cooldown"}}"#
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_control_status_available_while_stuck() {
+    // Arrange — the modem is inside a stuck cooldown.
+    let shared = shared(FakeClient::default(), FakeProbes::up());
+    shared.mark_stuck(Duration::from_secs(3_600), 3);
+
+    // Act
+    let Json(body) = get_status(State(shared)).await;
+
+    // Assert — the status body stays available and carries no error envelope.
+    assert_eq!(body["version"], Value::from(env!("CARGO_PKG_VERSION")));
+    assert_eq!(body["wan_state"], Value::from("unknown"));
+    assert!(
+        body.get("uptime_secs").is_some(),
+        "the status keeps the uptime: {body}"
+    );
+    assert!(
+        body.get("error").is_none(),
+        "the status must not be an error envelope: {body}"
+    );
 }
 
 #[tokio::test]

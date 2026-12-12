@@ -361,6 +361,7 @@ fn daemon_error_kind_maps_the_vocabulary() {
         "busy",
         "cap",
         "modem",
+        "stuck",
         "internal",
         "forbidden",
     ];
@@ -379,6 +380,7 @@ fn daemon_error_kind_maps_the_vocabulary() {
             DaemonKind::Busy,
             DaemonKind::Cap,
             DaemonKind::Modem,
+            DaemonKind::Stuck,
             DaemonKind::Internal,
             DaemonKind::Forbidden,
         ]
@@ -393,6 +395,7 @@ fn daemon_error_kind_renders_the_vocabulary() {
         DaemonKind::Busy,
         DaemonKind::Cap,
         DaemonKind::Modem,
+        DaemonKind::Stuck,
         DaemonKind::Internal,
         DaemonKind::Forbidden,
     ];
@@ -408,6 +411,7 @@ fn daemon_error_kind_renders_the_vocabulary() {
             "busy",
             "cap",
             "modem",
+            "stuck",
             "internal",
             "forbidden"
         ]
@@ -512,6 +516,27 @@ fn daemon_response_error_wrong_shape_is_malformed() {
 
     // Assert
     assert_eq!(result, Err(DaemonError::Malformed));
+}
+
+#[test]
+fn daemon_response_error_stuck_is_not_internal() {
+    // Arrange — the daemon refuses a check while the modem is quarantined.
+    let body = br#"{"error":{"type":"stuck","message":"the modem API is stuck; power-cycle it or wait for the stuck cooldown"}}"#;
+
+    // Act
+    let result = decode_response(409, body);
+
+    // Assert — the kind stays `stuck`, not `internal`.
+    assert_eq!(
+        result,
+        Err(DaemonError::Response {
+            status: 409,
+            kind: DaemonKind::Stuck,
+            message: "the modem API is stuck; power-cycle it or wait for the stuck cooldown"
+                .to_owned(),
+            field: None,
+        })
+    );
 }
 
 #[test]

@@ -1,15 +1,19 @@
 ---
 title: "Figure 6 - Daemon policy state machine"
 ---
+%% The committed .svg/.png images predate the Stuck state; regenerate them from this source with
+%% the docs pipeline (mmdc) when it next renders. This source is authoritative.
 stateDiagram-v2
     [*] --> Healthy
     Healthy --> Counting: cycle failed
     Healthy --> Healthy: cycle ok
     Counting --> Counting: cycle failed, below threshold
     Counting --> Healthy: cycle ok, counter reset
-    Counting --> RebootDue: counter reaches failure_threshold
+    Counting --> RebootDue: counter reaches failure_threshold, modem off
+    Counting --> Stuck: counter reaches failure_threshold, API failure while TCP answers, cooldown > 0
     RebootDue --> CoolingDown: reboot issued, counter = 0
     RebootDue --> Capped: rolling 24h cap reached
+    Stuck --> Counting: cooldown elapsed, or cooldown = 0
     CoolingDown --> Healthy: cooldown elapsed
     CoolingDown --> CoolingDown: failures logged, not counted
     Capped --> Healthy: a reboot slot frees in 24h
@@ -17,6 +21,11 @@ stateDiagram-v2
     Counting --> LinkDown: no local link
     LinkDown --> Healthy: link returns, counter unchanged
     LinkDown --> LinkDown: still no local link
+    note right of Stuck
+        No probe, no connect and no
+        reboot for the cooldown
+        (six hours by default).
+    end note
     note right of Healthy
         SIGTERM or POST /v1/stop
         exits from any state.

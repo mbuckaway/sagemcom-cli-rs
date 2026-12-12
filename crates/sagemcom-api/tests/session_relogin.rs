@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use sagemcom_api::{
     ApiMode, Client, ClientConfig, EncryptionMethod, RandNonceSource, ReqwestTransport,
@@ -82,6 +83,7 @@ fn config(address: SocketAddr) -> ClientConfig {
         saltrouter_compat: false,
         authentication_method: EncryptionMethod::Sha512,
         api_mode: ApiMode::Legacy,
+        min_request_interval: Duration::ZERO,
     }
 }
 

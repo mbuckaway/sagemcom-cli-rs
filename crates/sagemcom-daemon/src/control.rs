@@ -584,21 +584,49 @@ async fn put_config(
     })))
 }
 
-/// Run one check cycle and return its report.
+/// Take the cycle lock, then refuse a quarantine that began while it waited.
 ///
-/// A cycle that another request already runs is a 409. A cycle that needs a
-/// re-login, or that a modem or WAN transport failure stopped, is a 502. A
-/// completed cycle returns 200 even when its report says the check failed.
-async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
-    tracing::info!("a manual check was requested");
-    let Ok(guard) = shared.cycle_lock().try_lock() else {
+/// Each handler checks [`Shared::is_stuck`] before the lock, so a cycle can
+/// finish and quarantine the modem in between. The check after the lock closes
+/// that window, and every stuck declaration is taken under the same lock.
+fn take_cycle_lock(shared: &Shared) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiFailure> {
+    let guard = shared.cycle_lock().try_lock().map_err(|_| {
         tracing::info!(
             outcome = %"refused",
             reason = %"busy",
+            "a control action was refused"
+        );
+        ApiFailure::Busy
+    })?;
+    if shared.is_stuck() {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"stuck",
+            "a control action was refused"
+        );
+        return Err(ApiFailure::Stuck);
+    }
+    Ok(guard)
+}
+
+/// Run one check cycle and return its report.
+///
+/// A stuck modem refuses the check with a 409 before any modem I/O, and the
+/// check repeats after the cycle lock is taken. A cycle that another request
+/// already runs is a 409. A cycle that needs a re-login, or that a modem or
+/// WAN transport failure stopped, is a 502. A completed cycle returns 200 even
+/// when its report says the check failed.
+async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, ApiFailure> {
+    tracing::info!("a manual check was requested");
+    if shared.is_stuck() {
+        tracing::info!(
+            outcome = %"refused",
+            reason = %"stuck",
             "the manual check was refused"
         );
-        return Err(ApiFailure::Busy);
-    };
+        return Err(ApiFailure::Stuck);
+    }
+    let guard = take_cycle_lock(&shared)?;
     let run = shared.run_cycle(CycleOrigin::Manual).await;
     drop(guard);
     let ok = run.report.as_ref().is_some_and(|report| report.ok);
@@ -621,10 +649,12 @@ async fn post_check(State(shared): State<Arc<Shared>>) -> Result<Json<Value>, Ap
 
 /// Reboot the modem after an explicit confirmation.
 ///
-/// The body must be exactly `{"confirm": true}`. A running cycle makes the
-/// request 409 `busy`, and a reached rolling cap makes it 409 `cap` before any
-/// call. On an allowed call the attempt is recorded before the modem call, so
-/// a failed request is never retried (`DESIGN.md` §10.2-§10.3, §11.2).
+/// The body must be exactly `{"confirm": true}`. A stuck modem refuses the
+/// request with a 409 before any modem I/O, and the refusal repeats after the
+/// cycle lock is taken. A running cycle makes the request 409 `busy`, and a
+/// reached rolling cap makes it 409 `cap` before any call. On an allowed call
+/// the attempt is recorded before the modem call, so a failed request is never
+/// retried (`DESIGN.md` §10.2-§10.3, §11.2).
 async fn post_reboot(
     State(shared): State<Arc<Shared>>,
     body: Result<Json<RebootRequest>, JsonRejection>,
@@ -641,14 +671,15 @@ async fn post_reboot(
             Some("confirm"),
         ));
     }
-    let Ok(_guard) = shared.cycle_lock().try_lock() else {
+    if shared.is_stuck() {
         tracing::info!(
             outcome = %"refused",
-            reason = %"busy",
+            reason = %"stuck",
             "the manual reboot was refused"
         );
-        return Err(ApiFailure::Busy);
-    };
+        return Err(ApiFailure::Stuck);
+    }
+    let _guard = take_cycle_lock(&shared)?;
     let values = policy_config(&shared.config());
     let now = Instant::now();
     let allowed = shared.policy().request_manual(now, &values);
@@ -793,6 +824,8 @@ enum ApiFailure {
     Busy,
     /// Report the reboot cap.
     Cap,
+    /// Report a modem that is quarantined as stuck.
+    Stuck,
     /// Report a modem failure.
     Modem(String),
     /// Report an unexpected daemon failure.
@@ -822,7 +855,7 @@ impl ApiFailure {
     const fn status(&self) -> StatusCode {
         match self {
             Self::Validation { .. } => StatusCode::BAD_REQUEST,
-            Self::Busy | Self::Cap => StatusCode::CONFLICT,
+            Self::Busy | Self::Cap | Self::Stuck => StatusCode::CONFLICT,
             Self::Modem(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -834,6 +867,7 @@ impl ApiFailure {
             Self::Validation { .. } => ErrorType::Validation,
             Self::Busy => ErrorType::Busy,
             Self::Cap => ErrorType::Cap,
+            Self::Stuck => ErrorType::Stuck,
             Self::Modem(_) => ErrorType::Modem,
             Self::Internal(_) => ErrorType::Internal,
         }
@@ -844,6 +878,7 @@ impl ApiFailure {
         match self {
             Self::Busy => "a cycle is already running",
             Self::Cap => "the rolling reboot cap is reached",
+            Self::Stuck => "the modem API is stuck; power-cycle it or wait for the stuck cooldown",
             Self::Validation { message, .. } | Self::Modem(message) | Self::Internal(message) => {
                 message
             }
@@ -854,7 +889,7 @@ impl ApiFailure {
     fn field(&self) -> Option<&str> {
         match self {
             Self::Validation { field, .. } => field.as_deref(),
-            Self::Busy | Self::Cap | Self::Modem(_) | Self::Internal(_) => None,
+            Self::Busy | Self::Cap | Self::Stuck | Self::Modem(_) | Self::Internal(_) => None,
         }
     }
 
@@ -893,6 +928,8 @@ enum ErrorType {
     Busy,
     /// Report the reboot cap.
     Cap,
+    /// Report a modem that is quarantined as stuck.
+    Stuck,
     /// Report a modem failure.
     Modem,
     /// Report an unexpected daemon failure.
@@ -908,6 +945,7 @@ impl ErrorType {
             Self::Validation => "validation",
             Self::Busy => "busy",
             Self::Cap => "cap",
+            Self::Stuck => "stuck",
             Self::Modem => "modem",
             Self::Internal => "internal",
             Self::Forbidden => "forbidden",

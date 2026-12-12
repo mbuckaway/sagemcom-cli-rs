@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use secrecy::ExposeSecret;
 
 use super::{
-    ConfigError, ConfigPatch, ControlPatch, DEFAULT_SCHEDULED_REBOOT_SECS, DaemonConfig, InitError,
-    LoadedConfig, MAX_SCHEDULED_REBOOT_SECS, Platform, SecretError, changed_fields,
-    default_config_path, default_env_file, default_socket_path, init_config, load_config,
-    load_secret, parse_patch, persist, resolve_config_path, template, update_from_patch,
+    ConfigError, ConfigPatch, ControlPatch, DEFAULT_API_MIN_INTERVAL_MS,
+    DEFAULT_SCHEDULED_REBOOT_SECS, DaemonConfig, InitError, LoadedConfig, MAX_API_MIN_INTERVAL_MS,
+    MAX_SCHEDULED_REBOOT_SECS, MAX_STUCK_COOLDOWN_SECS, Platform, STUCK_COOLDOWN_DEFAULT_SECS,
+    SecretError, changed_fields, default_config_path, default_env_file, default_socket_path,
+    init_config, load_config, load_secret, parse_patch, persist, resolve_config_path, template,
+    update_from_patch,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -283,6 +285,294 @@ fn test_config_cooldown_nonnegative_accepts_zero() -> Result<(), Box<dyn Error>>
     // Assert
     assert_eq!(result, Ok(()));
     Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_defaults_to_500() {
+    // Arrange and act
+    let config = DaemonConfig::default();
+
+    // Assert — the API-wide limiter is on at 500 ms unless the operator sets it.
+    assert_eq!(config.daemon.api_min_interval_ms, 500);
+    assert_eq!(DEFAULT_API_MIN_INTERVAL_MS, 500);
+}
+
+#[test]
+fn test_config_stuck_cooldown_defaults_to_six_hours() {
+    // Arrange and act
+    let config = DaemonConfig::default();
+
+    // Assert — a stuck modem is quarantined for six hours unless the operator sets it.
+    assert_eq!(config.daemon.stuck_modem_cooldown_secs, 21_600);
+    assert_eq!(STUCK_COOLDOWN_DEFAULT_SECS, 21_600);
+}
+
+#[test]
+fn test_config_api_min_interval_rejects_negative() -> Result<(), Box<dyn Error>> {
+    // Arrange — a negative interval that would overflow the conversion.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.api_min_interval_ms = -1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.api_min_interval_ms",
+            "must be in 0..=86400000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_rejects_above_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — one millisecond past the one-day ceiling.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.api_min_interval_ms = MAX_API_MIN_INTERVAL_MS + 1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.api_min_interval_ms",
+            "must be in 0..=86400000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_accepts_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange — zero disables the limiter.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.api_min_interval_ms = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_accepts_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — the longest interval that the schema allows.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.api_min_interval_ms = MAX_API_MIN_INTERVAL_MS;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_stuck_cooldown_rejects_negative() -> Result<(), Box<dyn Error>> {
+    // Arrange — a negative cooldown that would move the deadline backwards.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.stuck_modem_cooldown_secs = -1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.stuck_modem_cooldown_secs",
+            "must be in 0..=2592000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_stuck_cooldown_rejects_above_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — one second past the 30-day ceiling.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.stuck_modem_cooldown_secs = MAX_STUCK_COOLDOWN_SECS + 1;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(invalid(
+            "daemon.stuck_modem_cooldown_secs",
+            "must be in 0..=2592000"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_stuck_cooldown_accepts_zero() -> Result<(), Box<dyn Error>> {
+    // Arrange — zero disables the quarantine.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.stuck_modem_cooldown_secs = 0;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_stuck_cooldown_accepts_max() -> Result<(), Box<dyn Error>> {
+    // Arrange — the longest cooldown that the schema allows.
+    let dir = TempDir::new()?;
+    let mut config = valid_config(dir.path());
+    config.daemon.stuck_modem_cooldown_secs = MAX_STUCK_COOLDOWN_SECS;
+
+    // Act
+    let result = config.validate();
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_patch_applies() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that disables the limiter.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"api_min_interval_ms": 0}}))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — only the interval moved, and the pacer that is baked into the
+    // client at startup needs a restart.
+    assert_eq!(update.config.daemon.api_min_interval_ms, 0);
+    assert_eq!(
+        update.config.daemon.interval_secs,
+        current.daemon.interval_secs
+    );
+    assert!(update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_same_value_needs_no_restart() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that repeats the current pacing value.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({
+        "daemon": {"api_min_interval_ms": current.daemon.api_min_interval_ms}
+    }))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — nothing moved, so no restart is requested.
+    assert_eq!(
+        update.config.daemon.api_min_interval_ms,
+        current.daemon.api_min_interval_ms
+    );
+    assert!(!update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_stuck_cooldown_patch_applies() -> Result<(), Box<dyn Error>> {
+    // Arrange — a patch that disables the quarantine.
+    let dir = TempDir::new()?;
+    let current = valid_config(dir.path());
+    let patch = parse_patch(&json!({"daemon": {"stuck_modem_cooldown_secs": 0}}))?;
+
+    // Act
+    let update = update_from_patch(&current, &patch)?;
+
+    // Assert — only the cooldown moved.
+    assert_eq!(update.config.daemon.stuck_modem_cooldown_secs, 0);
+    assert_eq!(
+        update.config.daemon.reboot_cooldown_secs,
+        current.daemon.reboot_cooldown_secs
+    );
+    assert!(!update.restart_required);
+    Ok(())
+}
+
+#[test]
+fn test_config_api_min_interval_template_has_commented_key() {
+    // Arrange
+    let config = DaemonConfig::default();
+
+    // Act
+    let text = template(&config);
+    let parsed = toml::from_str::<DaemonConfig>(&text).expect("the template parses");
+
+    // Assert — the documented comment and key round-trip to the default.
+    assert!(text.contains(
+        "# Space each modem API request by at least this many milliseconds; 0 disables the limit."
+    ));
+    assert!(text.contains("api_min_interval_ms = 500"));
+    assert_eq!(parsed, config);
+}
+
+#[test]
+fn test_config_stuck_cooldown_template_has_commented_key() {
+    // Arrange
+    let config = DaemonConfig::default();
+
+    // Act
+    let text = template(&config);
+    let parsed = toml::from_str::<DaemonConfig>(&text).expect("the template parses");
+
+    // Assert — the documented comment and key round-trip to the default.
+    assert!(text.contains(
+        "# Wait this many seconds before retrying a stuck modem API; 0 disables the quarantine."
+    ));
+    assert!(text.contains("stuck_modem_cooldown_secs = 21600"));
+    assert_eq!(parsed, config);
+}
+
+#[test]
+fn test_config_changed_fields_names_api_min_interval() {
+    // Arrange — one update that moves only the API interval.
+    let base = DaemonConfig::default();
+    let mut updated = base.clone();
+    updated.daemon.api_min_interval_ms = 0;
+
+    // Act
+    let fields = changed_fields(&base, &updated);
+
+    // Assert
+    assert_eq!(fields, vec!["daemon.api_min_interval_ms"]);
+}
+
+#[test]
+fn test_config_changed_fields_names_stuck_cooldown() {
+    // Arrange — one update that moves only the stuck cooldown.
+    let base = DaemonConfig::default();
+    let mut updated = base.clone();
+    updated.daemon.stuck_modem_cooldown_secs = 0;
+
+    // Act
+    let fields = changed_fields(&base, &updated);
+
+    // Assert
+    assert_eq!(fields, vec!["daemon.stuck_modem_cooldown_secs"]);
 }
 
 #[test]

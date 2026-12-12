@@ -11,16 +11,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
-use sagemcom_api::{ApiError, BoxFuture, WanStats, WanStatus};
+use sagemcom_api::{ApiError, BoxFuture, DEFAULT_MIN_REQUEST_INTERVAL, WanStats, WanStatus};
 use secrecy::ExposeSecret;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{
-    Daemon, LOGOUT_TIMEOUT, PreparedOutcome, SHUTDOWN_DEADLINE, client_config, interval_from,
-    log_startup, next_deadline, prepare, relogin, resolve_log_file, run_with_control_plane,
-    shutdown_reason, shutdown_request,
+    Daemon, LOGOUT_TIMEOUT, PreparedOutcome, ReloginOutcome, SHUTDOWN_DEADLINE, client_config,
+    interval_from, log_startup, next_deadline, prepare, relogin, resolve_log_file,
+    run_with_control_plane, shutdown_reason, shutdown_request,
 };
 use crate::cli::{Cli, ExitStatus, RunContext};
 use crate::client::ModemClient;
@@ -41,6 +41,8 @@ struct Record {
     wan_calls: u32,
     /// Count the `reboot` calls.
     reboots: u32,
+    /// Hold the instant of each `wan_status` call, in call order.
+    wan_times: Vec<Instant>,
 }
 
 /// Script one response of the recording client.
@@ -120,6 +122,7 @@ impl ModemClient for RecordingClient {
             {
                 let mut record = self.record.lock().expect("the record lock is not poisoned");
                 record.wan_calls += 1;
+                record.wan_times.push(Instant::now());
             }
             resolve(self.wan_scripts.pop_front(), Ok(wan_up())).await
         })
@@ -304,6 +307,58 @@ fn script_auth_failure(client: &mut RecordingClient) {
         ))));
 }
 
+/// Script one timed-out login on the WAN call and a connection error on the
+/// re-login that follows.
+fn script_network_relogin_failure(client: &mut RecordingClient) {
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::LoginTimeout)));
+    client
+        .login_scripts
+        .push_back(Script::Return(Err(ApiError::Connection(
+            "refused".to_owned(),
+        ))));
+}
+
+/// Script one expired session and a lockout reply on the re-login that follows.
+///
+/// A lockout is a non-transport class, so it must not feed the stuck counter.
+fn script_unreachable_relogin_failure(client: &mut RecordingClient) {
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::InvalidSession(
+            "gone".to_owned(),
+        ))));
+    client
+        .login_scripts
+        .push_back(Script::Return(Err(ApiError::LoginRetry(
+            "locked".to_owned(),
+        ))));
+}
+
+/// Script `count` consecutive WAN timeouts.
+fn script_wan_timeouts(client: &mut RecordingClient, count: usize) {
+    for _ in 0..count {
+        client
+            .wan_scripts
+            .push_back(Script::Return(Err(ApiError::Timeout)));
+    }
+}
+
+/// Script one invalid session and one unreachable re-login.
+fn script_stuck_relogin_failure(client: &mut RecordingClient) {
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::InvalidSession(
+            "gone".to_owned(),
+        ))));
+    client
+        .login_scripts
+        .push_back(Script::Return(Err(ApiError::Connection(
+            "refused".to_owned(),
+        ))));
+}
+
 /// Return the counters that one record holds.
 fn counts(record: &Mutex<Record>) -> (u32, u32, u32, u32) {
     let record = record.lock().expect("the record lock is not poisoned");
@@ -313,6 +368,15 @@ fn counts(record: &Mutex<Record>) -> (u32, u32, u32, u32) {
         record.wan_calls,
         record.reboots,
     )
+}
+
+/// Return the instants of the WAN calls that one record saw.
+fn wan_times(record: &Mutex<Record>) -> Vec<Instant> {
+    record
+        .lock()
+        .expect("the record lock is not poisoned")
+        .wan_times
+        .clone()
 }
 
 #[tokio::test]
@@ -335,44 +399,77 @@ async fn test_daemon_login_auth_error_exits_three() {
     assert_eq!(counts(&record), (1, 0, 0, 0));
 }
 
-#[tokio::test]
-async fn test_daemon_login_network_error_exits_five() {
-    // Arrange
+#[tokio::test(start_paused = true)]
+async fn test_daemon_login_network_error_keeps_running() {
+    // Arrange — the startup login cannot reach the modem.
     let (mut client, record) = recording();
     client
         .login_scripts
         .push_back(Script::Return(Err(ApiError::Connection(
             "refused".to_owned(),
         ))));
+    let (shutdown, daemon) = shutdown_pair();
 
-    // Act
-    let status = Daemon::new(client, FakeProbes::up(), config(), closed_shutdown())
-        .run()
-        .await;
+    // Act — two cycles run before the shutdown trigger fires.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
 
-    // Assert
-    assert_eq!(status, ExitStatus::Network);
-    assert_eq!(counts(&record), (1, 0, 0, 0));
+    // Assert — it kept running, read the WAN status twice and logged out.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (1, 1, 2, 0));
 }
 
-#[tokio::test]
-async fn test_daemon_login_protocol_error_exits_five() {
-    // Arrange
+#[tokio::test(start_paused = true)]
+async fn test_daemon_login_protocol_error_keeps_running() {
+    // Arrange — the startup login gets a reply it cannot decode.
     let (mut client, record) = recording();
     client
         .login_scripts
         .push_back(Script::Return(Err(ApiError::Protocol(
             "undecodable reply".to_owned(),
         ))));
+    let (shutdown, daemon) = shutdown_pair();
 
-    // Act
-    let status = Daemon::new(client, FakeProbes::up(), config(), closed_shutdown())
-        .run()
-        .await;
+    // Act — two cycles run before the shutdown trigger fires.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
 
-    // Assert
-    assert_eq!(status, ExitStatus::Network);
-    assert_eq!(counts(&record), (1, 0, 0, 0));
+    // Assert — it kept running, read the WAN status twice and logged out.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (1, 1, 2, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_login_timeout_keeps_running() {
+    // Arrange — the startup login times out, which is transient.
+    let (mut client, record) = recording();
+    client
+        .login_scripts
+        .push_back(Script::Return(Err(ApiError::LoginTimeout)));
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act — two cycles run before the shutdown trigger fires.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config(), daemon),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — it kept running, read the WAN status twice and logged out.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (1, 1, 2, 0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -470,6 +567,259 @@ async fn test_daemon_three_relogin_failures_exit_three() {
     // Assert
     assert_eq!(status, ExitStatus::Authentication);
     assert_eq!(counts(&record), (4, 1, 3, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_network_relogin_never_exits() {
+    // Arrange — a successful startup login, then five cycles whose re-login
+    // cannot reach the modem. A WAN login timeout is a re-login trigger.
+    let (mut client, record) = recording();
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    script_network_relogin_failure(&mut client);
+    script_network_relogin_failure(&mut client);
+    script_network_relogin_failure(&mut client);
+    script_network_relogin_failure(&mut client);
+    script_network_relogin_failure(&mut client);
+    let mut config = config();
+    config.daemon.stuck_modem_cooldown_secs = 0;
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act — more than three network re-login failures, then the trigger fires.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config, daemon),
+        shutdown,
+        4_500,
+    )
+    .await
+    .expect("more than three network re-logins must keep the daemon up");
+
+    // Assert — the daemon is still alive at the trigger.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (6, 1, 5, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_stuck_quarantine_lasts_the_configured_cooldown() {
+    // Arrange — the modem answers its TCP probe, but every WAN call times out.
+    let (capture, _guard) = capture_logs();
+    let (mut client, record) = recording();
+    script_wan_timeouts(&mut client, 6);
+    let mut config = config();
+    config.daemon.failure_threshold = 5;
+    config.daemon.stuck_modem_cooldown_secs = 21_600;
+    config.daemon.reboot_cooldown_secs = 0;
+    let (shutdown, daemon) = shutdown_pair();
+    let start = Instant::now();
+
+    // Act — five failing cycles quarantine the modem for six hours.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config, daemon),
+        shutdown,
+        21_606_000,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — no reboot, no call before the cooldown ends and exactly one
+    // attempt after it.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record).3, 0);
+    let times = wan_times(&record);
+    assert_eq!(times.len(), 6, "one attempt per cooldown");
+    // The first five attempts run on consecutive one-second ticks. The fifth
+    // marks the modem stuck at t = 4 s, so the sixth attempt runs exactly at
+    // the cooldown boundary, 21 600 s later.
+    let offsets = times.iter().map(|time| *time - start).collect::<Vec<_>>();
+    assert_eq!(
+        offsets,
+        vec![
+            Duration::ZERO,
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            Duration::from_secs(4),
+            Duration::from_secs(21_604),
+        ],
+        "the attempts must run on the scheduled ticks and the cooldown boundary"
+    );
+    let text = capture.text();
+    assert!(
+        text.contains("the modem API is stuck"),
+        "the stuck declaration is logged: {text}"
+    );
+    assert!(text.contains("failures=5"), "the count: {text}");
+    assert!(text.contains("threshold=5"), "the threshold: {text}");
+    assert!(text.contains("stuck_secs=21600"), "the cooldown: {text}");
+    assert!(text.contains("resume_after="), "the resume time: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_stuck_cooldown_zero_disables_quarantine() {
+    // Arrange — a zero cooldown keeps the pre-existing reboot ladder.
+    let (capture, _guard) = capture_logs();
+    let (mut client, record) = recording();
+    script_wan_timeouts(&mut client, 3);
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 0;
+    config.daemon.reboot_cooldown_secs = 0;
+    let (shutdown, daemon) = shutdown_pair();
+
+    // Act — two failing cycles reach the threshold each time.
+    let status = run_for(
+        Daemon::new(client, FakeProbes::up(), config, daemon),
+        shutdown,
+        1_500,
+    )
+    .await
+    .expect("the daemon must stay up until the trigger");
+
+    // Assert — the threshold reboot attempt still runs and nothing quarantines.
+    assert_eq!(status, ExitStatus::Success);
+    let (_, _, wan_calls, reboots) = counts(&record);
+    assert_eq!((wan_calls, reboots), (2, 2));
+    let text = capture.text();
+    assert!(
+        !text.contains("the modem API is stuck"),
+        "a disabled quarantine logs no stuck line: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_stuck_from_failed_relogin() {
+    // Arrange — the WAN call reports an invalid session and every re-login
+    // cannot reach the modem.
+    let (capture, _guard) = capture_logs();
+    let (mut client, record) = recording();
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    script_stuck_relogin_failure(&mut client);
+    script_stuck_relogin_failure(&mut client);
+    script_stuck_relogin_failure(&mut client);
+    let mut config = config();
+    config.daemon.failure_threshold = 3;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    let (shutdown, daemon) = shutdown_pair();
+    let daemon = Daemon::new(client, FakeProbes::up(), config, daemon);
+    let shared = daemon.shared();
+
+    // Act — three failed re-logins quarantine the modem.
+    let status = run_for(daemon, shutdown, 4_500)
+        .await
+        .expect("the daemon must stay up until the trigger");
+
+    // Assert — the API failures reached the threshold, with no reboot, and the
+    // shutdown skipped the logout because the modem is stuck.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (4, 0, 3, 0));
+    assert_eq!(shared.api_failures(), 3);
+    assert!(shared.stuck_until().is_some(), "the modem is quarantined");
+    let text = capture.text();
+    assert!(
+        text.contains("the modem API is stuck"),
+        "the stuck declaration is logged: {text}"
+    );
+    assert!(text.contains("failures=3"), "the count: {text}");
+    assert!(
+        text.contains("the logout is skipped"),
+        "the stuck shutdown skips the logout: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_relogin_success_resets_the_stuck_counter() {
+    // Arrange — one failed re-login, then a successful one.
+    let (mut client, record) = recording();
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::InvalidSession(
+            "gone".to_owned(),
+        ))));
+    client
+        .login_scripts
+        .push_back(Script::Return(Err(ApiError::Connection(
+            "refused".to_owned(),
+        ))));
+    client
+        .wan_scripts
+        .push_back(Script::Return(Err(ApiError::InvalidSession(
+            "gone".to_owned(),
+        ))));
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    let mut config = config();
+    config.daemon.failure_threshold = 3;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    let (shutdown, daemon) = shutdown_pair();
+    let daemon = Daemon::new(client, FakeProbes::up(), config, daemon);
+    let shared = daemon.shared();
+
+    // Act — two cycles need a re-login; the second one succeeds.
+    let status = run_for(daemon, shutdown, 1_500)
+        .await
+        .expect("the daemon must stay up until the trigger");
+
+    // Assert — the success cleared the count and avoided the quarantine.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (3, 1, 2, 0));
+    assert_eq!(shared.api_failures(), 0);
+    assert_eq!(shared.stuck_until(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_unreachable_relogin_does_not_quarantine() {
+    // Arrange — a successful startup login, then two cycles whose re-login
+    // answers with a lockout. A lockout is not a transport class, so it must
+    // not feed the stuck counter even at a threshold of one.
+    let (capture, _guard) = capture_logs();
+    let (mut client, _record) = recording();
+    client.login_scripts.push_back(Script::Return(Ok(())));
+    script_unreachable_relogin_failure(&mut client);
+    script_unreachable_relogin_failure(&mut client);
+    let mut config = config();
+    config.daemon.failure_threshold = 1;
+    config.daemon.stuck_modem_cooldown_secs = 3_600;
+    let (shutdown, daemon) = shutdown_pair();
+    let daemon = Daemon::new(client, FakeProbes::up(), config, daemon);
+    let shared = daemon.shared();
+
+    // Act — two lockouts reach the re-login path.
+    let status = run_for(daemon, shutdown, 2_500)
+        .await
+        .expect("the daemon must stay up until the trigger");
+
+    // Assert — the daemon kept running and nothing was quarantined.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(shared.api_failures(), 0);
+    assert_eq!(shared.stuck_until(), None);
+    let text = capture.text();
+    assert!(
+        !text.contains("the modem API is stuck"),
+        "a non-transport re-login must not quarantine: {text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_shutdown_while_stuck_skips_logout() {
+    // Arrange — a modem that is already quarantined when the daemon starts.
+    let (capture, _guard) = capture_logs();
+    let (client, record) = recording();
+    let (shutdown, daemon) = shutdown_pair();
+    let daemon = Daemon::new(client, FakeProbes::up(), config(), daemon);
+    daemon.shared().mark_stuck(Duration::from_secs(3_600), 3);
+
+    // Act — the trigger fires during the cooldown.
+    let status = run_for(daemon, shutdown, 100)
+        .await
+        .expect("the shutdown trigger must fire");
+
+    // Assert — the daemon did not open a session to the stuck modem.
+    assert_eq!(status, ExitStatus::Success);
+    assert_eq!(counts(&record), (1, 0, 0, 0));
+    let text = capture.text();
+    assert!(
+        text.contains("the logout is skipped"),
+        "the skipped logout is logged: {text}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -723,6 +1073,45 @@ fn test_daemon_tick_interval_negative_uses_one_second() {
 }
 
 #[test]
+fn test_daemon_client_config_maps_api_min_interval() {
+    // Arrange
+    let mut config = config();
+    config.daemon.api_min_interval_ms = 750;
+
+    // Act
+    let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
+
+    // Assert
+    assert_eq!(settings.min_request_interval, Duration::from_millis(750));
+}
+
+#[test]
+fn test_daemon_client_config_maps_zero_api_min_interval() {
+    // Arrange
+    let mut config = config();
+    config.daemon.api_min_interval_ms = 0;
+
+    // Act
+    let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
+
+    // Assert — zero disables the API-wide limiter.
+    assert_eq!(settings.min_request_interval, Duration::ZERO);
+}
+
+#[test]
+fn test_daemon_client_config_negative_api_min_interval_uses_the_api_default() {
+    // Arrange — an unvalidated configuration holds a negative millisecond value.
+    let mut config = config();
+    config.daemon.api_min_interval_ms = -1;
+
+    // Act
+    let settings = client_config(&config, "unused"); // gitleaks:allow - test-only fake credential
+
+    // Assert — the conversion falls back to the API default.
+    assert_eq!(settings.min_request_interval, DEFAULT_MIN_REQUEST_INTERVAL);
+}
+
+#[test]
 fn test_daemon_login_never_logs_password() {
     // Arrange
     let (capture, _guard) = capture_logs();
@@ -878,10 +1267,11 @@ async fn test_daemon_relogin_logs_succeeded() {
     let mut failures = 2;
 
     // Act
-    let limit = relogin(&shared, &mut failures).await;
+    let outcome = relogin(&shared, &mut failures).await;
 
-    // Assert — a successful re-login resets the counter and is logged.
-    assert!(!limit);
+    // Assert — a successful re-login reports `LoggedIn`, resets the counter
+    // and is logged.
+    assert_eq!(outcome, ReloginOutcome::LoggedIn);
     assert_eq!(failures, 0);
     let text = capture.text();
     assert!(

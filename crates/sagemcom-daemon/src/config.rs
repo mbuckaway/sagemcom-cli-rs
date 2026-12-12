@@ -39,6 +39,10 @@ pub const DEFAULT_REBOOT_COOLDOWN_SECS: i64 = 1800;
 pub const DEFAULT_MAX_REBOOTS_PER_RUN: i64 = 12;
 /// Set the default periodic-reboot interval; `0` disables it (`DESIGN.md` §10.1).
 pub const DEFAULT_SCHEDULED_REBOOT_SECS: i64 = 0;
+/// Set the default minimum milliseconds between two modem API requests.
+pub const DEFAULT_API_MIN_INTERVAL_MS: i64 = 500;
+/// Set the default stuck-modem cooldown in seconds, six hours.
+pub const STUCK_COOLDOWN_DEFAULT_SECS: i64 = 21_600;
 /// Select the first usable interface (`DESIGN.md` §10.4).
 pub const AUTO_INTERFACE: &str = "auto";
 /// Set the default modem port (`DESIGN.md` §10.1).
@@ -60,6 +64,10 @@ const MAX_SITE_URL_LEN: usize = 2_048;
 const MAX_INTERVAL_SECS: i64 = 86_400;
 /// Set the longest periodic-reboot interval in seconds, 30 days (`DESIGN.md` §10.1).
 const MAX_SCHEDULED_REBOOT_SECS: i64 = 2_592_000;
+/// Set the longest modem API request interval in milliseconds, one day.
+const MAX_API_MIN_INTERVAL_MS: i64 = 86_400_000;
+/// Set the longest stuck-modem cooldown in seconds, 30 days.
+const MAX_STUCK_COOLDOWN_SECS: i64 = 2_592_000;
 
 /// Set the longest socket path that a Unix-domain address can hold on Linux.
 #[cfg(target_os = "linux")]
@@ -77,9 +85,11 @@ pub(crate) const MAX_SOCKET_PATH: usize = 103;
 const FALLBACK_SOCKET_PATH: &str = "/tmp/sagemcom-daemon.sock";
 
 const FIELD_INTERVAL: &str = "daemon.interval_secs";
+const FIELD_API_MIN_INTERVAL: &str = "daemon.api_min_interval_ms";
 const FIELD_PROBE_TIMEOUT: &str = "daemon.probe_timeout_secs";
 const FIELD_THRESHOLD: &str = "daemon.failure_threshold";
 const FIELD_COOLDOWN: &str = "daemon.reboot_cooldown_secs";
+const FIELD_STUCK_COOLDOWN: &str = "daemon.stuck_modem_cooldown_secs";
 const FIELD_CAP: &str = "daemon.max_reboots_per_run";
 const FIELD_SCHEDULED: &str = "daemon.scheduled_reboot_secs";
 const FIELD_SCHEDULED_WEEKDAY: &str = "daemon.scheduled_reboot_weekday";
@@ -120,12 +130,16 @@ pub struct DaemonConfig {
 pub struct DaemonSection {
     /// Set the seconds between two checks.
     pub interval_secs: i64,
+    /// Set the minimum milliseconds between two modem API requests; `0` disables the limit.
+    pub api_min_interval_ms: i64,
     /// Set the seconds a probe may take before it fails.
     pub probe_timeout_secs: i64,
     /// Set the consecutive failed cycles that trigger a reboot.
     pub failure_threshold: i64,
     /// Set the seconds after a reboot that suppress another one.
     pub reboot_cooldown_secs: i64,
+    /// Set the seconds that a stuck modem is quarantined; `0` disables the quarantine.
+    pub stuck_modem_cooldown_secs: i64,
     /// Set the reboot cap for one daemon run.
     pub max_reboots_per_run: i64,
     /// Set the seconds between periodic reboots; `0` disables them.
@@ -189,9 +203,11 @@ pub(crate) struct ConfigPatch {
 #[serde(default, deny_unknown_fields)]
 struct DaemonPatch {
     interval_secs: Option<i64>,
+    api_min_interval_ms: Option<i64>,
     probe_timeout_secs: Option<i64>,
     failure_threshold: Option<i64>,
     reboot_cooldown_secs: Option<i64>,
+    stuck_modem_cooldown_secs: Option<i64>,
     max_reboots_per_run: Option<i64>,
     scheduled_reboot_secs: Option<i64>,
     scheduled_reboot_weekday: Option<String>,
@@ -266,7 +282,8 @@ impl PatchError {
 pub(crate) struct ConfigUpdate {
     /// Hold the merged and validated configuration.
     pub(crate) config: DaemonConfig,
-    /// Report whether the patch named `control.socket_path`.
+    /// Report whether the patch named `control.socket_path` or changed
+    /// `daemon.api_min_interval_ms`, both of which are baked in at startup.
     pub(crate) restart_required: bool,
 }
 
@@ -373,9 +390,11 @@ impl Default for DaemonSection {
     fn default() -> Self {
         Self {
             interval_secs: DEFAULT_INTERVAL_SECS,
+            api_min_interval_ms: DEFAULT_API_MIN_INTERVAL_MS,
             probe_timeout_secs: DEFAULT_PROBE_TIMEOUT_SECS,
             failure_threshold: DEFAULT_FAILURE_THRESHOLD,
             reboot_cooldown_secs: DEFAULT_REBOOT_COOLDOWN_SECS,
+            stuck_modem_cooldown_secs: STUCK_COOLDOWN_DEFAULT_SECS,
             max_reboots_per_run: DEFAULT_MAX_REBOOTS_PER_RUN,
             scheduled_reboot_secs: DEFAULT_SCHEDULED_REBOOT_SECS,
             scheduled_reboot_weekday: String::new(),
@@ -516,9 +535,11 @@ impl DaemonConfig {
 impl DaemonSection {
     fn validate(&self) -> Result<(), ConfigError> {
         require_interval(FIELD_INTERVAL, self.interval_secs)?;
+        require_api_min_interval(FIELD_API_MIN_INTERVAL, self.api_min_interval_ms)?;
         require_positive(FIELD_PROBE_TIMEOUT, self.probe_timeout_secs)?;
         require_positive(FIELD_THRESHOLD, self.failure_threshold)?;
         require_non_negative(FIELD_COOLDOWN, self.reboot_cooldown_secs)?;
+        require_stuck_cooldown(FIELD_STUCK_COOLDOWN, self.stuck_modem_cooldown_secs)?;
         require_positive(FIELD_CAP, self.max_reboots_per_run)?;
         require_scheduled(FIELD_SCHEDULED, self.scheduled_reboot_secs)?;
         self.validate_weekly_schedule()?;
@@ -661,18 +682,35 @@ fn require_non_negative(field: &'static str, value: i64) -> Result<(), ConfigErr
     Err(invalid(field, "must be greater than or equal to 0"))
 }
 
+/// Require the modem API request interval inside the disabled-to-one-day range.
+///
+/// Zero disables the limiter, so it is the only accepted non-positive value.
+/// The upper bound keeps the millisecond value inside a `u64` conversion.
+fn require_api_min_interval(field: &'static str, value: i64) -> Result<(), ConfigError> {
+    require_bounded(field, value, MAX_API_MIN_INTERVAL_MS)
+}
+
+/// Require the stuck cooldown inside the disabled-to-30-day range.
+///
+/// Zero disables the quarantine, so it is the only accepted non-positive value.
+fn require_stuck_cooldown(field: &'static str, value: i64) -> Result<(), ConfigError> {
+    require_bounded(field, value, MAX_STUCK_COOLDOWN_SECS)
+}
+
 /// Require a periodic-reboot interval inside the disabled-to-30-day range.
 ///
 /// Zero disables the timer, so it is the only accepted non-positive value. The
 /// upper bound keeps the timer's `Instant + interval` arithmetic in range.
 fn require_scheduled(field: &'static str, value: i64) -> Result<(), ConfigError> {
-    if (0..=MAX_SCHEDULED_REBOOT_SECS).contains(&value) {
+    require_bounded(field, value, MAX_SCHEDULED_REBOOT_SECS)
+}
+
+/// Require a value inside `0..=max`.
+fn require_bounded(field: &'static str, value: i64, max: i64) -> Result<(), ConfigError> {
+    if (0..=max).contains(&value) {
         return Ok(());
     }
-    Err(invalid(
-        field,
-        format!("must be in 0..={MAX_SCHEDULED_REBOOT_SECS}"),
-    ))
+    Err(invalid(field, format!("must be in 0..={max}")))
 }
 
 fn require_non_empty(
@@ -891,11 +929,13 @@ fn check_keys(
 /// Set the keys that the top-level patch accepts.
 const TOP_LEVEL_FIELDS: [&str; 4] = ["daemon", "modem", "probes", "control"];
 /// Set the keys that the `[daemon]` patch accepts.
-const DAEMON_FIELDS: [&str; 9] = [
+const DAEMON_FIELDS: [&str; 11] = [
     "interval_secs",
+    "api_min_interval_ms",
     "probe_timeout_secs",
     "failure_threshold",
     "reboot_cooldown_secs",
+    "stuck_modem_cooldown_secs",
     "max_reboots_per_run",
     "scheduled_reboot_secs",
     "scheduled_reboot_weekday",
@@ -914,7 +954,9 @@ const CONTROL_FIELDS: [&str; 1] = ["socket_path"];
 /// Only the `Some` fields move; every absent key keeps its current value. The
 /// whole merged configuration is validated, so a value that is legal alone but
 /// illegal in context is rejected too. A `control.socket_path` that is not
-/// UTF-8 is rejected because the TOML template cannot hold it.
+/// UTF-8 is rejected because the TOML template cannot hold it. The result asks
+/// for a restart when the patch names the socket path or changes the API
+/// pacing, because both are fixed when the daemon starts.
 ///
 /// # Errors
 ///
@@ -950,9 +992,10 @@ pub(crate) fn update_from_patch(
         config.control.socket_path = PathBuf::from(text);
     }
     config.validate().map_err(PatchError::from_validation)?;
+    let pacing_changed = config.daemon.api_min_interval_ms != current.daemon.api_min_interval_ms;
     Ok(ConfigUpdate {
         config,
-        restart_required: socket.is_some(),
+        restart_required: socket.is_some() || pacing_changed,
     })
 }
 
@@ -961,11 +1004,19 @@ pub(crate) fn update_from_patch(
 /// The names only, never a value: `PUT /v1/config` logs them so an operator can
 /// see what moved without any value reaching the log.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the list names every schema key in one place, so it cannot drift from the struct"
+)]
 pub(crate) fn changed_fields(current: &DaemonConfig, updated: &DaemonConfig) -> Vec<&'static str> {
     let changes = [
         (
             FIELD_INTERVAL,
             current.daemon.interval_secs != updated.daemon.interval_secs,
+        ),
+        (
+            FIELD_API_MIN_INTERVAL,
+            current.daemon.api_min_interval_ms != updated.daemon.api_min_interval_ms,
         ),
         (
             FIELD_PROBE_TIMEOUT,
@@ -978,6 +1029,10 @@ pub(crate) fn changed_fields(current: &DaemonConfig, updated: &DaemonConfig) -> 
         (
             FIELD_COOLDOWN,
             current.daemon.reboot_cooldown_secs != updated.daemon.reboot_cooldown_secs,
+        ),
+        (
+            FIELD_STUCK_COOLDOWN,
+            current.daemon.stuck_modem_cooldown_secs != updated.daemon.stuck_modem_cooldown_secs,
         ),
         (
             FIELD_CAP,
@@ -1019,6 +1074,9 @@ fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     if let Some(value) = patch.interval_secs {
         target.interval_secs = value;
     }
+    if let Some(value) = patch.api_min_interval_ms {
+        target.api_min_interval_ms = value;
+    }
     if let Some(value) = patch.probe_timeout_secs {
         target.probe_timeout_secs = value;
     }
@@ -1027,6 +1085,9 @@ fn merge_daemon(target: &mut DaemonSection, patch: &DaemonPatch) {
     }
     if let Some(value) = patch.reboot_cooldown_secs {
         target.reboot_cooldown_secs = value;
+    }
+    if let Some(value) = patch.stuck_modem_cooldown_secs {
+        target.stuck_modem_cooldown_secs = value;
     }
     if let Some(value) = patch.max_reboots_per_run {
         target.max_reboots_per_run = value;
@@ -1314,6 +1375,10 @@ fn weekly_schedule_lines(daemon: &DaemonSection) -> String {
 }
 
 /// Render the commented template for one configuration.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the template is one block of literal text, so splitting it would obscure the output"
+)]
 pub(crate) fn template(config: &DaemonConfig) -> String {
     let daemon = &config.daemon;
     format!(
@@ -1321,12 +1386,16 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
          [daemon]\n\
          # Run one check every interval_secs seconds.\n\
          interval_secs = {interval}\n\
+         # Space each modem API request by at least this many milliseconds; 0 disables the limit.\n\
+         api_min_interval_ms = {api_min_interval}\n\
          # Give each probe this many seconds before it fails.\n\
          probe_timeout_secs = {timeout}\n\
          # Count this many failed cycles in a row before a reboot.\n\
          failure_threshold = {threshold}\n\
          # Wait this many seconds after a reboot. Zero disables the cooldown.\n\
          reboot_cooldown_secs = {cooldown}\n\
+         # Wait this many seconds before retrying a stuck modem API; 0 disables the quarantine.\n\
+         stuck_modem_cooldown_secs = {stuck_cooldown}\n\
          # Refuse more than this many reboots in one daemon run; the rolling 24 h window resets on restart.\n\
          max_reboots_per_run = {cap}\n\
          # Reboot the modem every N seconds; the timer is checked once per cycle,\n\
@@ -1349,9 +1418,11 @@ pub(crate) fn template(config: &DaemonConfig) -> String {
          [control]\n\
          socket_path = {socket}\n",
         interval = daemon.interval_secs,
+        api_min_interval = daemon.api_min_interval_ms,
         timeout = daemon.probe_timeout_secs,
         threshold = daemon.failure_threshold,
         cooldown = daemon.reboot_cooldown_secs,
+        stuck_cooldown = daemon.stuck_modem_cooldown_secs,
         cap = daemon.max_reboots_per_run,
         scheduled = daemon.scheduled_reboot_secs,
         weekly = weekly_schedule_lines(daemon),

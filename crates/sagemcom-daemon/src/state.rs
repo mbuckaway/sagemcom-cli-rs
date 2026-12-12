@@ -19,11 +19,14 @@
 //! 4. `policy`: a short synchronous update, never held across an `.await`.
 //! 5. `scheduled_next` and `scheduled_weekly_next`: short synchronous timer
 //!    updates, never held across an `.await`.
-//! 6. `client`: a `tokio::sync::Mutex` held across the modem call.
-//! 7. `status`: the last write, after the modem call returns.
+//! 6. `api_failures` and `stuck_until`: a short counter or deadline update,
+//!    never held across an `.await`.
+//! 7. `client`: a `tokio::sync::Mutex` held across the modem call.
+//! 8. `status`: the last write, after the modem call returns.
 //!
-//! No `std` lock is held across an `.await`, and `policy`, `scheduled_next` or
-//! `scheduled_weekly_next` is never nested inside `status` or `config`.
+//! No `std` lock is held across an `.await`, and `policy`, `scheduled_next`,
+//! `scheduled_weekly_next`, `api_failures` or `stuck_until` is never nested
+//! inside `status` or `config`.
 //! [`Shared::status_snapshot`] reads `status`, releases it, then reads `policy`.
 
 use std::fmt;
@@ -332,6 +335,10 @@ pub struct Shared {
     scheduled_next: Mutex<Option<Instant>>,
     /// Hold the next instant at which the weekly timer may reboot.
     scheduled_weekly_next: Mutex<Option<SystemTime>>,
+    /// Count the consecutive API transport failures after a good TCP probe.
+    api_failures: Mutex<u32>,
+    /// Hold the instant until which the modem is quarantined as stuck.
+    stuck_until: Mutex<Option<Instant>>,
     /// Hold the state that the last check published.
     status: RwLock<Status>,
     /// Serialise the scheduled cycle and a control check.
@@ -369,6 +376,8 @@ impl Shared {
             policy: Mutex::new(Policy::new()),
             scheduled_next: Mutex::new(None),
             scheduled_weekly_next: Mutex::new(None),
+            api_failures: Mutex::new(0),
+            stuck_until: Mutex::new(None),
             status: RwLock::new(Status::default()),
             cycle_lock: AsyncMutex::new(()),
             config_lock: AsyncMutex::new(()),
@@ -390,7 +399,8 @@ impl Shared {
     /// A changed periodic interval or weekly schedule clears the armed
     /// deadline, so the next scheduled cycle re-arms one interval or one
     /// occurrence from then instead of waiting for a deadline that the old
-    /// value fixed.
+    /// value fixed. A stuck cooldown that the new configuration disables ends
+    /// at once, so the operator's off switch works without a restart.
     pub(crate) fn replace_config(&self, config: DaemonConfig) {
         let (interval_changed, weekly_changed) = {
             let current = read(&self.config);
@@ -400,12 +410,16 @@ impl Shared {
                     || current.daemon.scheduled_reboot_time != config.daemon.scheduled_reboot_time,
             )
         };
+        let stuck_disabled = config.daemon.stuck_modem_cooldown_secs == 0;
         *write(&self.config) = config;
         if interval_changed {
             *self.scheduled_next() = None;
         }
         if weekly_changed {
             *self.scheduled_weekly_next() = None;
+        }
+        if stuck_disabled {
+            *self.stuck_slot() = None;
         }
     }
 
@@ -467,6 +481,82 @@ impl Shared {
         lock(&self.scheduled_weekly_next)
     }
 
+    /// Return the stuck-deadline slot, with poison refused.
+    fn stuck_slot(&self) -> MutexGuard<'_, Option<Instant>> {
+        lock(&self.stuck_until)
+    }
+
+    /// Return the instant until which the modem is quarantined, if any.
+    #[must_use]
+    pub(crate) fn stuck_until(&self) -> Option<Instant> {
+        *self.stuck_slot()
+    }
+
+    /// Return whether the stuck quarantine is still running.
+    #[must_use]
+    pub(crate) fn is_stuck(&self) -> bool {
+        self.stuck_until()
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    /// Count one API transport failure and return the new total.
+    pub(crate) fn record_api_failure(&self) -> u32 {
+        let mut failures = lock(&self.api_failures);
+        *failures = failures.saturating_add(1);
+        *failures
+    }
+
+    /// Clear the API failure count after a success.
+    pub(crate) fn reset_api_failures(&self) {
+        *lock(&self.api_failures) = 0;
+    }
+
+    /// Return the current consecutive API failure count.
+    ///
+    /// The count feeds the stuck quarantine and resets after a successful WAN
+    /// read, so an operator can read it next to the published status.
+    #[must_use]
+    pub fn api_failures(&self) -> u32 {
+        *lock(&self.api_failures)
+    }
+
+    /// Quarantine the modem for one cooldown after a transport failure.
+    ///
+    /// The stuck declaration defers both reboot timers, so neither fires on
+    /// resumption, and it logs one warning with the evidence an operator
+    /// needs. `failures` is the same dedicated API failure count that the
+    /// caller compared with the threshold. No reboot is attempted, because the
+    /// reboot RPC uses the same hung endpoint.
+    pub(crate) fn mark_stuck(&self, cooldown: Duration, failures: u32) {
+        let now = Instant::now();
+        let until = now.checked_add(cooldown).unwrap_or(now);
+        *self.stuck_slot() = Some(until);
+        self.advance_scheduled_slot(now);
+        self.arm_weekly_slot(SystemTime::now());
+        let threshold = self.config().daemon.failure_threshold;
+        let resume_after = resume_epoch_secs(cooldown);
+        tracing::warn!(
+            failures,
+            threshold,
+            stuck_secs = cooldown.as_secs(),
+            resume_after,
+            "the modem API is stuck; it needs a power cycle; \
+             no connection attempt for the configured cooldown"
+        );
+    }
+
+    /// End the stuck quarantine and move both timers forward.
+    ///
+    /// The periodic timer restarts one interval from now and the weekly slot
+    /// re-arms at its next occurrence, so resumption runs exactly one attempt
+    /// and neither timer fires at once.
+    pub(crate) fn resume_after_stuck(&self) {
+        *self.stuck_slot() = None;
+        self.advance_scheduled_slot(Instant::now());
+        self.arm_weekly_slot(SystemTime::now());
+        tracing::info!("the stuck cooldown ended; resuming the checks");
+    }
+
     /// Return the configuration path that the daemon loaded.
     #[must_use]
     pub fn config_path(&self) -> &Path {
@@ -486,7 +576,8 @@ impl Shared {
 
     /// Run one cycle and publish its report and policy state.
     ///
-    /// The caller must hold [`Shared::cycle_lock`]. The steps follow
+    /// The caller must hold [`Shared::cycle_lock`]. A cycle that runs inside a
+    /// stuck cooldown performs no probe and no modem call. The steps follow
     /// `DESIGN.md` §10.2: link, modem, WAN status, sites, then one ladder
     /// decision. The cycle reads one configuration snapshot at the top, counts
     /// at most one failure, and never counts a probe that cannot run. An auth
@@ -499,6 +590,16 @@ impl Shared {
     /// (`DESIGN.md` §10.3).
     #[must_use]
     pub(crate) async fn run_cycle(&self, origin: CycleOrigin) -> CycleRun {
+        if self.is_stuck() {
+            tracing::debug!("the modem API is stuck; the cycle is skipped without a modem call");
+            let run = CycleRun {
+                report: None,
+                relogin: false,
+                aborted: true,
+            };
+            self.log_cycle_summary(&run, origin);
+            return run;
+        }
         let config = self.config();
         let at = SystemTime::now();
         let now = Instant::now();
@@ -764,11 +865,17 @@ impl Shared {
             return CycleDone::abort(modem_report(at), None);
         }
         let wan = match self.wan_step().await {
-            Ok(wan) => wan,
+            Ok(wan) => {
+                // A good WAN read proves the API answers, so the consecutive
+                // count restarts even when a later step fails.
+                self.reset_api_failures();
+                wan
+            }
             Err(StepError::Relogin) => return CycleDone::Relogin,
-            Err(StepError::Transport) => {
+            Err(StepError::Transport { api_unresponsive }) => {
                 tracing::warn!("the WAN status call failed; the cycle counts one failure");
-                self.count_failure(now, &policy_values, origin).await;
+                self.count_api_failure(now, &policy_values, origin, api_unresponsive)
+                    .await;
                 return CycleDone::abort(wan_report(at), Some(WanState::Unknown));
             }
         };
@@ -853,6 +960,59 @@ impl Shared {
         config: &PolicyConfig,
         origin: CycleOrigin,
     ) {
+        let decision = self.record_failure(now, config, origin);
+        self.maybe_reboot(decision, now, config).await;
+    }
+
+    /// Record one WAN failure and quarantine a stuck modem.
+    ///
+    /// This arm runs only after the modem answered its TCP probe, so a
+    /// transport-class failure here (`api_unresponsive`) means the API stopped
+    /// responding while the port still answers: the stuck state. A failure the
+    /// modem actually answered, such as a protocol error, records the policy
+    /// failure and follows the existing reboot ladder without touching the
+    /// stuck counter. A manual cycle records the policy failure but counts no
+    /// API failure and never quarantines. A configured cooldown of zero keeps
+    /// the pre-existing failure and reboot ladder. At the threshold the modem
+    /// is marked stuck instead of rebooted, because the reboot RPC uses the
+    /// same hung endpoint.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the clock read, the policy values, the origin and the transport class are the whole input"
+    )]
+    pub(crate) async fn count_api_failure(
+        &self,
+        now: Instant,
+        config: &PolicyConfig,
+        origin: CycleOrigin,
+        api_unresponsive: bool,
+    ) {
+        let decision = self.record_failure(now, config, origin);
+        if origin == CycleOrigin::Manual {
+            return;
+        }
+        if !api_unresponsive {
+            self.maybe_reboot(decision, now, config).await;
+            return;
+        }
+        let failures = self.record_api_failure();
+        let cooldown = stuck_cooldown(&self.config());
+        if !cooldown.is_zero() && failures >= config.failure_threshold {
+            self.mark_stuck(cooldown, failures);
+            return;
+        }
+        self.maybe_reboot(decision, now, config).await;
+    }
+
+    /// Record one policy failure and return the reboot decision.
+    ///
+    /// A manual origin records the failure but returns
+    /// [`Decision::None`], because the scheduled cycle decides.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the clock read, the policy values and the origin are the whole input"
+    )]
+    fn record_failure(&self, now: Instant, config: &PolicyConfig, origin: CycleOrigin) -> Decision {
         let decision = {
             let mut policy = self.policy();
             policy.record_failure(now);
@@ -865,15 +1025,18 @@ impl Shared {
         };
         if origin == CycleOrigin::Manual {
             tracing::debug!("a manual check recorded a failure; the scheduled cycle decides");
-            return;
+            return Decision::None;
         }
-        self.maybe_reboot(decision, now, config).await;
+        decision
     }
 
-    /// Record one success.
+    /// Record one success and clear the API failure count.
     fn record_success(&self) {
-        let mut policy = self.policy();
-        policy.record_success();
+        {
+            let mut policy = self.policy();
+            policy.record_success();
+        }
+        self.reset_api_failures();
     }
 
     /// Run the reboot that the pure policy allowed.
@@ -1059,8 +1222,11 @@ pub(crate) struct CycleRun {
 enum StepError {
     /// Report a call that needs one re-login and counts nothing.
     Relogin,
-    /// Report a transport failure that counts one failure.
-    Transport,
+    /// Report a failure that counts one policy failure.
+    Transport {
+        /// Report whether the API stopped answering behind a live TCP probe.
+        api_unresponsive: bool,
+    },
 }
 
 /// Report how one cycle ended before the caller publishes it.
@@ -1105,15 +1271,31 @@ impl CycleDone {
 /// A REST-only firmware reports `NotSupportedInRest`, and a firmware without
 /// the WAN path reports `UnknownPath`; both mean the status is unavailable, so
 /// they are [`WanOutcome::Unknown`] rather than a transport fault. An auth or
-/// session error propagates for one re-login; every other API error is a
-/// transport failure (`DESIGN.md` §10.2 rule 4).
+/// session error propagates for one re-login. Every other API error is a
+/// transport-class failure for the ladder, but [`api_unresponsive`] decides
+/// whether the modem's API stopped answering; only that class feeds the stuck
+/// counter (`DESIGN.md` §10.2 rule 4).
 fn wan_outcome(result: Result<WanStatus, ApiError>) -> Result<WanOutcome, StepError> {
     match result {
         Ok(status) => Ok(outcome_from_status(&status.status)),
         Err(ApiError::NotSupportedInRest(_) | ApiError::UnknownPath(_)) => Ok(WanOutcome::Unknown),
         Err(error) if error.is_relogin_trigger() => Err(StepError::Relogin),
-        Err(_error) => Err(StepError::Transport),
+        Err(error) => Err(StepError::Transport {
+            api_unresponsive: api_unresponsive(&error),
+        }),
     }
+}
+
+/// Return whether one WAN error means the modem's API stopped answering.
+///
+/// Only a connection, request, login or TLS failure counts. A protocol, router
+/// or unknown error is a reply the modem sent, so the API is still responsive
+/// and the stuck counter must not move.
+fn api_unresponsive(error: &ApiError) -> bool {
+    matches!(
+        error,
+        ApiError::Connection(_) | ApiError::Timeout | ApiError::LoginTimeout | ApiError::Tls(_)
+    )
 }
 
 /// Build the pure policy configuration from the validated daemon settings.
@@ -1130,6 +1312,25 @@ pub(crate) fn policy_config(config: &DaemonConfig) -> PolicyConfig {
         ),
         max_reboots: u32::try_from(config.daemon.max_reboots_per_run).unwrap_or(u32::MAX),
     }
+}
+
+/// Return the configured stuck-modem cooldown; `0` disables the quarantine.
+///
+/// A negative value in a directly built daemon also disables it, because no
+/// cooldown is more permissive than the configuration.
+pub(crate) fn stuck_cooldown(config: &DaemonConfig) -> Duration {
+    Duration::from_secs(u64::try_from(config.daemon.stuck_modem_cooldown_secs).unwrap_or(0))
+}
+
+/// Return the epoch second at which one stuck cooldown ends.
+///
+/// The value feeds the stuck warning. An instant that `SystemTime::checked_add`
+/// cannot represent, or one before the epoch, reports `0`.
+fn resume_epoch_secs(cooldown: Duration) -> u64 {
+    SystemTime::now()
+        .checked_add(cooldown)
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// Return the parsed weekly schedule and its system time zone, or `None`.
