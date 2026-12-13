@@ -1,4 +1,4 @@
-sagemcom (2.0.0) unstable; urgency=medium
+sagemcom (1.3.0) unstable; urgency=medium
 
   * Replace cli.toml, daemon.toml and the .env password with one
     ~/.config/sagemcom/config.toml at mode 0600.

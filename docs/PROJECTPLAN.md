@@ -86,7 +86,7 @@ exist for the operator; they are never executed by an agent.
 `ApiMode::AUTO`; the one `config.toml`; the UDS control plane; user-level service packaging;
 macOS ARM and Linux ARM/x86.
 
-**Configuration model (2.0.0).** This replaces the former two-file model and rewrites ADR-008. There
+**Configuration model (1.3.0).** This replaces the former two-file model and rewrites ADR-008. There
 is one file,
 `$XDG_CONFIG_HOME/sagemcom/config.toml` or `~/.config/sagemcom/config.toml`, and it is the only
 source of a setting; `cli.toml`, `daemon.toml` and `.env` are gone, and no environment variable sets
