@@ -26,8 +26,13 @@ starts it, is the only thing that may reboot automatically (per its config).
   `cli.toml`, `daemon.toml` and `.env` are gone, and no environment variable sets a setting.
   `modem.host`, `modem.user` and `modem.password` have no defaults.
 - `sagemcom config set <key> <value>` is the only durable way a setting changes; `--config` selects
-  the file. Only `--host`, `--user` and `--password` override a setting, and only for one run; they
-  never write the file.
+  the file. Only `--host`, `--user`, `--password`, `--output` and `--color` override a setting, and
+  only for one run; they never write the file.
+- Default CLI output is human (`output.format = "human"` in `sagemcom-config`); the twelve default
+  colors live in `sagemcom_config::schema::ColorsConfig`, and the global `--color <auto|always|never>`
+  overrides `[output] color`. No environment variable sets output format or color. Tests that assert
+  JSON output must pass `-o json` (or set `output.format = "json"` in the temporary config); `batch`
+  keeps JSON as its default.
 - Tests build a temporary configuration with `sagemcom_config::template::render` and
   `sagemcom_config::save::write_atomic` (mode 0600), then pass `--config`. Never read or write a
   developer or operator configuration file, and never rely on an environment variable for a setting.

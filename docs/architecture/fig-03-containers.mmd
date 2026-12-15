@@ -1,12 +1,12 @@
 ---
 title: "Figure 3 - Containers and components (C4 level 2)"
 ---
-%% NOTE: the rendered fig-03-containers.png/.svg predates the one config.toml. Re-render from
-%% this source; do not hand-edit the image.
+%% NOTE: render fig-03-containers.png/.svg with mermaid-cli from this source; do not hand-edit
+%% the image.
 flowchart TB
     subgraph CLI["sagemcom-cli - bin sagemcom"]
         C1["Commands<br/>one clap module"]
-        C2["Output renderer<br/>json, pretty, jsonl, tsv, raw<br/>redaction"]
+        C2["Output renderer<br/>human default, json, pretty, jsonl, tsv, raw<br/>config palette colors<br/>redaction"]
         C3["Configuration<br/>one config.toml<br/>schema, validation, atomic save"]
         C4["Session cache<br/>XDG, mode 0600"]
         C5["Daemon client<br/>reqwest over Unix socket"]

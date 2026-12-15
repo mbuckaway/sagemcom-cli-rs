@@ -183,3 +183,61 @@ session cache are the only executable wire pins (`conftest.py:63-66`). No golden
   `PARITY.md`'s capture procedure.
 - saltrouter-cli's `gui_xpaths.json` provenance is unresolved — do not bundle until assessed.
 - 61/70 CLI commands have no oracle test — the parity matrix must synthesize cases for them.
+
+## E. Additional modem-control leaves (target extension, not oracle)
+
+Source: `fixtures/describe-additional.json` (read-only `sagemcom describe` capture, 2026-12-15,
+Sagemcom FAST 5689 fw `2.14.1`; no writes performed). This is **not** an oracle fixture: the two
+frozen oracles have no equivalent commands. Aliased predicates are quoted in the fixture as shown.
+The v1.4.0 command shapes that use these leaves are in `docs/PARITY.md` §4.7.
+
+| Section | XPath | Type | Writable | Default / enum | Captured value |
+|---|---|---|---|---|---|
+| `band_steering` | `Device/WiFi/BandSteering/Enable` | boolean | yes | default `false` | `false` |
+| `band_steering` | `Device/WiFi/BandSteering/Status` | int32 | no | enum `DISABLED`, `ENABLED`, `ERROR` | `DISABLED` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/BsdScheme` | uint32 | yes | — | `2` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/BSSTransition` | boolean | yes | default `false` | `true` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/LegacyBandSteering` | boolean | yes | default `false` | `true` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/BounceDetection/WindowTime` | uint32 | yes | — | `180` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/BounceDetection/Counts` | uint32 | yes | — | `2` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/BounceDetection/DwellTime` | uint32 | yes | — | `1800` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/PhyRate` | uint32 | yes | — | `0` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/AirtimeSlowestLink` | uint32 | yes | — | `0` |
+| `band_steering` | `Device/WiFi/BandSteering/BsdParameters/MessageLevelDebug` | boolean | yes | default `false` | `false` |
+| `access_point` | `Device/WiFi/AccessPoints/AccessPoint[Alias="PRIV0"]/WMMEnable` | boolean | yes | default `false` | `true` |
+| `access_point` | `Device/WiFi/AccessPoints/AccessPoint[Alias="PRIV0"]/UAPSDEnable` | boolean | yes | default `false` | `true` |
+| `access_point` | `Device/WiFi/AccessPoints/AccessPoint[Alias="PRIV0"]/DirectMulticast` | boolean | yes | default `true` | `true` |
+| `access_point` | `Device/WiFi/AccessPoints/AccessPoint[Alias="PRIV0"]/MACFiltering/Mode` | int32 | yes | enum `DISABLED`, `BLACKLIST`, `WHITELIST` | `DISABLED` |
+| `access_point` | `Device/WiFi/AccessPoints/AccessPoint[Alias="PRIV0"]/MACFiltering/MACAddresses` | list | yes | — | `<node>` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/AutoChannelRefreshPeriod` | uint32 | yes | default `900` | `900` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/ExtensionChannel` | int32 | yes | enum `ABOVECONTROLCHANNEL`, `BELOWCONTROLCHANNEL`, `AUTO` | `AUTO` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/GuardInterval` | int32 | yes | enum `400NSEC`, `800NSEC`, `1XLTF_0_8US`, `1XLTF_1_6US`, `2XLTF_0_8US`, `2XLTF_1_6US`, `4XLTF_0_8US`, `4XLTF_3_2US`, `AUTO` | `AUTO` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/BeaconPeriod` | uint32 | yes | default `100` | `100` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/DTIMPeriod` | uint32 | yes | default `1` | `1` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/FragmentationThreshold` | uint32 | yes | default `2346` | `2346` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/RTSThreshold` | uint32 | yes | default `2347` | `2347` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/RetryLimit` | uint32 | yes | default `7` | `7` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/LongRetryLimit` | uint32 | yes | default `6` | `6` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/PreambleType` | int32 | yes | default `2`; enum `SHORT`, `LONG`, `AUTO` | `AUTO` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/PacketAggregationEnable` | boolean | yes | default `false` | `true` |
+| `radio` | `Device/WiFi/Radios/Radio[Alias="RADIO2G4"]/MCS` | int32 | yes | — | `-1` |
+| `host` | `Device/Hosts/Hosts/Host[@uid="1"]/UnblockHoursCount` | uint32 | yes | default `0` | `0` |
+| `host` | `Device/Hosts/Hosts/Host[@uid="1"]/Hidden` | boolean | yes | default `false` | `false` |
+| `host` | `Device/Hosts/Hosts/Host[@uid="1"]/BlacklistStatus` | boolean | no | default `false` | `false` |
+| `firewall` | `Device/Firewall/PortScanDetection` | boolean | yes | default `false` | `false` |
+| `firewall` | `Device/Firewall/BlockFragmentedIPPackets` | boolean | yes | default `false` | `false` |
+| `time` | `Device/Time/Enable` | boolean | yes | default `false` | `true` |
+| `time` | `Device/Time/NTPServer1` | str | yes | — | `time.nrc.ca` |
+| `time` | `Device/Time/NTPServer2` | str | yes | — | `ntp2.cmc.ec.gc.ca` |
+| `time` | `Device/Time/NTPServer3` | str | yes | — | `""` |
+| `time` | `Device/Time/NTPServer4` | str | yes | — | `""` |
+| `time` | `Device/Time/NTPServer5` | str | yes | — | `""` |
+| `time` | `Device/Time/LocalTimeZone` | str | yes | — | `EST5EDT,M3.2.0,M11.1.0` |
+| `time` | `Device/Time/NTPSyncInterval` | uint32 | yes | default `24` | `1` |
+| `dns` | `Device/DNS/Relay/Enable` | boolean | yes | default `false` | `true` |
+| `dns` | `Device/DNS/Relay/CacheSize` | uint32 | yes | default `150` | `100` |
+| `dns` | `Device/DNS/Client/Enable` | boolean | yes | default `false` | `true` |
+| `dns` | `Device/DNS/Relay/Forwardings/Forwarding[@uid="1"]/DNSServer` | str | yes | — | `""` |
+| `dns` | `Device/DNS/Relay/Forwardings/Forwarding[@uid="1"]/Enable` | boolean | yes | default `false` | `false` |
+
+The describe capture is read-only and records no writes.

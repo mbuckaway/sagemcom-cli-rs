@@ -18,15 +18,19 @@ A port of [`python-sagemcom-api`](https://github.com/iMicknl/python-sagemcom-api
 > `lan`, `dns`, `time`, `voice`, `usb`, `leds`),
 > the group reads (`host show`, `wifi list/show/radios/clients/neighbors`,
 > `dhcp leases/reservations`, `portfw list`, `dmz show`, `firewall show`, `ddns show`,
-> `upnp show`, `diag arp/speedtest-results`, `system logs/accounts`), `login`/`logout`, five output
-> formats (`json`, `pretty`, `jsonl`, `tsv`,
+> `upnp show`, `diag arp/speedtest-results`, `system logs/accounts`), `login`/`logout`, six output
+> formats (`human` default, `json`, `pretty`, `jsonl`, `tsv`,
 > `raw`), the one `config.toml` and the XDG session cache. RE8 added the write surface: the
 > root writes (`set`, `add`, `delete`, `rpc`, `batch`), the group writes
 > (`host rename/set-type/forget`, `wifi set/radio-set/wps/scan`, `dhcp reserve/unreserve/set`,
 > `portfw add/rm/enable/disable`, `dmz set/off`, `firewall level/ping`, `ddns set`, `upnp on/off`,
 > `diag ping/traceroute/nslookup/arping/dhcp-servers/speedtest`, `leds on/off`,
 > `system reboot/factory-reset/password`), every destructive command behind `--yes` and
-> `--dry-run`. The daemon covers the one `config.toml` and its startup gate, the
+> `--dry-run`. v1.4.0 adds default human-readable output with config-backed colors and `--color`,
+> plus `wifi steering show/set`, `wifi mac-filter show/set`, `wifi radio-advanced`, the
+> `wifi set --wmm/--uapsd/--direct-multicast` options, the new `wifi radio-set` flags,
+> `host block --hours`, `host unblock`, `host hide/unhide`, `firewall set`, `time set`, `dns set`
+> and the forwardings read in `dns`. The daemon covers the one `config.toml` and its startup gate, the
 > local-link/TCP/site probes, the pure ladder `decide`, the monitor loop and the reboot actuator
 > (RE10–RE11); RE12 added the Unix-socket control plane and RE9 the CLI daemon group. RE13 adds the
 > user-service packaging. The live-modem reboot test is deferred until every epic is complete and the
@@ -160,6 +164,7 @@ the process list and the shell history. Never pass it on a command line.
 
 ```sh
 ./target/debug/sagemcom --host http://192.0.2.10 get Device/DeviceInfo/SerialNumber
+./target/debug/sagemcom --host http://192.0.2.10 -o json get Device/DeviceInfo/SerialNumber
 ```
 
 The command takes the user and password from `config.toml` and the host from the flag for this run.
@@ -167,25 +172,92 @@ Replace `192.0.2.10` with the modem's address, or point `--host` at a fake modem
 `walking_skeleton_get_roundtrip` test starts an in-process fake modem on loopback, writes a
 temporary `config.toml`, and runs this same command against it.
 
-On success the command writes compact JSON plus one newline to stdout and exits 0. On failure it
-writes a `{"error":{...}}` envelope to stderr and exits with a mapped code (for example, 3 for an
-authentication failure, 5 for a transport failure and 8 for a configuration failure).
+On success the command writes human-readable text to stdout plus one newline and exits 0. On failure
+it writes a human error (`error: <message>`, with indented extras) to stderr by default; every
+machine format keeps the `{"error":{...}}` envelope. It exits with a mapped code (for example, 3 for
+an authentication failure, 5 for a transport failure and 8 for a configuration failure).
 
 The subcommands are the read and write leaves listed above, plus `sagemcom login`,
 `sagemcom logout`, the `sagemcom config` group (`init`, `path`, `list`, `get`, `set`, `migrate`,
 `doctor`), and the `sagemcom daemon` group (`status`, `config show`, `check-now`, `reload`, `reboot`,
 `stop`), which drives a running `sagemcom-daemon` over its Unix socket (`docs/DESIGN.md` §11).
+The v1.4.0 control surface adds:
 
-The settings come from `config.toml`, with three per-run overrides. The file is
+- `wifi steering show` and `wifi steering set` (`--enable`/`--disable`, `--bsd-scheme`,
+  `--bss-transition`, `--legacy-band-steering`, `--bounce-window`, `--bounce-counts`,
+  `--bounce-dwell`, `--phy-rate`, `--slowest-link-airtime`, `--debug`);
+- `wifi mac-filter show AP` and `wifi mac-filter set AP` (`--mode`, `--add`, `--remove`, `--clear`);
+- `wifi radio-advanced RADIO`, the new `wifi radio-set` flags (auto-channel refresh, extension
+  channel, guard interval, beacon/DTIM periods, frag/RTS thresholds, retry limits, preamble, packet
+  aggregation and MCS), and `wifi set --wmm/--uapsd/--direct-multicast on|off`;
+- `host block IDENT --hours N`, `host unblock`, `host hide` and `host unhide`;
+- `firewall set --port-scan-detection/--block-fragmented on|off`;
+- `time set --enable/--disable`, `--server N HOST`, `--timezone`, `--sync-interval`;
+- `dns set` (`--relay-enable`/`--relay-disable`, `--client-enable`/`--client-disable`,
+  `--cache-size`, `--forward-uid`, `--forward-server`, `--forward-enable`/`--forward-disable`,
+  `--forward-remove UID`), and the `dns` read now includes the relay forwardings table.
+  `--forward-remove` sends `deleteChild`, so it needs `--yes` unless `--dry-run`.
+
+The settings come from `config.toml`. The file is
 `$XDG_CONFIG_HOME/sagemcom/config.toml` when that variable is set and not empty, else
-`~/.config/sagemcom/config.toml`; `--config` selects another path. Only three settings have flags:
-`--host`, `--user` and `--password` override the file for one run and never write it, and the file
-must still exist and validate. `-o/--output` is a per-command presentation choice (`json` is the
-default; `pretty`, `jsonl`, `tsv` and `raw` are the others), and `output.format` sets the default
-when no flag is given. No environment variable sets a setting, and there is no default host, user or
-password. The former `--timeout`, `--min-request-interval-ms`, `--socket`, `--ca-cert`, `--insecure`,
-`--env-file` and `--log-file` flags are gone; those settings now live under `[connection]`,
-`[control]` and `[logging]`. `login` writes the session to the XDG cache and `logout` clears it.
+`~/.config/sagemcom/config.toml`; `--config` selects another path. `--host`, `--user` and
+`--password` override `[modem]` for one run and never write the file, and the file must still exist
+and validate. `-o/--output` is a per-command presentation choice (`human` is the default; `json`,
+`pretty`, `jsonl`, `tsv` and `raw` are the others), and `output.format` sets the default when no
+flag is given. `--color <auto|always|never>` overrides `[output] color` for one run. No environment
+variable sets a setting, and there is no default host, user or password. The former `--timeout`,
+`--min-request-interval-ms`, `--socket`, `--ca-cert`, `--insecure`, `--env-file` and `--log-file`
+flags are gone; those settings now live under `[connection]`, `[control]` and `[logging]`. `login`
+writes the session to the XDG cache and `logout` clears it.
+
+## Output and color
+
+`sagemcom` has six output formats: `human` (the default), `json`, `pretty`, `jsonl`, `tsv` and
+`raw`. Select one per run with `-o/--output <FORMAT>` or set the default with
+`sagemcom config set output.format <FORMAT>`; `config init` writes `format = "human"`. An existing
+`config.toml` that still says `format = "json"` keeps JSON output until you run
+`sagemcom config set output.format human`.
+
+The human renderer mirrors the JSON shape: scalars render inline, objects align `key: value` rows,
+arrays of objects render aligned tables with a header row, arrays of scalars join with commas, and
+empty objects/arrays render the muted `(none)` placeholder. Command families have bespoke layouts
+(for example `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`,
+`leds`, the Wi-Fi/DHCP/NAT/firewall/DDNS/UPnP/diagnostics views, `describe`/`tree`/`commands`/`get`,
+daemon and configuration views, write confirmations and dry-run previews). Layout widths are computed
+on plain text, so color never changes alignment and color off emits no escape bytes. `batch` keeps
+compact JSON as its default output when `output.format = "human"` and no `-o` flag is given; pass
+`-o human` to get the human layout.
+
+`[output] color` selects `auto` (the default), `always` or `never`. `auto` writes color only when
+the stream is a terminal, checked separately for stdout and stderr; the global `--color
+<auto|always|never>` flag overrides the config value for one run and never writes the file. No
+environment variable sets the format or color mode.
+
+The twelve `[output.colors]` roles accept the ANSI names `default`, `black`, `red`, `green`,
+`yellow`, `blue`, `magenta`, `cyan`, `white`, the bright variants `brightred`, `brightgreen`,
+`brightyellow`, `brightblue`, `brightmagenta`, `brightcyan`, `brightwhite`, and `grey` (ANSI 90;
+`brightblack` is an alias for it). The defaults live in `sagemcom-config`, and a missing `color` or
+missing/partial `[output.colors]` key falls back to them when an older file is loaded:
+
+| Role | Default | Used for |
+| --- | --- | --- |
+| `heading` | `brightcyan` | Section titles and table headers |
+| `key` | `brightblue` | Object keys and field labels |
+| `string` | `default` | String values |
+| `number` | `brightyellow` | Numeric values |
+| `boolean_true` | `brightgreen` | True values and on/active indicators |
+| `boolean_false` | `brightred` | False values and off/inactive indicators |
+| `null` | `grey` | Null and absent values |
+| `info` | `brightcyan` | Informational status lines |
+| `ok` | `brightgreen` | Success results, ok checks and write confirmations |
+| `warn` | `brightyellow` | Warning lines on stderr |
+| `error` | `brightred` | Error lines on stderr and failed states |
+| `muted` | `grey` | Secondary text, `(none)` markers and hints |
+
+Warnings go to stderr (never stdout) and use the `warn` color when color is on. In human mode
+errors go to stderr as `error: <message>` in the `error` color with indented extras; every machine
+format (`json`, `pretty`, `jsonl`, `tsv`, `raw`) keeps the `{"error":{...}}` envelope on stderr,
+which is uncolored.
 
 WARNING: `sagemcom get` opens a network connection to the configured host. That host is your real
 modem unless you point `--host` at a fake one. Do not run a command against the live device unless

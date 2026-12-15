@@ -45,7 +45,7 @@ In scope:
 - Full API parity with `python-sagemcom-api` v1.6.0, all four `EncryptionMethod` values,
   legacy `/cgi/json-req` and REST `/api/v1`, `ApiMode::AUTO`.
 - Full command-surface parity with `saltrouter-cli` (70 leaf commands, 10 groups), including
-  output formats, exit codes and redaction.
+  its output formats plus a `human` default, exit codes and redaction.
 - One configuration file, `config.toml`, as the only setting source for both binaries, with
   `sagemcom config` as its only writer.
 - A daemon ladder (link → modem → WAN → sites), cooldown, in-memory rolling reboot cap (per
@@ -207,7 +207,7 @@ usable by any Rust program.
 | Component | Responsibility |
 |---|---|
 | Commands | One `commands` module over a `clap` derive tree; all 70 leaves + 10 groups |
-| Output | `json`, `pretty`, `jsonl`, `tsv`, `raw`; redact → filter → limit → project → render |
+| Output | `human` (default: per-command views with an ANSI palette), plus `json`, `pretty`, `jsonl`, `tsv`, `raw`; redact → filter → limit → project → render. `[output] format` defaults to `human`, `[output] color` to `auto`; `--output` and `--color` override them for one run, and the palette roles and defaults live in `sagemcom-config` (`[output.colors]`) |
 | Config | `--config`, then `$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`; one validated file |
 | Configuration commands | `sagemcom config` with `init`, `path`, `list`, `get`, `set`, `migrate` and `doctor`; `set` is the only way a setting changes |
 | Per-run overrides | `--host`, `--user`, `--password`; they never write the file |

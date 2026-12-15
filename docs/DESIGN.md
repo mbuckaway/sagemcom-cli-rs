@@ -60,6 +60,9 @@ crates/
       cli.rs          clap root, global flags, command registration
       commands.rs     every leaf command and group (one module, by decision)
       output.rs       redact, filter, limit, project, render
+      output/human.rs generic human layout, palette, ANSI roles, HumanView
+      output/human/views.rs  view dispatch and shared table/key-value helpers
+      output/human/views/    device.rs, net.rs, meta.rs per-family layouts
       config.rs       one config.toml: path, load, three per-run flags
       cache.rs        XDG session cache, keyed-HMAC name
       daemon_client.rs REST client over the Unix socket
@@ -442,11 +445,14 @@ Python dict order is the output contract (`source-inventory.md` B7). Enable
 
 The oracle is asymmetric:
 
-- stdout `json`/`jsonl`/`pretty` use `ensure_ascii=False` (`output.py:95-118`).
-- stderr error JSON uses `json.dumps` defaults, so `ensure_ascii=True` (`output.py:141-142`).
+- stdout `json`/`jsonl`/`pretty` use `ensure_ascii=False` (`output.py:95-118`); `human` output is
+  plain UTF-8 text.
+- stderr machine-format error JSON uses `json.dumps` defaults, so `ensure_ascii=True`
+  (`output.py:141-142`); the default human error is plain UTF-8 `error: <message>`.
 
-The Rust renderer uses `serde_json` for stdout (UTF-8) and an ASCII-escaping writer for stderr.
-This asymmetry is part of parity; tests cover a non-ASCII message.
+The Rust renderer uses `serde_json` for the JSON stdout formats (UTF-8) and an ASCII-escaping writer
+for the machine stderr envelope. `human` output and human errors are plain UTF-8 text. This
+asymmetry is part of parity for the machine formats; tests cover a non-ASCII message.
 
 ### 5.6 Byte-exact and semantic tiers
 
@@ -458,9 +464,11 @@ Byte-exact requires all three conditions:
 
 | Surface | Tier | Note |
 |---|---|---|
-| Compact `-o json` stdout | Byte-exact when the three conditions hold | Default format |
+| `human` stdout | Semantic | Default format; per-command views, generic fallback, configured ANSI palette |
+| Compact `-o json` stdout | Byte-exact when the three conditions hold | Machine format; not the default (`batch` keeps compact JSON as its default) |
 | `jsonl` | Byte-exact under the same conditions | One row per line |
-| stderr error JSON | Byte-exact | `ensure_ascii=True` |
+| stderr error JSON | Byte-exact | Machine formats only; `ensure_ascii=True` |
+| Human error text | Semantic | Default format; `error: <message>` with indented extras, optional color |
 | Exit codes | Exact | 0–8 |
 | `system reboot --dry-run` preview | Byte-exact | RT06 literal; the only byte-compared write |
 | Other write previews | Semantic | Compared as parsed JSON; `--show-secrets` reveals a redacted preview value (`RD-10`) |
@@ -654,9 +662,11 @@ the seam the plan calls out: typed API for parity, primitive for the CLI escape 
 ### 10.1 The one configuration schema
 
 `sagemcom-config` owns the schema; the CLI and the daemon both link it, so a key cannot mean
-two things. The file is strict: an unknown section or key is rejected, every key must be present,
-and `schema_version` must be `1`. `Config::default()` supplies the template and the migration
-base; the loader never substitutes a default for a missing key.
+two things. The file is strict: an unknown section or key is rejected, `schema_version` must be
+`1`, and every key must be present except the optional output-color settings (`output.color`, the
+`[output.colors]` table, and any individual `output.colors.<item>`), which fall back to the schema
+defaults when absent. `Config::default()` supplies the template and the migration base; for every
+other key the loader never substitutes a default for a missing key.
 
 Path resolution is identical in both binaries: `--config`, then
 `$XDG_CONFIG_HOME/sagemcom/config.toml`, then `$HOME/.config/sagemcom/config.toml`.
@@ -674,7 +684,9 @@ Path resolution is identical in both binaries: `--config`, then
 | `connection.ca_cert` | string | `""` | empty, or a PEM path the CLI loads as an extra trust anchor |
 | `connection.verify_tls` | bool | `true` | — |
 | `connection.saltrouter_compat` | bool | `false` | — |
-| `output.format` | string | `"json"` | `json`, `pretty`, `jsonl`, `tsv` or `raw` |
+| `output.format` | string | `"human"` | `human`, `json`, `pretty`, `jsonl`, `tsv` or `raw` |
+| `output.color` | string | `"auto"` | `auto`, `always` or `never`; optional in the file, defaults to `auto` when absent |
+| `output.colors.<item>` | string | role default (table below) | one accepted ANSI color name; optional table and optional items each default to the role default |
 | `daemon.interval_secs` | int | `60` | 1..=86400 |
 | `daemon.probe_timeout_secs` | int | `5` | > 0 |
 | `daemon.failure_threshold` | int | `5` | > 0 |
@@ -694,11 +706,35 @@ Path resolution is identical in both binaries: `--config`, then
 | `logging.max_bytes` | int | `10485760` | > 0 |
 | `logging.max_files` | int | `5` | 1..=100 |
 
-The table lists 30 keys: 29 dotted keys plus `schema_version`. The two weekly keys form one pair:
+The table lists 43 keys: 42 dotted keys (the `output.colors.<item>` row expands to the twelve color
+keys below) plus `schema_version`. The two weekly keys form one pair:
 both empty disable the weekly timer; a set pair is mutually exclusive with a non-zero
 `daemon.scheduled_reboot_secs` (§10.3). The `daemon.schedule_timezone` value is schema-checked and
 returned by `GET /v1/config`, but the weekly timer resolves the next occurrence in the system time
 zone.
+
+**Output colors.** The twelve `[output.colors]` roles accept the lowercase ANSI names `default`,
+`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `brightred`, `brightgreen`,
+`brightyellow`, `brightblue`, `brightmagenta`, `brightcyan`, `brightwhite`, `grey` and
+`brightblack`. `grey` is ANSI bright black (SGR 90) and `brightblack` is its alias; `default` emits
+no escape code. A missing `output.color`, a missing `[output.colors]` table, or any missing
+individual color item falls back to the schema default in the table below, so an older file without
+the color keys still loads; `output.format` remains required.
+
+| `output.colors.<item>` | Default | Meaning |
+|---|---|---|
+| `heading` | `brightcyan` | Section titles and table headers |
+| `key` | `brightblue` | Object keys and field labels |
+| `string` | `default` | String values |
+| `number` | `brightyellow` | Numeric values |
+| `boolean_true` | `brightgreen` | True values and on/active indicators |
+| `boolean_false` | `brightred` | False values and off/inactive indicators |
+| `null` | `grey` | Null and absent values |
+| `info` | `brightcyan` | Informational status lines |
+| `ok` | `brightgreen` | Success results, ok checks and write confirmations |
+| `warn` | `brightyellow` | Warning lines on stderr |
+| `error` | `brightred` | Error lines on stderr and failed states |
+| `muted` | `grey` | Secondary text, `(none)` markers and hints |
 
 Default sites:
 
@@ -1224,30 +1260,69 @@ exits 5 (network) with `{"error":{"type":"network","message":"daemon socket not 
 ### 12.1 Command tree
 
 The merged tree lives in `cli.rs`: the ten group variants (`host` … `system`) each carry their own
-subcommand enum. RE7 registered the read leaves — the flat top level (`get`, `tree`, `describe`,
+subcommand enum; `dns` and `time` keep their flat read leaves while also accepting an optional `set`
+subcommand. RE7 registered the read leaves — the flat top level (`get`, `tree`, `describe`,
 `commands`, `paths`, `status`, `info`, `hosts`, `wan`, `fiber`, `lan`, `dns`, `time`, `voice`, `usb`,
-`leds`) plus the 17 group read leaves; `login`/`logout` are RE6's. RE8 registered the write leaves; the
-table below is the target inventory from `saltrouter-cli` (`source-inventory.md` B3).
+`leds`) plus the 17 group read leaves; `login`/`logout` are RE6's. RE8 registered the write leaves;
+v1.4.0 adds the default human output and the extension controls below. The table below is the
+inventory from `saltrouter-cli` (`source-inventory.md` B3) plus those extensions.
 
-Read policy: a CLI read leaf prints the oracle's raw wire object — the router's own camel-case keys,
-unchanged — through the `get_many`/`read_wire_one` seam in `commands.rs::Session`. The typed,
-decamelized API (`Device`, `DeviceInfo`, `WanStatus`, `get_hosts`, `get_wan_status`) stays the
-library's contract for programmatic consumers; only the projected rows (`hosts` without `--raw`, the
-non-raw `wan` row) derive from it. All 70 leaf commands and 10 groups are registered: the 23
-top-level leaves (16 raw reads including `leds` on/off, `login`/`logout`, and the five root writes
-`set`, `add`, `delete`, `rpc`, `batch`) and the 47 group leaves (17 reads and the 30 writes, including
-`reboot`, `factory-reset` and `password` in `cli.rs::SystemCommand`).
+Read policy: a CLI read leaf produces the oracle's raw wire object — the router's own camel-case keys,
+unchanged — through the `get_many`/`read_wire_one` seam in `commands.rs::Session`, and passes it to
+the output pipeline. The typed, decamelized API (`Device`, `DeviceInfo`, `WanStatus`, `get_hosts`,
+`get_wan_status`) stays the library's contract for programmatic consumers; only the projected rows
+(`hosts` without `--raw`, the non-raw `wan` row) derive from it. JSON formats print the wire or
+projected object unchanged; the human renderer lays out those values. All 82 modem leaf commands and
+the 10 groups are registered, plus the `daemon` and `config` groups (95 command leaves in total):
+the 23 top-level leaves (16 raw reads including `dns`, `time` and `leds` on/off, plus `login`/`logout`,
+and the five root writes `set`, `add`, `delete`, `rpc`, `batch`) and the 59 group/subcommand leaves
+(17 oracle reads and the 30 oracle writes, including `reboot`, `factory-reset` and `password` in
+`cli.rs::SystemCommand`, plus the 12 v1.4.0 extensions: `host block`/`unblock`/`hide`/`unhide`,
+`wifi radio-advanced`, `wifi steering show`/`set`, `wifi mac-filter show`/`set`, `firewall set`,
+`time set` and `dns set`).
 
 | Group | Leaves (representative) |
 |---|---|
 | Flat top level | `status`, `info`, `wan`, `fiber`, `lan`, `time`, `voice`, `usb`, `hosts`, `dns`, `leds on/off`, `get`, `tree`, `describe`, `set`, `add`, `delete`, `rpc`, `batch`, `commands`, `paths`, `login`, `logout` |
-| `host` | show, rename, set-type, forget |
-| `wifi` | list, show, set, radios, radio-set, clients, wps, scan, neighbors |
-| `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle |
+| `host` | show, rename, set-type, forget, block, unblock, hide, unhide |
+| `wifi` | list, show, set, radios, radio-set, radio-advanced, steering show/set, mac-filter show/set, clients, wps, scan, neighbors |
+| `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`, `system` | per oracle; `firewall` adds `set` |
+| `time`, `dns` | flat reads plus `set` |
 
-Global flags: `-o/--output`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
-`--show-secrets`, `--no-cache`, `--dry-run`, `--yes/-y`, `--password/-p`, `--host`, `--user`,
-`--config`.
+The v1.4.0 extension controls are new surface beyond the oracle:
+
+- `wifi steering show` and `wifi steering set` (`--enable`/`--disable`, `--bsd-scheme`,
+  `--bss-transition on|off`, `--legacy-band-steering on|off`, `--bounce-window`, `--bounce-counts`,
+  `--bounce-dwell`, `--phy-rate`, `--slowest-link-airtime`, `--debug on|off`) read and write
+  `Device/WiFi/BandSteering`; `status` is runtime state and can lag `enable` until the Wi-Fi stack
+  reloads, and the CLI never reboots the modem to force it.
+- `wifi mac-filter show AP` and `wifi mac-filter set AP` (`--mode disabled|blacklist|whitelist`,
+  `--add MAC...`, `--remove MAC...`, `--clear`) read and write the access-point
+  `MACFiltering/Mode` and rewrite the whole `MACAddresses` list with `setValue`.
+- `wifi radio-advanced RADIO` reads the advanced radio leaves; `wifi radio-set` adds the matching
+  flags (auto-channel refresh, extension channel, guard interval, beacon/DTIM periods, frag/RTS
+  thresholds, retry limits, preamble, packet aggregation and MCS), and `wifi set` adds
+  `--wmm`/`--uapsd`/`--direct-multicast on|off`.
+- `host block IDENT --hours N`, `host unblock IDENT`, `host hide IDENT` and `host unhide IDENT`
+  write `UnblockHoursCount` (N or 0) and `Hidden` (true or false) for the resolved host; the commands
+  document only the leaf they write.
+- `firewall set [--port-scan-detection on|off] [--block-fragmented on|off]` writes
+  `Device/Firewall/PortScanDetection` and `Device/Firewall/BlockFragmentedIPPackets`.
+- `time set` (`--enable`/`--disable`, `--server N HOST` repeatable with N 1..=5, `--timezone`,
+  `--sync-interval`) writes `Device/Time/Enable`, `NTPServer<N>`, `LocalTimeZone` and
+  `NTPSyncInterval`; the flat `time` read is unchanged.
+- `dns set` changes the router resolver (`Device/DNS`): `--relay-enable`/`--relay-disable`,
+  `--client-enable`/`--client-disable`, `--cache-size`, `--forward-uid UID`,
+  `--forward-server IP` (1..=45 characters), `--forward-enable`/`--forward-disable`, and
+  `--forward-remove UID` (sends `deleteChild`, so it needs `--yes` unless `--dry-run`). It is
+  distinct from `dhcp set --dns`, which changes the DNS servers handed to DHCP clients.
+- The `dns` read adds an additive `forwardings` list of `{uid, server, enable}` rows from
+  `Relay/Forwardings/Forwarding`, without changing the existing keys; the human `Dns` view renders
+  it as a `forwardings:` table.
+
+Global flags: `--host`, `--user/-u`, `--password/-p`, `--config`, `-o/--output`,
+`--color <auto|always|never>`, `-f/--fields`, `-w/--where` (repeatable), `-n/--limit`,
+`--show-secrets`, `--no-cache`, `--dry-run`, `--yes/-y`.
 Flags are accepted globally and after the subcommand, matching the oracle's `output_options` on
 every command (`cli.py:59-97`). `--dry-run`/`--yes` are attached per write command in the oracle
 (`cli.py:96-101`); the target makes them root-global, a recorded superset. The guards live in
@@ -1259,10 +1334,12 @@ oracle uses to resolve its identifier, so `--dry-run` suppresses the write, not 
 pass through the output pipeline, so a secret-suffixed xpath's `parameters.value` is redacted unless
 `--show-secrets` asks for it (`RD-10`). `--no-cache` skips the session cache.
 
-Only three settings have a flag: `--host`, `--user` and `--password` replace the corresponding
-`[modem]` value for one run and never write the file; `--config` selects the file. Every other
-setting comes from `config.toml` (§12.6) and changes only through `sagemcom config set`.
-`-o/--output` stays a per-command presentation choice that overrides `[output] format` for that run.
+Only three modem settings have a flag: `--host`, `--user` and `--password` replace the corresponding
+`[modem]` value for one run and never write the file; `--config` selects the file. Every other modem,
+connection and daemon setting comes from `config.toml` (§12.6) and changes only through
+`sagemcom config set`. `-o/--output` and `--color` are per-command presentation choices that override
+`[output] format` and `[output] color` for one run and never write the file. The default format is
+`human` and the default color mode is `auto`; no environment variable sets either.
 
 The `config` group is the only writer of the file, and it runs before a configuration exists:
 
@@ -1298,6 +1375,11 @@ equivalent when something else changed the file. Both require the file to load a
 
 ### 12.2 Output pipeline
 
+**Policy.** `human` is the default output format (`Format::default()` and `output.format`); the
+machine formats remain available and keep their parity tiers (§5.6). `-o/--output` overrides
+`[output] format` for one run, and `--color <auto|always|never>` overrides `[output] color`; neither
+writes the file, and no environment variable sets format or color.
+
 Order is fixed: **redact → filter → limit → project → render** (`output.py:130-138`).
 
 - Redaction: `SECRET_KEY = (pass(word|phrase)|secret|presharedkey|wepkey|pin|token)$`,
@@ -1307,12 +1389,39 @@ Order is fixed: **redact → filter → limit → project → render** (`output.
 - Filter: `key=val`, `key!=val`, `key~substr`, `key>n`, `key<n`; repeatable, AND.
 - Limit: list rows only.
 - Project: dotted paths; list indexes allowed.
-- Render:
-  - `json` (default): compact, UTF-8.
-  - `pretty`: two-space indent, UTF-8.
-  - `jsonl`: one compact row per line; a non-list is one row.
-  - `tsv`: header from the union of keys in first-seen order; cells replace tab/newline.
-  - `raw`: a string as-is; other values through the cell renderer.
+- Render formats:
+
+| Format | Layout | Default |
+|---|---|---|
+| `human` | Per-command bespoke view or generic layout; ANSI palette when color is on; UTF-8 | Yes (CLI and config default) |
+| `json` | Compact JSON, UTF-8 | `batch` default when no `-o` is given and the effective format is `human` |
+| `pretty` | Two-space indented JSON, UTF-8 | — |
+| `jsonl` | One compact row per line; a non-list is one row | — |
+| `tsv` | Header from the union of keys in first-seen order; cells replace tab/newline | — |
+| `raw` | A string as-is; other values through the cell renderer | — |
+
+**Human renderer.** `HumanView::from_command` selects a bespoke layout for each command;
+`output/human/views/` dispatches device views (`status`, `info`, `hosts`, `host show`, `wan`, `fiber`,
+`lan`, `time`, `voice`, `usb`, `leds`, Wi-Fi list/show/radios/clients/steering/mac-filter/
+radio-advanced), network views (`dns`, `dhcp`, `portfw`, `dmz`, `upnp`, `firewall`, `ddns`, `diag`)
+and meta/system views (`describe`, `tree`, `commands`, `get`, `login`/`logout`, writes, dry-run,
+daemon and config). `HumanView::Generic` is the fallback for plain or raw commands (`paths`, `batch`,
+`hosts --raw`, `wan --raw`, `wifi neighbors`, `system logs` without `--save`) and for any shape a view
+does not handle: scalar values render inline, objects align `key: value` rows, arrays of objects
+render aligned tables with headers, scalar arrays join with commas, and empty containers render the
+muted `(none)` placeholder. Dry-run selects the preview view for writes and `daemon reboot`. The
+generic renderer and every bespoke view compute widths on plain text, so color never changes
+alignment and color off emits no escape bytes. The palette comes only from `sagemcom-config`.
+
+**Color.** `Palette::from_config` maps each `output.colors` role to an ANSI SGR code; `default` maps
+to the empty code. `auto` turns color on only when the destination stream is a terminal (stdout for
+results, stderr for errors and warnings, checked independently); `always` forces it on and `never`
+turns it off.
+
+**Batch.** `batch` keeps compact JSON as its default: `run` switches the effective `human` format to
+`json` only when no `-o/--output` flag is given and the effective format is `human`. An explicit
+`-o human` renders the generic human view, and a configured non-human format is respected.
+
 - Empty render writes nothing (`output.py:137-138`).
 - `system logs --save PATH`: the downloaded log text is written with mode 0600 (created 0600, never
   widened) and is passed through the same redaction pass before it is written. This is target
@@ -1354,8 +1463,20 @@ Mapping from `ApiError`:
   `schema_version`, empty required key, or an unresolved socket path) is `configuration` (8) and
   names the file and the key. A 409 from `check-now` is not retried.
 
-Errors go to stderr as compact JSON `{"error":{"type":"…","message":"…"}}` (`output.py:141-142`),
-with ASCII escaping.
+Errors follow the selected format and go to stderr. The default `human` format writes `error:
+<message>` plus one trailing newline; the machine error type is omitted. Extras follow in insertion
+order: a scalar as `  key: value`, and a container as `  key:` with the generic human rendering
+indented below. With color on, `error:` uses the `error` role and extra keys use the `key` role.
+Every machine format (`json`, `pretty`, `jsonl`, `tsv`, `raw`) keeps the compact JSON envelope
+`{"error":{"type":"…","message":"…"}}` (`output.py:141-142`) with ASCII escaping (`\uXXXX`, astral
+scalars as surrogate pairs).
+
+Warnings are written to stderr before stdout, each as a styled line using the `warn` role when
+stderr color is on; warnings are always plain text, never the JSON envelope. Color mode is `--color`
+when given, else `output.color`; `auto` enables ANSI only when the stream is a terminal, resolved
+independently for stdout and stderr. `main.rs` resolves the error and warning style from a
+best-effort parse of `config.toml` before the command runs, falling back to `Config::default().output`
+when the path cannot be resolved or the file cannot be read or parsed.
 
 ### 12.4 Destructive commands
 
@@ -1395,11 +1516,29 @@ verify_tls = true
 saltrouter_compat = false
 
 [output]
-format = "json"        # json | pretty | jsonl | tsv | raw
+format = "human"       # human | json | pretty | jsonl | tsv | raw
+color = "auto"         # auto | always | never
+
+[output.colors]
+# ANSI color names, or "default" for no color; `brightblack` aliases `grey`.
+heading = "brightcyan"         # section titles and table headers
+key = "brightblue"             # object keys and field labels
+string = "default"             # string values
+number = "brightyellow"        # numeric values
+boolean_true = "brightgreen"   # true values and on/active indicators
+boolean_false = "brightred"    # false values and off/inactive indicators
+null = "grey"                  # null and absent values
+info = "brightcyan"            # informational status lines
+ok = "brightgreen"             # success results and write confirmations
+warn = "brightyellow"          # warning lines on stderr
+error = "brightred"            # error lines on stderr and failed states
+muted = "grey"                 # secondary text, (none) markers and hints
 ```
 
 The other sections (`[daemon]`, `[probes]`, `[control]`, `[logging]`) are in §10.1; `config init`
 writes the complete commented template. This excerpt shows the part a CLI-only operator touches.
+A missing `color` key, a missing `[output.colors]` table, or any missing color item falls back to the
+schema defaults; `format` remains required.
 
 Resolution:
 
@@ -1407,10 +1546,11 @@ Resolution:
 2. `$XDG_CONFIG_HOME/sagemcom/config.toml`.
 3. `$HOME/.config/sagemcom/config.toml`.
 
-There is no environment layer and no `.env`: no environment variable sets a setting. The only
-per-run overrides are `--host`, `--user` and `--password`, which never write the file. Every other
-value comes from the file: `[output] format` is the default that `-o` overrides for one command,
-and `[connection]` drives the transport.
+There is no environment layer and no `.env`: no environment variable sets a setting, including the
+output format or color mode (there is no `NO_COLOR` handling). The per-run overrides are `--host`,
+`--user` and `--password` for `[modem]`, `-o/--output` for `[output] format`, and `--color` for
+`[output] color`; none writes the file. Every other value comes from the file, and `[connection]`
+drives the transport.
 
 The environment variables that survive are not settings: `HOME` and `XDG_CONFIG_HOME` locate the
 file, `XDG_CACHE_HOME` locates the session cache, `XDG_RUNTIME_DIR` supplies the Linux default
@@ -1543,7 +1683,8 @@ pub enum TransportError {
   macOS tees to stdout and its own rotating `~/Library/Logs/sagemcom-daemon.log` (0600, five files of
   10 MiB); launchd keeps `StandardErrorPath` for stderr and sets no `StandardOutPath`. Linux writes
   to journald unless a file is selected explicitly.
-- CLI: no `tracing` (the runbook bans it for the bespoke output). Errors are the JSON envelope.
+- CLI: no `tracing` (the runbook bans it for the bespoke output). Errors use the human
+  `error: <message>` line by default; the machine formats keep the JSON envelope.
 - The library's `Debug` implementations redact with the literal `<redacted>`: `ClientConfig`
   (password), `Session` (session id, nonce), and `EnvelopeBody` (session id, auth key). `WanStatus`
   and the models carry no secrets. The redaction is asserted by tests, not by a comment.
