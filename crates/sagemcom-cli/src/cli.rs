@@ -1955,7 +1955,13 @@ pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
             let resolved = resolve_config(&global)?;
             let is_tty = std::io::stdout().is_terminal();
             let mut options = output_options(&global, &resolved, is_tty)?;
-            options.human.view = HumanView::from_command(&command);
+            if matches!(&command, Command::Batch { .. })
+                && global.output.is_none()
+                && options.format == Format::Human
+            {
+                options.format = Format::Json;
+            }
+            options.human.view = HumanView::human_view_for(&command, global.dry_run);
             let context = RunContext {
                 global: &global,
                 resolved: &resolved,
@@ -2604,11 +2610,261 @@ pub(crate) fn color_enabled(mode: sagemcom_config::ColorMode, is_tty: bool) -> b
 
 impl HumanView {
     /// Select the human layout for one command.
-    ///
-    /// Phase 5 adds the bespoke layouts for each command family.
     #[must_use]
-    pub(crate) fn from_command(_command: &Command) -> Self {
-        Self::Generic
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the flat match keeps every command leaf visible in one place"
+    )]
+    pub(crate) fn from_command(command: &Command) -> Self {
+        match command {
+            Command::Get { xpaths } => {
+                if xpaths.len() == 1 {
+                    Self::GetScalar
+                } else {
+                    Self::GetMulti
+                }
+            }
+            Command::Tree { .. } => Self::Tree,
+            Command::Describe { .. } => Self::Describe,
+            Command::Commands => Self::Commands,
+            Command::Paths { .. } | Command::Batch { .. } => Self::Generic,
+            Command::Set { .. }
+            | Command::Add { .. }
+            | Command::Delete { .. }
+            | Command::Rpc { .. } => Self::Write,
+            Command::Login => Self::Login,
+            Command::Logout => Self::Logout,
+            Command::Status => Self::Status,
+            Command::Info { .. } => Self::Info,
+            Command::Hosts { raw, .. } => {
+                if *raw {
+                    Self::Generic
+                } else {
+                    Self::Hosts
+                }
+            }
+            Command::Wan { raw } => {
+                if *raw {
+                    Self::Generic
+                } else {
+                    Self::Wan
+                }
+            }
+            Command::Fiber => Self::Fiber,
+            Command::Lan => Self::Lan,
+            Command::Dns { command } => dns_view(command.as_ref()),
+            Command::Time { command } => time_view(command.as_ref()),
+            Command::Voice => Self::Voice,
+            Command::Usb => Self::Usb,
+            Command::Leds { mode } => {
+                if mode.is_none() {
+                    Self::Leds
+                } else {
+                    Self::Write
+                }
+            }
+            Command::Host { command } => host_view(command),
+            Command::Wifi { command } => wifi_view(command),
+            Command::Dhcp { command } => dhcp_view(command),
+            Command::Portfw { command } => portfw_view(command),
+            Command::Dmz { command } => dmz_view(command),
+            Command::Upnp { command } => upnp_view(command),
+            Command::Firewall { command } => firewall_view(command),
+            Command::Ddns { command } => ddns_view(command),
+            Command::Diag { command } => diag_view(command),
+            Command::System { command } => system_view(command),
+            Command::Daemon { command } => daemon_view(command),
+            Command::Config { command } => config_view(command),
+        }
+    }
+
+    /// Select the human layout for one command and dry-run flag.
+    #[must_use]
+    pub(crate) fn human_view_for(command: &Command, dry_run: bool) -> Self {
+        let view = Self::from_command(command);
+        if dry_run && view.uses_dry_run() {
+            Self::DryRun
+        } else {
+            view
+        }
+    }
+
+    /// Return whether a dry run selects the preview layout.
+    const fn uses_dry_run(self) -> bool {
+        matches!(self, Self::Write | Self::DaemonReboot)
+    }
+}
+
+/// Select the layout of the `dns` group.
+fn dns_view(command: Option<&DnsCommand>) -> HumanView {
+    match command {
+        None => HumanView::Dns,
+        Some(DnsCommand::Set { .. }) => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `time` group.
+fn time_view(command: Option<&TimeCommand>) -> HumanView {
+    match command {
+        None => HumanView::Time,
+        Some(TimeCommand::Set { .. }) => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `host` group.
+fn host_view(command: &HostCommand) -> HumanView {
+    match command {
+        HostCommand::Show { .. } => HumanView::HostShow,
+        HostCommand::Rename { .. }
+        | HostCommand::SetType { .. }
+        | HostCommand::Forget { .. }
+        | HostCommand::Block { .. }
+        | HostCommand::Unblock { .. }
+        | HostCommand::Hide { .. }
+        | HostCommand::Unhide { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `wifi` group.
+fn wifi_view(command: &WifiCommand) -> HumanView {
+    match command {
+        WifiCommand::List => HumanView::WifiList,
+        WifiCommand::Show { .. } => HumanView::WifiShow,
+        WifiCommand::Radios => HumanView::WifiRadios,
+        WifiCommand::RadioAdvanced { .. } => HumanView::WifiRadioAdvanced,
+        WifiCommand::Clients { .. } => HumanView::WifiClients,
+        WifiCommand::Neighbors => HumanView::Generic,
+        WifiCommand::Steering { command } => steering_view(command),
+        WifiCommand::MacFilter { command } => mac_filter_view(command),
+        WifiCommand::Set { .. }
+        | WifiCommand::RadioSet { .. }
+        | WifiCommand::Wps { .. }
+        | WifiCommand::Scan { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the band-steering subcommands.
+fn steering_view(command: &SteeringCommand) -> HumanView {
+    match command {
+        SteeringCommand::Show => HumanView::WifiSteering,
+        SteeringCommand::Set { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the MAC-filter subcommands.
+fn mac_filter_view(command: &MacFilterCommand) -> HumanView {
+    match command {
+        MacFilterCommand::Show { .. } => HumanView::WifiMacFilter,
+        MacFilterCommand::Set { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `dhcp` group.
+fn dhcp_view(command: &DhcpCommand) -> HumanView {
+    match command {
+        DhcpCommand::Leases { .. } => HumanView::DhcpLeases,
+        DhcpCommand::Reservations => HumanView::DhcpReservations,
+        DhcpCommand::Reserve { .. } | DhcpCommand::Unreserve { .. } | DhcpCommand::Set { .. } => {
+            HumanView::Write
+        }
+    }
+}
+
+/// Select the layout of the `portfw` group.
+fn portfw_view(command: &PortfwCommand) -> HumanView {
+    match command {
+        PortfwCommand::List { .. } => HumanView::Portfw,
+        PortfwCommand::Add { .. }
+        | PortfwCommand::Rm { .. }
+        | PortfwCommand::Enable { .. }
+        | PortfwCommand::Disable { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `dmz` group.
+fn dmz_view(command: &DmzCommand) -> HumanView {
+    match command {
+        DmzCommand::Show => HumanView::Dmz,
+        DmzCommand::Set { .. } | DmzCommand::Off => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `upnp` group.
+fn upnp_view(command: &UpnpCommand) -> HumanView {
+    match command {
+        UpnpCommand::Show => HumanView::Upnp,
+        UpnpCommand::On | UpnpCommand::Off => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `firewall` group.
+fn firewall_view(command: &FirewallCommand) -> HumanView {
+    match command {
+        FirewallCommand::Show => HumanView::Firewall,
+        FirewallCommand::Level { .. }
+        | FirewallCommand::Ping { .. }
+        | FirewallCommand::Set { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `ddns` group.
+fn ddns_view(command: &DdnsCommand) -> HumanView {
+    match command {
+        DdnsCommand::Show => HumanView::Ddns,
+        DdnsCommand::Set { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `diag` group.
+fn diag_view(command: &DiagCommand) -> HumanView {
+    match command {
+        DiagCommand::Arp => HumanView::DiagArp,
+        DiagCommand::SpeedtestResults => HumanView::DiagSpeedtestResults,
+        DiagCommand::Ping { .. }
+        | DiagCommand::Traceroute { .. }
+        | DiagCommand::Nslookup { .. }
+        | DiagCommand::Arping
+        | DiagCommand::DhcpServers
+        | DiagCommand::Speedtest { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `system` group.
+fn system_view(command: &SystemCommand) -> HumanView {
+    match command {
+        SystemCommand::Logs { save: Some(_), .. } => HumanView::SystemLogsSaved,
+        SystemCommand::Logs { save: None, .. } => HumanView::Generic,
+        SystemCommand::Accounts => HumanView::SystemAccounts,
+        SystemCommand::Reboot
+        | SystemCommand::FactoryReset { .. }
+        | SystemCommand::Password { .. } => HumanView::Write,
+    }
+}
+
+/// Select the layout of the `daemon` group.
+fn daemon_view(command: &DaemonCommand) -> HumanView {
+    match command {
+        DaemonCommand::Status => HumanView::DaemonStatus,
+        DaemonCommand::Config { command } => match command {
+            DaemonConfigCommand::Show => HumanView::DaemonConfig,
+        },
+        DaemonCommand::CheckNow => HumanView::DaemonCheck,
+        DaemonCommand::Reboot => HumanView::DaemonReboot,
+        DaemonCommand::Stop => HumanView::DaemonStop,
+        DaemonCommand::Reload => HumanView::DaemonReload,
+    }
+}
+
+/// Select the layout of the `config` group.
+fn config_view(command: &ConfigCommand) -> HumanView {
+    match command {
+        ConfigCommand::Init { .. } => HumanView::ConfigInit,
+        ConfigCommand::Path => HumanView::ConfigPath,
+        ConfigCommand::List => HumanView::ConfigList,
+        ConfigCommand::Get { .. } => HumanView::ConfigScalar,
+        ConfigCommand::Set { .. } => HumanView::ConfigSet,
+        ConfigCommand::Migrate { .. } => HumanView::ConfigMigrate,
+        ConfigCommand::Doctor => HumanView::ConfigDoctor,
     }
 }
 

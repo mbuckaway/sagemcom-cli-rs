@@ -17,19 +17,19 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use sagemcom_config::{
-    Config, GetOptions, KeyError, Migration, keys, load, migrate, save, template, validate,
+    Config, GetOptions, KeyError, keys, load, migrate, save, template, validate,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    CliError, ConfigCommand, GlobalArgs, RunOutput, color_enabled, connection_timeout,
+    CliError, ConfigCommand, Format, GlobalArgs, RunOutput, color_enabled, connection_timeout,
     effective_color_mode, finish, format_from_config,
 };
 use crate::config;
 use crate::daemon_client::{self, DaemonClient, DaemonError};
 use crate::exit::{EXIT_CONFIG, EXIT_NETWORK};
 use crate::output::OutputOptions;
-use crate::output::human::{HumanRender, HumanView, Palette};
+use crate::output::human::{HumanRender, HumanView, Palette, render_human};
 
 /// Set the dotted key that names the login password.
 const PASSWORD_KEY: &str = "modem.password";
@@ -86,6 +86,44 @@ struct MigrateRequest<'a> {
     force: bool,
     /// Set the environment file that supplies the password.
     import_env_file: Option<&'a Path>,
+}
+
+/// Render one configuration-group value with the configured palette.
+struct ConfigStyle<'a> {
+    /// Hold the global flags.
+    global: &'a GlobalArgs,
+    /// Look up one environment value.
+    env: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl ConfigStyle<'_> {
+    /// Render one configuration value as human text with one trailing newline.
+    fn render(&self, config: Option<&Config>, request: (HumanView, &Value)) -> String {
+        let output = self.output_config(config);
+        let mode = effective_color_mode(self.global.color, output.color);
+        let color = color_enabled(mode, std::io::stdout().is_terminal());
+        let human = HumanRender {
+            view: request.0,
+            color,
+            palette: Palette::from_config(&output.colors),
+        };
+        let mut text = render_human(request.1, &human);
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Resolve the output settings from the loaded or readable configuration.
+    fn output_config(&self, config: Option<&Config>) -> sagemcom_config::OutputConfig {
+        if let Some(config) = config {
+            return config.output.clone();
+        }
+        let Ok(path) = resolve_path(self.global, self.env) else {
+            return Config::default().output;
+        };
+        config::read_config(&path).map_or_else(|_| Config::default().output, |config| config.output)
+    }
 }
 
 /// Run one configuration command.
@@ -157,21 +195,24 @@ fn run_init(
     }
     let document = template::render(&Config::default());
     save::write_atomic(&path, document.as_bytes()).map_err(|error| save_error(&path, &error))?;
+    let value = json!({
+        "path": path.to_string_lossy(),
+        "hints": [
+            "sagemcom config set modem.host <host>",
+            "sagemcom config set modem.user <user>",
+            format!("sagemcom config set {PASSWORD_KEY} --stdin"),
+        ],
+    });
+    let style = ConfigStyle {
+        global,
+        env: inputs.env,
+    };
+    let text = style.render(None, (HumanView::ConfigInit, &value));
     Ok(RunOutput {
-        text: init_text(&path),
+        text,
         warnings: Vec::new(),
         exit_code: 0,
     })
-}
-
-/// Build the `config init` report.
-fn init_text(path: &Path) -> String {
-    format!(
-        "wrote {}\nset the modem settings before the first run:\n  sagemcom config set modem.host \
-         <host>\n  sagemcom config set modem.user <user>\n  sagemcom config set \
-         {PASSWORD_KEY} --stdin\n",
-        path.display()
-    )
 }
 
 /// Run `config path`.
@@ -181,8 +222,10 @@ fn run_path(
 ) -> Result<RunOutput, CliError> {
     let path = resolve_path(global, env)?;
     let state = if path.exists() { "present" } else { "absent" };
+    let value = json!({"path": path.to_string_lossy(), "state": state});
+    let style = ConfigStyle { global, env };
     Ok(RunOutput {
-        text: format!("{} ({state})\n", path.display()),
+        text: style.render(None, (HumanView::ConfigPath, &value)),
         warnings: Vec::new(),
         exit_code: 0,
     })
@@ -196,7 +239,11 @@ fn run_list(
     let (_path, config) = load_existing(global, env)?;
     let entries = list_entries(&config, global.show_secrets)?;
     let text = match global.output {
-        None => plain_lines(&entries),
+        None | Some(Format::Human) => {
+            let value = entries_object(&entries);
+            let style = ConfigStyle { global, env };
+            style.render(Some(&config), (HumanView::ConfigList, &value))
+        }
         Some(_format) => {
             finish(
                 &entries_object(&entries),
@@ -226,18 +273,6 @@ fn list_entries(config: &Config, reveal_secrets: bool) -> Result<Vec<(String, Va
         .collect()
 }
 
-/// Render one entry per line as `key = value`.
-fn plain_lines(entries: &[(String, Value)]) -> String {
-    let mut text = String::new();
-    for (key, value) in entries {
-        text.push_str(key);
-        text.push_str(" = ");
-        text.push_str(&scalar_text(value));
-        text.push('\n');
-    }
-    text
-}
-
 /// Build one object that maps each dotted key to its value.
 fn entries_object(entries: &[(String, Value)]) -> Value {
     let object: Map<String, Value> = entries
@@ -245,15 +280,6 @@ fn entries_object(entries: &[(String, Value)]) -> Value {
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     Value::Object(object)
-}
-
-/// Render one value as plain text: a string without quotes, anything else as
-/// compact JSON.
-fn scalar_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
 }
 
 /// Run `config get`.
@@ -272,7 +298,10 @@ fn run_get(
         Err(error) => return Err(key_cli_error(&error)),
     };
     let text = match global.output {
-        None => format!("{}\n", scalar_text(&value)),
+        None | Some(Format::Human) => {
+            let style = ConfigStyle { global, env };
+            style.render(Some(&config), (HumanView::ConfigScalar, &value))
+        }
         Some(_format) => finish(&value, Vec::new(), &group_options(global))?.text,
     };
     Ok(RunOutput {
@@ -377,8 +406,10 @@ async fn set_value(
         warnings.push(message);
     }
     let shown = keys::get(&config, request.key).map_err(|error| key_cli_error(&error))?;
+    let value = json!({"key": request.key, "value": shown});
+    let style = ConfigStyle { global, env };
     Ok(RunOutput {
-        text: format!("{} = {}\n", request.key, scalar_text(&shown)),
+        text: style.render(Some(&config), (HumanView::ConfigSet, &value)),
         warnings,
         exit_code: 0,
     })
@@ -462,8 +493,16 @@ fn run_migrate(
     }
     let document = template::render(&migration.config);
     save::write_atomic(&path, document.as_bytes()).map_err(|error| save_error(&path, &error))?;
+    let value = json!({
+        "path": path.to_string_lossy(),
+        "carried": &migration.carried,
+        "dropped": &migration.dropped,
+        "added": &migration.added,
+        "password_empty": migration.config.modem.password.expose().is_empty(),
+    });
+    let style = ConfigStyle { global, env };
     Ok(RunOutput {
-        text: migrate_text(&path, &migration),
+        text: style.render(Some(&migration.config), (HumanView::ConfigMigrate, &value)),
         warnings: Vec::new(),
         exit_code: 0,
     })
@@ -505,37 +544,6 @@ fn read_env_password(path: &Path) -> Result<Option<String>, CliError> {
     Ok(migrate::parse_env_file(&text))
 }
 
-/// Build the `config migrate` report.
-fn migrate_text(path: &Path, migration: &Migration) -> String {
-    let mut text = format!("wrote {}\n", path.display());
-    push_line(&mut text, "carried", &joined(&migration.carried));
-    push_line(&mut text, "dropped", &joined(&migration.dropped));
-    push_line(&mut text, "added", &joined(&migration.added));
-    if migration.config.modem.password.expose().is_empty() {
-        text.push_str(
-            "modem.password is still empty; run `sagemcom config set modem.password --stdin`\n",
-        );
-    }
-    text
-}
-
-/// Append one `label: value` line.
-fn push_line(text: &mut String, label: &str, value: &str) {
-    text.push_str(label);
-    text.push_str(": ");
-    text.push_str(value);
-    text.push('\n');
-}
-
-/// Join one report list, or name the empty case.
-fn joined(items: &[String]) -> String {
-    if items.is_empty() {
-        "(none)".to_owned()
-    } else {
-        items.join(", ")
-    }
-}
-
 /// Run `config doctor` and report every check.
 fn run_doctor(
     global: &GlobalArgs,
@@ -544,8 +552,15 @@ fn run_doctor(
 ) -> Result<RunOutput, CliError> {
     let path = resolve_path(global, env)?;
     let report = DoctorReport::build(&path, env, reachable);
+    let checks = report
+        .checks
+        .iter()
+        .map(|check| json!({"name": check.name, "problem": check.problem.as_deref()}))
+        .collect::<Vec<Value>>();
+    let value = json!({"path": path.to_string_lossy(), "checks": checks});
+    let style = ConfigStyle { global, env };
     Ok(RunOutput {
-        text: report.text(&path),
+        text: style.render(None, (HumanView::ConfigDoctor, &value)),
         warnings: Vec::new(),
         exit_code: report.exit_code(),
     })
@@ -633,28 +648,6 @@ impl DoctorReport {
             return EXIT_NETWORK;
         }
         0
-    }
-
-    /// Render the checklist, one line per check.
-    fn text(&self, path: &Path) -> String {
-        let mut text = format!("config doctor: {}\n", path.display());
-        for check in &self.checks {
-            match &check.problem {
-                None => {
-                    text.push_str("ok   ");
-                    text.push_str(check.name);
-                    text.push('\n');
-                }
-                Some(problem) => {
-                    text.push_str("FAIL ");
-                    text.push_str(check.name);
-                    text.push_str(": ");
-                    text.push_str(problem);
-                    text.push('\n');
-                }
-            }
-        }
-        text
     }
 }
 

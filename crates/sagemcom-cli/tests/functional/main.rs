@@ -7140,7 +7140,7 @@ fn test_cli_wifi_steering_set_human_default_renders_ok() -> Result<(), Box<dyn s
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout.as_slice(), b"ok: true\n");
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
     assert_eq!(
         count_method(&runtime.block_on(modem.recording()), "setValue"),
         1
@@ -7812,7 +7812,7 @@ fn test_cli_host_block_human_default_renders_ok() -> Result<(), Box<dyn std::err
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout.as_slice(), b"ok: true\n");
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
     Ok(())
 }
 
@@ -8045,9 +8045,10 @@ fn test_cli_firewall_set_dry_run_human_default_previews_the_actions()
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert!(stdout.contains("dry_run: true"));
+    assert!(stdout.contains("would send:"));
     assert!(stdout.contains("setValue"));
     assert!(stdout.contains("Device/Firewall/PortScanDetection"));
+    assert!(stdout.contains("value=true"));
     assert!(!stdout.contains('\u{1b}'));
     Ok(())
 }
@@ -8232,7 +8233,7 @@ fn test_cli_time_set_human_default_renders_ok() -> Result<(), Box<dyn std::error
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout.as_slice(), b"ok: true\n");
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
     assert_eq!(
         count_method(&runtime.block_on(modem.recording()), "setValue"),
         1
@@ -8590,10 +8591,896 @@ fn test_cli_dns_set_human_default_renders_ok() -> Result<(), Box<dyn std::error:
 
     // Assert
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout.as_slice(), b"ok: true\n");
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
     assert_eq!(
         count_method(&runtime.block_on(modem.recording()), "setValue"),
         1
     );
+    Ok(())
+}
+
+// -------------------------------------------- Phase 5 bespoke human views
+
+#[test]
+fn test_cli_status_human_default_renders_labels_and_no_ansi()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliStatus);
+    modem.set_get_reply_for(WAN_XPATH, Fixture::CliStatus);
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliStatus,
+    );
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliStatus);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliStatus);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-status")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["status"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.starts_with("FAST3896  firmware sw1.2.3  serial SER-1\n"));
+    assert!(stdout.contains("uptime: 1h 0m 0s"));
+    assert!(stdout.contains("status:  UP"));
+    assert!(stdout.contains("rx:     -19.8 dBm"));
+    assert!(stdout.contains("RADIO2G4  home  true  UP"));
+    assert!(stdout.contains("hosts: 1 active, 2 known"));
+    assert!(!stdout.starts_with('{'));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_info_human_default_renders_device_memory_and_cpu()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) =
+        start_with("human-info", &[("Device/DeviceInfo", Fixture::CliInfo)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["info"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("device:"));
+    assert!(stdout.contains("ModelName:       FAST3896"));
+    assert!(stdout.contains("memory:"));
+    assert!(stdout.contains("cpu: 12%"));
+    assert!(stdout.contains("temperatures: 42"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_hosts_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) =
+        start_with("human-hosts", &[("Device/Hosts/Hosts", Fixture::CliHosts)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["hosts"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.starts_with("uid  name"));
+    assert!(stdout.contains("laptop"));
+    assert!(stdout.contains("COMPUTER"));
+    assert!(stdout.contains("1h 0m 0s"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wan_human_default_renders_addresses_and_stats() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-wan", &[(WAN_XPATH, Fixture::WanIpData)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wan"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("status: UP"));
+    assert!(stdout.contains("interface: ppp0"));
+    assert!(stdout.contains("ipv4:"));
+    assert!(stdout.contains("stats:"));
+    assert!(stdout.contains("20.3 GiB"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_fiber_human_default_renders_optical_metrics() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliFiber,
+    );
+    modem.set_get_reply_for("Device/Optical/G988", Fixture::CliFiber);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-fiber")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["fiber"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("optical:"));
+    assert!(stdout.contains("rx:          -19.8 dBm"));
+    assert!(stdout.contains("images:"));
+    assert!(stdout.contains("ACME"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_lan_human_default_renders_pool() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/IP/Interfaces/Interface[Alias=\"IP_BR_LAN\"]/IPv4Addresses",
+        Fixture::CliLan,
+    );
+    modem.set_get_reply_for(
+        "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]",
+        Fixture::CliLan,
+    );
+    modem.set_get_reply_for("Device/DHCPv4/Server/Enable", Fixture::CliLan);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-lan")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["lan"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("ipv4:"));
+    assert!(stdout.contains("dhcp server: true"));
+    assert!(stdout.contains("pool:"));
+    assert!(stdout.contains("LeaseTime:   1d 0h 0m 0s"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_time_human_default_renders_clock_fields() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-time", &[("Device/Time", Fixture::CliTime)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["time"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("CurrentLocalTime:"));
+    assert!(stdout.contains("pool.ntp.org"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_voice_human_default_renders_lines_and_ports() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-voice",
+        &[("Device/Services/VoiceServices", Fixture::CliVoice)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["voice"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("lines:"));
+    assert!(stdout.contains("FXS1"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_usb_human_default_renders_interfaces_and_devices()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-usb", &[("Device/USB", Fixture::CliUsb)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["usb"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("enabled: true"));
+    assert!(stdout.contains("interfaces:"));
+    assert!(stdout.contains("devices:"));
+    assert!(stdout.contains("1d6b"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_human_default_renders_state() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/Managers/Led/LedPowerSaving", Fixture::CliLeds);
+    modem.set_get_reply_for("Device/Managers/Led/LedPowerSavingMode", Fixture::CliLeds);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-leds")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["leds"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout, "power_saving: false\nmode:         Auto\n");
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_list_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-wifi-list",
+        &[
+            ("Device/WiFi/SSIDs", Fixture::CliWifiList),
+            ("Device/WiFi/AccessPoints", Fixture::CliWifiList),
+            ("Device/WiFi/Radios", Fixture::CliWifiList),
+        ],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wifi", "list"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("alias"));
+    assert!(stdout.contains("WL_PRIV_5G"));
+    assert!(stdout.contains("WPA2_PERSONAL"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_show_human_default_renders_single_row() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-wifi-show",
+        &[
+            ("Device/WiFi/SSIDs", Fixture::CliWifiShow),
+            ("Device/WiFi/AccessPoints", Fixture::CliWifiShow),
+            ("Device/WiFi/Radios", Fixture::CliWifiShow),
+        ],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wifi", "show", "PRIV1"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("WL_PRIV_5G"));
+    assert!(stdout.contains("***"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_radios_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-wifi-radios",
+        &[("Device/WiFi/Radios", Fixture::CliWifiRadios)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wifi", "radios"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("RADIO5G"));
+    assert!(stdout.contains("a,ac,ax"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_clients_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-wifi-clients",
+        &[
+            ("Device/WiFi/AccessPoints", Fixture::CliWifiClients),
+            ("Device/Hosts/Hosts", Fixture::CliWifiClients),
+            ("Device/WiFi/SSIDs", Fixture::CliWifiClients),
+        ],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wifi", "clients"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("laptop"));
+    assert!(stdout.contains("802.11ax"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_show_human_default_renders_bullets()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_wifi_ap("human-wifi-mac-filter")?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["wifi", "mac-filter", "show", "PRIV1"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("mode: BLACKLIST"));
+    assert!(stdout.contains("  - aa:bb:cc:00:00:01"));
+    assert!(stdout.contains("  - aa:bb:cc:00:00:09"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_leases_human_default_humanizes_lease() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for(
+        "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/Clients",
+        Fixture::CliDhcpLeases,
+    );
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliDhcpLeases);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-dhcp-leases")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["dhcp", "leases"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("laptop"));
+    assert!(stdout.contains("1h 0m 0s"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dhcp_reservations_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-dhcp-res",
+        &[(
+            "Device/DHCPv4/Server/Pools/Pool[Alias=\"DEFAULT_POOL\"]/StaticAddresses",
+            Fixture::CliDhcpReservations,
+        )],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["dhcp", "reservations"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("RES_1"));
+    assert!(stdout.contains("192.0.2.50"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_portfw_list_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-portfw",
+        &[(PORT_MAPPINGS_XPATH, Fixture::CliPortfwList)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["portfw", "list"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("PORTFW_RULE_1"));
+    assert!(stdout.contains("ext_port"));
+    assert!(stdout.contains("TCP"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dmz_show_human_default_renders_block() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-dmz",
+        &[(
+            "Device/NAT/PortMappings/PortMapping[Service=\"DMZ\"]",
+            Fixture::CliDmzShow,
+        )],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["dmz", "show"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("enabled: true"));
+    assert!(stdout.contains("192.0.2.20"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_firewall_show_human_default_renders_interfaces()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-firewall",
+        &[("Device/Firewall", Fixture::CliFirewallShow)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["firewall", "show"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("port scan detection: true"));
+    assert!(stdout.contains("interfaces:"));
+    assert!(stdout.contains("IP_DATA"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_ddns_show_human_default_renders_clients() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-ddns",
+        &[("Device/Services/DynamicDNS", Fixture::CliDdnsShow)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["ddns", "show"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("services: dyndns, noip"));
+    assert!(stdout.contains("clients:"));
+    assert!(stdout.contains("home.example"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_upnp_show_human_default_renders_mappings() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/UPnP/Device", Fixture::CliUpnpShow);
+    modem.set_get_reply_for("Device/NAT/PortMappings", Fixture::CliUpnpShow);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-upnp")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["upnp", "show"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("enabled: true"));
+    assert!(stdout.contains("mappings:"));
+    assert!(stdout.contains("UPNP_1"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_arp_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-arp",
+        &[("Device/ARP/ArpTables", Fixture::CliDiagArp)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["diag", "arp"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("Br0"));
+    assert!(stdout.contains("Reachable"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_diag_speedtest_results_human_default_renders_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-speedtest",
+        &[(
+            "Device/IP/Diagnostics/SpeedTest",
+            Fixture::CliDiagSpeedtestResults,
+        )],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["diag", "speedtest-results"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("Download:"));
+    assert!(stdout.contains("History:"));
+    assert!(stdout.contains("speedtest.example"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_describe_human_default_renders_key_value_block()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-describe",
+        &[("Device/Firewall/Config", Fixture::CliDescribe)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["describe", "Device/Firewall/Config"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("xpath:      Device/Firewall/Config"));
+    assert!(stdout.contains("writable:   true"));
+    assert!(stdout.contains("enum:       LOW, HIGH"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_tree_human_default_renders_indented_shape() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-tree", &[("Device", Fixture::CliTree)])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["tree"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("DeviceInfo: {2 keys}"));
+    assert!(stdout.contains("Hosts:      [1 items]"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_commands_human_default_renders_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let cache = TempCacheRoot::new("human-commands")?;
+
+    // Act
+    let output = run_cli_mode(&cache, &["commands"], false)?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.starts_with("cmd"));
+    assert!(stdout.contains("status"));
+    assert!(stdout.contains("Return a one-shot health summary."));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_single_human_default_renders_raw_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetSingle);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-get-single")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["get", "Device/DeviceInfo/UpTime"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"100\n");
+    Ok(())
+}
+
+#[test]
+fn test_cli_get_multi_human_default_renders_aligned_rows() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply(Fixture::CliGetMulti);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-get-multi")?;
+
+    // Act
+    let output = run_leaf_human(
+        &cache,
+        &url,
+        &[
+            "get",
+            "Device/DeviceInfo/SerialNumber",
+            "Device/DeviceInfo/UpTime",
+        ],
+    )?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("Device/DeviceInfo/SerialNumber: SER-1"));
+    assert!(stdout.contains("Device/DeviceInfo/UpTime:       100"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_accounts_human_default_renders_lists() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-accounts",
+        &[("Device/UserAccounts", Fixture::CliSystemAccounts)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["system", "accounts"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("admin:"));
+    assert!(stdout.contains("write:     WAN"));
+    assert!(stdout.contains("read_only: LAN"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_system_logs_save_human_default_renders_saved_line()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-logs-save", &[])?;
+    let url = modem.url();
+    let path = cache.path().join("saved.log");
+    let path_text = path.to_string_lossy().into_owned();
+
+    // Act
+    let output = run_leaf_human(
+        &cache,
+        &url,
+        &["system", "logs", "--save", path_text.as_str()],
+    )?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.starts_with("saved "));
+    assert!(stdout.contains(" bytes to "));
+    assert!(stdout.contains(&path_text));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_rename_human_default_renders_ok() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with(
+        "human-host-rename",
+        &[(HOSTS_READ_XPATH, Fixture::CliHosts)],
+    )?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["host", "rename", "1", "desk"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
+    Ok(())
+}
+
+#[test]
+fn test_cli_leds_off_human_default_renders_ok() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-leds-off", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["leds", "off"])?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"ok\n");
+    Ok(())
+}
+
+#[test]
+fn test_cli_set_dry_run_human_default_renders_would_send() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let (_runtime, modem, cache) = start_with("human-set-dry", &[])?;
+    let url = modem.url();
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["set", "Device/X", "1", "--dry-run"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("would send:"));
+    assert!(stdout.contains("setValue Device/X value=1"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_status_human_color_always_flag_emits_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliStatus);
+    modem.set_get_reply_for(WAN_XPATH, Fixture::CliStatus);
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliStatus,
+    );
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliStatus);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliStatus);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-color-flag")?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["--color", "always", "status"])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains('\u{1b}'));
+    assert!(stdout.contains("\x1b[92mUP\x1b[0m"));
+    Ok(())
+}
+
+/// Write one configuration whose color mode is always.
+fn write_always_color_config(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::default();
+    "192.0.2.1".clone_into(&mut config.modem.host);
+    "admin".clone_into(&mut config.modem.user);
+    config.modem.password = HiddenString::from(TEST_PASSWORD);
+    config.control.socket_path = root.join("daemon.sock").to_string_lossy().into_owned();
+    config.output.color = sagemcom_config::ColorMode::Always;
+    let directory = root.join("sagemcom");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(template::FILE_NAME);
+    sagemcom_config::save::write_atomic(&path, template::render(&config).as_bytes())?;
+    Ok(())
+}
+
+#[test]
+fn test_cli_status_human_config_always_emits_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, mut modem) = start_modem()?;
+    modem.set_get_reply_for("Device/DeviceInfo", Fixture::CliStatus);
+    modem.set_get_reply_for(WAN_XPATH, Fixture::CliStatus);
+    modem.set_get_reply_for(
+        "Device/Optical/Interfaces/Interface[@uid=\"1\"]",
+        Fixture::CliStatus,
+    );
+    modem.set_get_reply_for("Device/WiFi/SSIDs", Fixture::CliStatus);
+    modem.set_get_reply_for("Device/Hosts/Hosts", Fixture::CliStatus);
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-color-config")?;
+    let config_home = cache.path().join("config-home");
+    write_always_color_config(&config_home)?;
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .env("HOME", cache.path())
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(leaf_args(url.as_str(), &["status"]));
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[92mUP\x1b[0m"));
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_human_default_renders_compact_json() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-batch-default")?;
+    let path = batch_file(&cache, "batch.json", BATCH_MIXED)?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["batch", path_arg(&path)?])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.starts_with('['));
+    assert!(stdout.contains("\"method\":\"setValue\""));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_batch_explicit_human_output_renders_generic_view()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let (_runtime, modem) = start_modem()?;
+    let url = modem.url();
+    let cache = TempCacheRoot::new("human-batch-explicit")?;
+    let path = batch_file(&cache, "batch.json", BATCH_MIXED)?;
+
+    // Act
+    let output = run_leaf_human(&cache, &url, &["-o", "human", "batch", path_arg(&path)?])?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!stdout.starts_with('['));
+    assert!(stdout.contains("method"));
+    assert!(stdout.contains("setValue"));
+    assert!(!stdout.contains('\u{1b}'));
     Ok(())
 }

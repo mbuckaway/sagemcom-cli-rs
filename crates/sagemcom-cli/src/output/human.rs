@@ -19,13 +19,115 @@ const INDENT_STEP: usize = 2;
 const COLUMN_GAP: &str = "  ";
 
 /// Select the layout of one human rendering.
-///
-/// Phase 5 adds a bespoke variant for each command family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HumanView {
     /// Render the generic key/value and table layout of the JSON shape.
     #[default]
     Generic,
+    /// Render the one-shot health summary.
+    Status,
+    /// Render the device identity and system state.
+    Info,
+    /// Render the connected-host table.
+    Hosts,
+    /// Render one host object.
+    HostShow,
+    /// Render the WAN status, addresses and statistics.
+    Wan,
+    /// Render the optical module metrics and images.
+    Fiber,
+    /// Render the LAN address, pool and DHCP state.
+    Lan,
+    /// Render the DNS resolver settings and forwardings.
+    Dns,
+    /// Render the clock and NTP state.
+    Time,
+    /// Render the telephony state.
+    Voice,
+    /// Render the USB state.
+    Usb,
+    /// Render the LED power-saving state.
+    Leds,
+    /// Render the login confirmation line.
+    Login,
+    /// Render the logout confirmation line.
+    Logout,
+    /// Render the Wi-Fi network table.
+    WifiList,
+    /// Render one Wi-Fi network as a single-row table.
+    WifiShow,
+    /// Render the Wi-Fi radio table.
+    WifiRadios,
+    /// Render the wireless-client table.
+    WifiClients,
+    /// Render the band-steering configuration.
+    WifiSteering,
+    /// Render the MAC-filter mode and address list.
+    WifiMacFilter,
+    /// Render the advanced radio settings.
+    WifiRadioAdvanced,
+    /// Render the DHCP lease table.
+    DhcpLeases,
+    /// Render the DHCP reservation table.
+    DhcpReservations,
+    /// Render the port-forwarding table.
+    Portfw,
+    /// Render the DMZ state.
+    Dmz,
+    /// Render the firewall settings and interface table.
+    Firewall,
+    /// Render the dynamic DNS clients and services.
+    Ddns,
+    /// Render the `UPnP` state and mappings.
+    Upnp,
+    /// Render the ARP table.
+    DiagArp,
+    /// Render the speed-test results.
+    DiagSpeedtestResults,
+    /// Render the described leaf blocks.
+    Describe,
+    /// Render the indented subtree shape.
+    Tree,
+    /// Render the command table.
+    Commands,
+    /// Render one scalar value.
+    GetScalar,
+    /// Render several `XPath` values as aligned rows.
+    GetMulti,
+    /// Render the account permission lists.
+    SystemAccounts,
+    /// Render the saved-log confirmation line.
+    SystemLogsSaved,
+    /// Render the daemon status snapshot.
+    DaemonStatus,
+    /// Render one check-cycle result.
+    DaemonCheck,
+    /// Render the daemon configuration.
+    DaemonConfig,
+    /// Render a daemon reload summary.
+    DaemonReload,
+    /// Render a daemon reboot result.
+    DaemonReboot,
+    /// Render a daemon stop result.
+    DaemonStop,
+    /// Render a successful write result.
+    Write,
+    /// Render a dry-run preview.
+    DryRun,
+    /// Render the configuration key list.
+    ConfigList,
+    /// Render one configuration scalar.
+    ConfigScalar,
+    /// Render the configuration doctor checklist.
+    ConfigDoctor,
+    /// Render the resolved configuration path.
+    ConfigPath,
+    /// Render the configuration init report.
+    ConfigInit,
+    /// Render one configuration change confirmation.
+    ConfigSet,
+    /// Render the configuration migration report.
+    ConfigMigrate,
 }
 
 /// Hold the ANSI SGR code of each output role.
@@ -94,6 +196,60 @@ impl Palette {
     pub fn style_warn(&self, color: bool, text: &str) -> String {
         wrap_code(self.warn, color, text)
     }
+
+    /// Wrap one text with the heading color when color is on.
+    #[must_use]
+    pub fn style_heading(&self, color: bool, text: &str) -> String {
+        wrap_code(self.heading, color, text)
+    }
+
+    /// Wrap one text with the string color when color is on.
+    #[must_use]
+    pub fn style_string(&self, color: bool, text: &str) -> String {
+        wrap_code(self.string, color, text)
+    }
+
+    /// Wrap one text with the number color when color is on.
+    #[must_use]
+    pub fn style_number(&self, color: bool, text: &str) -> String {
+        wrap_code(self.number, color, text)
+    }
+
+    /// Wrap one text with the true color when color is on.
+    #[must_use]
+    pub fn style_boolean_true(&self, color: bool, text: &str) -> String {
+        wrap_code(self.boolean_true, color, text)
+    }
+
+    /// Wrap one text with the false color when color is on.
+    #[must_use]
+    pub fn style_boolean_false(&self, color: bool, text: &str) -> String {
+        wrap_code(self.boolean_false, color, text)
+    }
+
+    /// Wrap one text with the null color when color is on.
+    #[must_use]
+    pub fn style_null(&self, color: bool, text: &str) -> String {
+        wrap_code(self.null, color, text)
+    }
+
+    /// Wrap one text with the info color when color is on.
+    #[must_use]
+    pub fn style_info(&self, color: bool, text: &str) -> String {
+        wrap_code(self.info, color, text)
+    }
+
+    /// Wrap one text with the ok color when color is on.
+    #[must_use]
+    pub fn style_ok(&self, color: bool, text: &str) -> String {
+        wrap_code(self.ok, color, text)
+    }
+
+    /// Wrap one text with the muted color when color is on.
+    #[must_use]
+    pub fn style_muted(&self, color: bool, text: &str) -> String {
+        wrap_code(self.muted, color, text)
+    }
 }
 
 /// Wrap one text with one ANSI SGR code when color is on and the code is not
@@ -149,8 +305,16 @@ const fn ansi_code(name: ColorName) -> &'static str {
 /// Render one value as human-readable text without a trailing newline.
 #[must_use]
 pub fn render_human(value: &Value, options: &HumanRender) -> String {
+    if options.view == HumanView::Generic {
+        return generic_lines(value, options).join("\n");
+    }
+    views::render(options.view, value, options).join("\n")
+}
+
+/// Render one value with the generic layout.
+pub(super) fn generic_lines(value: &Value, options: &HumanRender) -> Vec<String> {
     let renderer = Renderer { options };
-    renderer.lines(value, 0).join("\n")
+    renderer.lines(value, 0)
 }
 
 /// Hold one render request.
@@ -376,6 +540,8 @@ fn join_row(cells: &[(String, usize)], widths: &[usize]) -> String {
         .trim_end()
         .to_owned()
 }
+
+mod views;
 
 #[cfg(test)]
 mod tests;

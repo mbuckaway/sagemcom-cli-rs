@@ -2093,7 +2093,7 @@ fn test_cli_output_options_palette_uses_configured_colors() -> Result<(), Box<dy
 }
 
 #[test]
-fn test_cli_human_view_from_command_returns_generic() {
+fn test_cli_human_view_from_command_commands_is_commands() {
     // Arrange
     let command = CliCommand::Commands;
 
@@ -2101,7 +2101,7 @@ fn test_cli_human_view_from_command_returns_generic() {
     let view = HumanView::from_command(&command);
 
     // Assert
-    assert_eq!(view, HumanView::Generic);
+    assert_eq!(view, HumanView::Commands);
 }
 
 #[test]
@@ -4595,4 +4595,341 @@ fn test_cli_dns_set_help_names_resolver_leaves_and_dhcp_distinction() {
     assert!(help.contains("Device/DNS/Relay/Enable"));
     assert!(help.contains("Device/DNS/Client/Enable"));
     assert!(help.contains("dhcp"));
+}
+
+/// Parse one command line into its command tree.
+fn parsed_command(args: &[&str]) -> CliCommand {
+    let arguments = std::iter::once("sagemcom").chain(args.iter().copied());
+    let cli = Cli::try_parse_from(arguments).expect("the test command parses");
+    cli.command
+}
+
+/// Select the human view of one command line.
+fn command_view(args: &[&str]) -> HumanView {
+    HumanView::from_command(&parsed_command(args))
+}
+
+/// Select the dry-run human view of one command line.
+fn dry_run_view(args: &[&str]) -> HumanView {
+    HumanView::human_view_for(&parsed_command(args), true)
+}
+
+#[test]
+fn test_cli_human_view_from_command_root_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["get", "Device/X"]),
+        command_view(&["get", "Device/X", "Device/Y"]),
+        command_view(&["tree"]),
+        command_view(&["describe", "Device/X"]),
+        command_view(&["commands"]),
+        command_view(&["paths", "x"]),
+        command_view(&["set", "Device/X", "1"]),
+        command_view(&["add", "Device/X", "{}"]),
+        command_view(&["delete", "Device/X"]),
+        command_view(&["rpc", "Device", "reboot"]),
+        command_view(&["batch", "actions.json"]),
+        command_view(&["login"]),
+        command_view(&["logout"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::GetScalar,
+            HumanView::GetMulti,
+            HumanView::Tree,
+            HumanView::Describe,
+            HumanView::Commands,
+            HumanView::Generic,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Generic,
+            HumanView::Login,
+            HumanView::Logout,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_read_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["status"]),
+        command_view(&["info"]),
+        command_view(&["hosts"]),
+        command_view(&["hosts", "--raw"]),
+        command_view(&["wan"]),
+        command_view(&["wan", "--raw"]),
+        command_view(&["fiber"]),
+        command_view(&["lan"]),
+        command_view(&["dns"]),
+        command_view(&["time"]),
+        command_view(&["voice"]),
+        command_view(&["usb"]),
+        command_view(&["leds"]),
+        command_view(&["leds", "on"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Status,
+            HumanView::Info,
+            HumanView::Hosts,
+            HumanView::Generic,
+            HumanView::Wan,
+            HumanView::Generic,
+            HumanView::Fiber,
+            HumanView::Lan,
+            HumanView::Dns,
+            HumanView::Time,
+            HumanView::Voice,
+            HumanView::Usb,
+            HumanView::Leds,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_host_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["host", "show", "laptop"]),
+        command_view(&["host", "rename", "1", "desk"]),
+        command_view(&["host", "set-type", "1", "TV"]),
+        command_view(&["host", "forget", "1"]),
+        command_view(&["host", "block", "1", "--hours", "4"]),
+        command_view(&["host", "unblock", "1"]),
+        command_view(&["host", "hide", "1"]),
+        command_view(&["host", "unhide", "1"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::HostShow,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_wifi_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["wifi", "list"]),
+        command_view(&["wifi", "show", "PRIV1"]),
+        command_view(&["wifi", "set", "PRIV1", "--ssid", "x"]),
+        command_view(&["wifi", "radios"]),
+        command_view(&["wifi", "radio-set", "RADIO5G", "--channel", "auto"]),
+        command_view(&["wifi", "radio-advanced", "RADIO2G4"]),
+        command_view(&["wifi", "steering", "show"]),
+        command_view(&["wifi", "steering", "set", "--enable"]),
+        command_view(&["wifi", "mac-filter", "show", "PRIV1"]),
+        command_view(&["wifi", "mac-filter", "set", "PRIV1", "--mode", "blacklist"]),
+        command_view(&["wifi", "wps", "PRIV1"]),
+        command_view(&["wifi", "scan"]),
+        command_view(&["wifi", "clients"]),
+        command_view(&["wifi", "neighbors"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::WifiList,
+            HumanView::WifiShow,
+            HumanView::Write,
+            HumanView::WifiRadios,
+            HumanView::Write,
+            HumanView::WifiRadioAdvanced,
+            HumanView::WifiSteering,
+            HumanView::Write,
+            HumanView::WifiMacFilter,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::WifiClients,
+            HumanView::Generic,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_network_groups_map() {
+    // Act
+    let views = [
+        command_view(&["dhcp", "leases"]),
+        command_view(&["dhcp", "reservations"]),
+        command_view(&["dhcp", "reserve", "AA:BB:CC:00:00:01", "192.0.2.50"]),
+        command_view(&["dhcp", "unreserve", "RES_1"]),
+        command_view(&["dhcp", "set", "--enable"]),
+        command_view(&["portfw", "list"]),
+        command_view(&["portfw", "add", "--ip", "192.0.2.10", "--ext-port", "443"]),
+        command_view(&["portfw", "rm", "1"]),
+        command_view(&["portfw", "enable", "1"]),
+        command_view(&["portfw", "disable", "1"]),
+        command_view(&["dmz", "show"]),
+        command_view(&["dmz", "set", "192.0.2.10"]),
+        command_view(&["dmz", "off"]),
+        command_view(&["upnp", "show"]),
+        command_view(&["upnp", "on"]),
+        command_view(&["upnp", "off"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::DhcpLeases,
+            HumanView::DhcpReservations,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Portfw,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Dmz,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Upnp,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_firewall_ddns_diag_map() {
+    // Act
+    let views = [
+        command_view(&["firewall", "show"]),
+        command_view(&["firewall", "level", "low"]),
+        command_view(&["firewall", "ping", "on"]),
+        command_view(&["firewall", "set", "--port-scan-detection", "on"]),
+        command_view(&["ddns", "show"]),
+        command_view(&["ddns", "set", "--service", "dyndns"]),
+        command_view(&["diag", "arp"]),
+        command_view(&["diag", "ping", "example.com"]),
+        command_view(&["diag", "traceroute", "example.com"]),
+        command_view(&["diag", "nslookup", "example.com"]),
+        command_view(&["diag", "arping"]),
+        command_view(&["diag", "dhcp-servers"]),
+        command_view(&["diag", "speedtest"]),
+        command_view(&["diag", "speedtest-results"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Firewall,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Ddns,
+            HumanView::Write,
+            HumanView::DiagArp,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::DiagSpeedtestResults,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_system_daemon_config_map() {
+    // Act
+    let views = [
+        command_view(&["system", "logs"]),
+        command_view(&["system", "logs", "--save", "/tmp/log.txt"]),
+        command_view(&["system", "accounts"]),
+        command_view(&["system", "reboot"]),
+        command_view(&["system", "factory-reset"]),
+        command_view(&["system", "password", "--new", "secret"]),
+        command_view(&["daemon", "status"]),
+        command_view(&["daemon", "config", "show"]),
+        command_view(&["daemon", "check-now"]),
+        command_view(&["daemon", "reboot"]),
+        command_view(&["daemon", "stop"]),
+        command_view(&["daemon", "reload"]),
+        command_view(&["config", "init"]),
+        command_view(&["config", "path"]),
+        command_view(&["config", "list"]),
+        command_view(&["config", "get", "modem.host"]),
+        command_view(&["config", "set", "modem.host", "192.0.2.1"]),
+        command_view(&["config", "migrate"]),
+        command_view(&["config", "doctor"]),
+        command_view(&["dns", "set", "--relay-enable"]),
+        command_view(&["time", "set", "--enable"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Generic,
+            HumanView::SystemLogsSaved,
+            HumanView::SystemAccounts,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::DaemonStatus,
+            HumanView::DaemonConfig,
+            HumanView::DaemonCheck,
+            HumanView::DaemonReboot,
+            HumanView::DaemonStop,
+            HumanView::DaemonReload,
+            HumanView::ConfigInit,
+            HumanView::ConfigPath,
+            HumanView::ConfigList,
+            HumanView::ConfigScalar,
+            HumanView::ConfigSet,
+            HumanView::ConfigMigrate,
+            HumanView::ConfigDoctor,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_for_dry_run_selects_preview_only_for_write_views() {
+    // Act
+    let views = [
+        dry_run_view(&["set", "Device/X", "1"]),
+        dry_run_view(&["daemon", "reboot"]),
+        dry_run_view(&["status"]),
+        dry_run_view(&["wifi", "steering", "set", "--enable"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::DryRun,
+            HumanView::DryRun,
+            HumanView::Status,
+            HumanView::DryRun,
+        ]
+    );
 }

@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use sagemcom_config::{Config, HiddenString, load, save, template, validate};
+use sagemcom_config::{ColorMode, ColorName, Config, HiddenString, load, save, template, validate};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 
@@ -791,5 +791,213 @@ fn test_config_set_after_init_completes_the_password() -> Result<(), Box<dyn std
     let loaded = load::parse(&read(&path)?)?;
     validate::validate(&loaded)?;
     assert_eq!(loaded.modem.password.expose(), FIXTURE_PASSWORD);
+    Ok(())
+}
+
+#[test]
+fn test_config_list_human_piped_prints_key_values_without_ansi()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join(template::FILE_NAME);
+    write_config(&path, &sample_config(dir.path()))?;
+    let mut command = isolated(dir.path())?;
+    command.args(["--config", &path.to_string_lossy(), "config", "list"]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("modem.host = 192.0.2.1"));
+    assert!(stdout.contains("daemon.interval_secs = 60"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_config_get_human_color_always_colors_number_with_flag()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join(template::FILE_NAME);
+    write_config(&path, &sample_config(dir.path()))?;
+    let mut command = isolated(dir.path())?;
+    command.args([
+        "--color",
+        "always",
+        "--config",
+        &path.to_string_lossy(),
+        "config",
+        "get",
+        "daemon.interval_secs",
+    ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[93m60\x1b[0m"));
+    Ok(())
+}
+
+#[test]
+fn test_config_get_human_color_always_from_config_file_emits_ansi()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join(template::FILE_NAME);
+    let mut config = sample_config(dir.path());
+    config.output.color = ColorMode::Always;
+    write_config(&path, &config)?;
+    let mut command = isolated(dir.path())?;
+    command.args([
+        "--config",
+        &path.to_string_lossy(),
+        "config",
+        "get",
+        "daemon.interval_secs",
+    ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[93m60\x1b[0m"));
+    Ok(())
+}
+
+#[test]
+fn test_config_list_human_color_always_respects_configured_key_color()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join(template::FILE_NAME);
+    let mut config = sample_config(dir.path());
+    config.output.colors.key = ColorName::Red;
+    write_config(&path, &config)?;
+    let mut command = isolated(dir.path())?;
+    command.args([
+        "--color",
+        "always",
+        "--config",
+        &path.to_string_lossy(),
+        "config",
+        "list",
+    ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[31mmodem.host\x1b[0m"));
+    Ok(())
+}
+
+#[test]
+fn test_config_doctor_human_color_always_colors_ok_lines() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let home = tempfile::TempDir::new()?;
+    let config_dir = home.path().join("sagemcom");
+    let path = config_dir.join(template::FILE_NAME);
+    write_config(&path, &sample_config(&config_dir))?;
+    write_grant(&config_dir)?;
+    write_service_files(home.path())?;
+    let listener = std::os::unix::net::UnixListener::bind(config_dir.join("daemon.sock"))?;
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
+        .args([
+            "--color",
+            "always",
+            "--config",
+            &path.to_string_lossy(),
+            "config",
+            "doctor",
+        ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[92mok   config file\x1b[0m"));
+    drop(listener);
+    Ok(())
+}
+
+#[test]
+fn test_config_doctor_human_color_always_colors_fail_lines()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let home = tempfile::TempDir::new()?;
+    let config_dir = home.path().join("sagemcom");
+    let path = config_dir.join(template::FILE_NAME);
+    write_config(&path, &sample_config(&config_dir))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+    write_grant(&config_dir)?;
+    write_service_files(home.path())?;
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("SAGEMCOM_DAEMON_BINARY", FIXTURE_BINARY)
+        .args([
+            "--color",
+            "always",
+            "--config",
+            &path.to_string_lossy(),
+            "config",
+            "doctor",
+        ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(8));
+    assert!(stdout.contains("\x1b[91mFAIL config file mode"));
+    Ok(())
+}
+
+#[test]
+fn test_config_get_human_color_always_respects_configured_string_color()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join(template::FILE_NAME);
+    let mut config = sample_config(dir.path());
+    config.output.colors.string = ColorName::Red;
+    write_config(&path, &config)?;
+    let mut command = isolated(dir.path())?;
+    command.args([
+        "--color",
+        "always",
+        "--config",
+        &path.to_string_lossy(),
+        "config",
+        "get",
+        "modem.host",
+    ]);
+
+    // Act
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("\x1b[31m192.0.2.1\x1b[0m"));
     Ok(())
 }
