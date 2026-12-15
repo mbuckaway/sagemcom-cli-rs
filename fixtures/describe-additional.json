@@ -1,0 +1,409 @@
+{
+  "description": "Read-only describe capture of the writable leaves for the additional modem controls plan (Sagemcom FAST 5689). Captured with sagemcom describe; no writes performed.",
+  "device": "Sagemcom FAST 5689 (SagemcomFast5689_Bell, fw 2.14.1)",
+  "captured": "2026-12-15",
+  "sections": {
+    "band_steering": [
+      {
+        "xpath": "Device/WiFi/BandSteering/Enable",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/Status",
+        "value": "DISABLED",
+        "type": "int32",
+        "writable": false,
+        "kind": null,
+        "enum": [
+          "DISABLED",
+          "ENABLED",
+          "ERROR"
+        ]
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/BsdScheme",
+        "value": 2,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/BSSTransition",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/LegacyBandSteering",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/BounceDetection/WindowTime",
+        "value": 180,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/BounceDetection/Counts",
+        "value": 2,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/BounceDetection/DwellTime",
+        "value": 1800,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/PhyRate",
+        "value": 0,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/AirtimeSlowestLink",
+        "value": 0,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config"
+      },
+      {
+        "xpath": "Device/WiFi/BandSteering/BsdParameters/MessageLevelDebug",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      }
+    ],
+    "access_point": [
+      {
+        "xpath": "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV0\"]/WMMEnable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV0\"]/UAPSDEnable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV0\"]/DirectMulticast",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "true"
+      },
+      {
+        "xpath": "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV0\"]/MACFiltering/Mode",
+        "value": "DISABLED",
+        "type": "int32",
+        "writable": true,
+        "kind": "config",
+        "enum": [
+          "DISABLED",
+          "BLACKLIST",
+          "WHITELIST"
+        ]
+      },
+      {
+        "xpath": "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV0\"]/MACFiltering/MACAddresses",
+        "value": "<node>",
+        "type": "list",
+        "writable": true,
+        "kind": "config"
+      }
+    ],
+    "radio": [
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/AutoChannelRefreshPeriod",
+        "value": 900,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "900"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/ExtensionChannel",
+        "value": "AUTO",
+        "type": "int32",
+        "writable": true,
+        "kind": "config",
+        "enum": [
+          "ABOVECONTROLCHANNEL",
+          "BELOWCONTROLCHANNEL",
+          "AUTO"
+        ]
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/GuardInterval",
+        "value": "AUTO",
+        "type": "int32",
+        "writable": true,
+        "kind": "config",
+        "enum": [
+          "400NSEC",
+          "800NSEC",
+          "1XLTF_0_8US",
+          "1XLTF_1_6US",
+          "2XLTF_0_8US",
+          "2XLTF_1_6US",
+          "4XLTF_0_8US",
+          "4XLTF_3_2US",
+          "AUTO"
+        ]
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/BeaconPeriod",
+        "value": 100,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "100"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/DTIMPeriod",
+        "value": 1,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "1"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/FragmentationThreshold",
+        "value": 2346,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "2346"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/RTSThreshold",
+        "value": 2347,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "2347"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/RetryLimit",
+        "value": 7,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "7"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/LongRetryLimit",
+        "value": 6,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "6"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/PreambleType",
+        "value": "AUTO",
+        "type": "int32",
+        "writable": true,
+        "kind": "config",
+        "enum": [
+          "SHORT",
+          "LONG",
+          "AUTO"
+        ],
+        "default": "2"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/PacketAggregationEnable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]/MCS",
+        "value": -1,
+        "type": "int32",
+        "writable": true,
+        "kind": "config"
+      }
+    ],
+    "host": [
+      {
+        "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]/UnblockHoursCount",
+        "value": 0,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "0"
+      },
+      {
+        "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]/Hidden",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/Hosts/Hosts/Host[@uid=\"1\"]/BlacklistStatus",
+        "value": false,
+        "type": "boolean",
+        "writable": false,
+        "kind": null,
+        "default": "false"
+      }
+    ],
+    "firewall": [
+      {
+        "xpath": "Device/Firewall/PortScanDetection",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/Firewall/BlockFragmentedIPPackets",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      }
+    ],
+    "time": [
+      {
+        "xpath": "Device/Time/Enable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/Time/NTPServer1",
+        "value": "time.nrc.ca",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 1024
+      },
+      {
+        "xpath": "Device/Time/NTPServer2",
+        "value": "ntp2.cmc.ec.gc.ca",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 1024
+      },
+      {
+        "xpath": "Device/Time/NTPServer3",
+        "value": "",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 1024
+      },
+      {
+        "xpath": "Device/Time/NTPServer4",
+        "value": "",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 1024
+      },
+      {
+        "xpath": "Device/Time/NTPServer5",
+        "value": "",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 1024
+      },
+      {
+        "xpath": "Device/Time/LocalTimeZone",
+        "value": "EST5EDT,M3.2.0,M11.1.0",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 256
+      },
+      {
+        "xpath": "Device/Time/NTPSyncInterval",
+        "value": 1,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "24"
+      }
+    ],
+    "dns": [
+      {
+        "xpath": "Device/DNS/Relay/Enable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/DNS/Relay/CacheSize",
+        "value": 100,
+        "type": "uint32",
+        "writable": true,
+        "kind": "config",
+        "default": "150"
+      },
+      {
+        "xpath": "Device/DNS/Client/Enable",
+        "value": true,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      },
+      {
+        "xpath": "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]/DNSServer",
+        "value": "",
+        "type": "str",
+        "writable": true,
+        "kind": "config",
+        "max-length": 45
+      },
+      {
+        "xpath": "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]/Enable",
+        "value": false,
+        "type": "boolean",
+        "writable": true,
+        "kind": "config",
+        "default": "false"
+      }
+    ]
+  },
+  "errors": []
+}
