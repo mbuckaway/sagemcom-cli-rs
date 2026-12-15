@@ -1,3 +1,17 @@
+sagemcom (1.4.0) unstable; urgency=medium
+
+  * Default CLI output is now human-readable and colorized; json, pretty,
+    jsonl, tsv and raw are selectable with -o/--output or output.format.
+  * Color mode ([output] color and --color auto|always|never) and palette
+    ([output.colors]) are config-backed with defaults in sagemcom-config;
+    missing color keys use the defaults. Human errors and warnings on
+    stderr; machine formats keep the JSON error envelope.
+  * Add wifi steering, wifi mac-filter, wifi radio-advanced and new radio-set
+    options, host block/unblock/hide/unhide, firewall set, time set, and DNS
+    resolver/forwardings set commands.
+
+ -- Mark Buckaway <mbuckaway@users.noreply.github.com>  Tue, 15 Dec 2026 12:00:00 +0000
+
 sagemcom (1.3.0) unstable; urgency=medium
 
   * Replace cli.toml, daemon.toml and the .env password with one
