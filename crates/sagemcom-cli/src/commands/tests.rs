@@ -17,24 +17,28 @@ use sagemcom_api::{
 use serde_json::{Value, json};
 
 use super::{
-    DdnsSetOptions, DhcpSetOptions, DiagProbe, GUARDED_METHODS, PortfwAddOptions, PreviewSecrets,
-    RPC_GUARDED_METHODS, WifiRadioSetOptions, WifiSetOptions, WriteGate, WriteKind, accounts_rows,
-    action_error, action_method, apply_tail, arp_rows, command_row, command_rows_in,
-    daemon_reboot_preview, ddns_row, ddns_set_actions, describe_row, dhcp_lease_rows,
-    dhcp_reservation_rows, dhcp_set_actions, diag_ping_parameters, diag_rpc_action,
-    diag_traceroute_parameters, dmz_off_actions, dmz_row, dmz_set_actions, dns_row,
-    factory_reset_action, fiber_row, find_reservation, firewall_interface_uid,
-    firewall_ping_action, firewall_row, host_ipv4, host_phys_address, host_row, host_uid,
-    hosts_read_options, info_row, interface_reference, interface_uid_xpath, is_ipv4_literal,
-    is_truthy, lan_row, leds_row, leds_set_action, list, mac_for_reservation, multi_value,
-    next_portfw_number, outcome_row, parse_batch_actions, parse_kv, parse_port_range, parse_value,
-    password_action, pm_row, portfw_rows, portfw_rule, portfw_uid_actions, python_str,
-    quote_predicate, radio_set_actions, raw_host_rows, reboot_action, redact_log_text,
-    redact_xpath_secrets, reference_tail, require_daemon_object, reservation_xpath, reserve_action,
-    resolve_host, resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize,
-    unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row, wait_for_socket_gone,
-    wan_row, wifi_client_rows, wifi_identity, wifi_radio_rows, wifi_rows, wifi_set_actions,
-    wire_hosts, write_gate, write_payload, write_private_file,
+    DdnsSetOptions, DhcpSetOptions, DiagProbe, DnsSetOptions, FirewallSetOptions, GUARDED_METHODS,
+    MacFilterOptions, PortfwAddOptions, PreviewSecrets, RPC_GUARDED_METHODS, TimeSetOptions,
+    WifiRadioSetOptions, WifiSetOptions, WifiSteeringOptions, WriteGate, WriteKind, accounts_rows,
+    action_error, action_method, apply_tail, arp_rows, band_steering_row,
+    band_steering_set_actions, command_row, command_rows_in, daemon_reboot_preview, ddns_row,
+    ddns_set_actions, describe_row, dhcp_lease_rows, dhcp_reservation_rows, dhcp_set_actions,
+    diag_ping_parameters, diag_rpc_action, diag_traceroute_parameters, dmz_off_actions, dmz_row,
+    dmz_set_actions, dns_row, dns_set_actions, extension_channel_value, factory_reset_action,
+    fiber_row, find_reservation, firewall_interface_uid, firewall_ping_action, firewall_row,
+    firewall_set_actions, guard_interval_value, host_ipv4, host_leaf_action, host_phys_address,
+    host_row, host_uid, hosts_read_options, info_row, interface_reference, interface_uid_xpath,
+    is_ipv4_literal, is_truthy, lan_row, leds_row, leds_set_action, list, mac_filter_actions,
+    mac_filter_current_addresses, mac_filter_row, mac_for_reservation, multi_value,
+    next_portfw_number, normalize_mac, outcome_row, parse_batch_actions, parse_int, parse_kv,
+    parse_port_range, parse_uint, parse_value, password_action, pm_row, portfw_rows, portfw_rule,
+    portfw_uid_actions, preamble_value, python_str, quote_predicate, radio_advanced_row,
+    radio_set_actions, raw_host_rows, reboot_action, redact_log_text, redact_xpath_secrets,
+    reference_tail, require_daemon_object, reservation_xpath, reserve_action, resolve_host,
+    resolve_wifi, run_paths, scalars, static_addresses_xpath, status_row, summarize,
+    time_set_actions, unwrap_single, upnp_off_actions, upnp_on_actions, upnp_row, voice_row,
+    wait_for_socket_gone, wan_row, wifi_client_rows, wifi_identity, wifi_radio_rows, wifi_rows,
+    wifi_set_actions, wire_hosts, write_gate, write_payload, write_private_file,
 };
 use crate::cli::{CliError, ValueKind};
 use crate::daemon_client::DaemonError;
@@ -937,7 +941,18 @@ fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
                 "Type": "Static",
             }],
         },
-        "Relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
+        "Relay": {
+            "Enable": false,
+            "Status": "Disabled",
+            "ForwardedQueries": 0,
+            "Forwardings": {
+                "Forwarding": [{
+                    "uid": 1,
+                    "DNSServer": "9.9.9.9",
+                    "Enable": true,
+                }],
+            },
+        },
     });
 
     // Act
@@ -957,6 +972,11 @@ fn test_dns_row_projects_hostnames_domains_servers_and_relay() {
                 "Type": "Static",
             }],
             "relay": {"Enable": false, "Status": "Disabled", "ForwardedQueries": 0},
+            "forwardings": [{
+                "uid": 1,
+                "server": "9.9.9.9",
+                "enable": true,
+            }],
         })
     );
 }
@@ -972,8 +992,109 @@ fn test_dns_row_absent_sections_keep_empty_lists_and_object() {
     // Assert
     assert_eq!(
         row,
-        json!({"hostnames": null, "local_domains": null, "servers": [], "relay": {}})
+        json!({
+            "hostnames": null,
+            "local_domains": null,
+            "servers": [],
+            "relay": {},
+            "forwardings": [],
+        })
     );
+}
+
+#[test]
+fn test_dns_row_forwardings_accept_lowercase_fields_and_direct_list() {
+    // Arrange — accept the decamelized spelling and a bare Forwarding array.
+    let dns = json!({
+        "Relay": {
+            "Forwardings": [{
+                "uid": 3,
+                "dns_server": "1.1.1.1",
+                "enable": true,
+            }],
+        },
+    });
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(
+        row.get("forwardings"),
+        Some(&json!([{
+            "uid": 3,
+            "server": "1.1.1.1",
+            "enable": true,
+        }]))
+    );
+}
+
+#[test]
+fn test_dns_row_forwardings_accept_direct_forwarding_object() {
+    // Arrange — one Forwarding object without its container.
+    let dns = json!({
+        "Relay": {
+            "Forwardings": {
+                "Forwarding": {
+                    "uid": 4,
+                    "DNSServer": "",
+                    "Enable": false,
+                },
+            },
+        },
+    });
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(
+        row.get("forwardings"),
+        Some(&json!([{
+            "uid": 4,
+            "server": "",
+            "enable": false,
+        }]))
+    );
+}
+
+#[test]
+fn test_dns_row_forwardings_direct_entry_object_is_one_row() {
+    // Arrange — a single entry object without the Forwarding key.
+    let dns = json!({
+        "Relay": {
+            "Forwardings": {
+                "uid": 5,
+                "DNSServer": "8.8.8.8",
+                "Enable": false,
+            },
+        },
+    });
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(
+        row.get("forwardings"),
+        Some(&json!([{
+            "uid": 5,
+            "server": "8.8.8.8",
+            "enable": false,
+        }]))
+    );
+}
+
+#[test]
+fn test_dns_row_forwardings_empty_object_is_empty() {
+    // Arrange
+    let dns = json!({"Relay": {"Forwardings": {}}});
+
+    // Act
+    let row = dns_row(&dns);
+
+    // Assert
+    assert_eq!(row.get("forwardings"), Some(&json!([])));
 }
 
 // ---------------------------------------------------------------- voice
@@ -3056,8 +3177,8 @@ const CONFIG_LEAVES: [&str; 7] = [
     "config doctor",
 ];
 
-/// Set the 33 read leaves of this epic (16 top-level plus 17 group leaves).
-const READ_LEAVES: [&str; 33] = [
+/// Set the 36 read leaves of this epic (16 top-level plus 20 group leaves).
+const READ_LEAVES: [&str; 36] = [
     "get",
     "tree",
     "describe",
@@ -3080,6 +3201,9 @@ const READ_LEAVES: [&str; 33] = [
     "wifi radios",
     "wifi clients",
     "wifi neighbors",
+    "wifi steering show",
+    "wifi mac-filter show",
+    "wifi radio-advanced",
     "dhcp leases",
     "dhcp reservations",
     "portfw list",
@@ -3093,11 +3217,11 @@ const READ_LEAVES: [&str; 33] = [
     "system accounts",
 ];
 
-/// Set the 35 write leaves that RE8 owns (`PARITY.md` §4.2, §4.3).
+/// Set the 44 write leaves that RE8 and Phase 4 own.
 ///
 /// RE8.P1 registers the five raw tools; the group and system writes follow in
-/// later tasks.
-const WRITE_LEAVES: [&str; 35] = [
+/// later tasks, and Phase 4 adds the additional modem controls.
+const WRITE_LEAVES: [&str; 44] = [
     "set",
     "add",
     "delete",
@@ -3106,10 +3230,16 @@ const WRITE_LEAVES: [&str; 35] = [
     "host rename",
     "host set-type",
     "host forget",
+    "host block",
+    "host unblock",
+    "host hide",
+    "host unhide",
     "wifi set",
     "wifi radio-set",
     "wifi wps",
     "wifi scan",
+    "wifi steering set",
+    "wifi mac-filter set",
     "dhcp reserve",
     "dhcp unreserve",
     "dhcp set",
@@ -3121,6 +3251,9 @@ const WRITE_LEAVES: [&str; 35] = [
     "dmz off",
     "firewall level",
     "firewall ping",
+    "firewall set",
+    "time set",
+    "dns set",
     "ddns set",
     "upnp on",
     "upnp off",
@@ -3136,7 +3269,7 @@ const WRITE_LEAVES: [&str; 35] = [
 ];
 
 /// Map every read leaf to the functional test that proves it.
-const READ_LEAF_TESTS: [(&str, &str); 33] = [
+const READ_LEAF_TESTS: [(&str, &str); 36] = [
     ("get", "test_cli_get_single_xpath"),
     ("tree", "test_cli_tree_default_depth"),
     ("describe", "test_cli_describe_single"),
@@ -3159,6 +3292,9 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
     ("wifi radios", "test_cli_wifi_radios"),
     ("wifi clients", "test_cli_wifi_clients"),
     ("wifi neighbors", "test_cli_wifi_neighbors"),
+    ("wifi steering show", "test_cli_wifi_steering_show"),
+    ("wifi mac-filter show", "test_cli_wifi_mac_filter_show"),
+    ("wifi radio-advanced", "test_cli_wifi_radio_advanced"),
     ("dhcp leases", "test_cli_dhcp_leases"),
     ("dhcp reservations", "test_cli_dhcp_reservations"),
     ("portfw list", "test_cli_portfw_list"),
@@ -3173,8 +3309,8 @@ const READ_LEAF_TESTS: [(&str, &str); 33] = [
 ];
 
 /// Map every registered write leaf to the functional test that proves it
-/// (`PARITY.md` §4.2, §4.3).
-const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
+/// (`PARITY.md` §4.2, §4.3, and the Phase 4 extensions).
+const WRITE_LEAF_TESTS: [(&str, &str); 44] = [
     ("set", "test_cli_set_str_emits_a_string_set_value"),
     ("add", "test_cli_add_emits_an_add_child_action"),
     (
@@ -3190,6 +3326,13 @@ const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
     ),
     ("host forget", "test_cli_host_forget_deletes_the_host"),
     (
+        "host block",
+        "test_cli_host_block_writes_unblock_hours_count",
+    ),
+    ("host unblock", "test_cli_host_unblock_writes_zero"),
+    ("host hide", "test_cli_host_hide_writes_true"),
+    ("host unhide", "test_cli_host_unhide_writes_false"),
+    (
         "wifi set",
         "test_cli_wifi_set_sends_only_the_supplied_parameters",
     ),
@@ -3202,6 +3345,14 @@ const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
         "test_cli_wifi_wps_starts_wps_on_the_access_point",
     ),
     ("wifi scan", "test_cli_wifi_scan_returns_the_scan_action"),
+    (
+        "wifi steering set",
+        "test_cli_wifi_steering_set_sends_the_changes",
+    ),
+    (
+        "wifi mac-filter set",
+        "test_cli_wifi_mac_filter_set_updates_mode_and_addresses",
+    ),
     (
         "dhcp reserve",
         "test_cli_dhcp_reserve_adds_a_static_address",
@@ -3231,6 +3382,9 @@ const WRITE_LEAF_TESTS: [(&str, &str); 35] = [
         "firewall ping",
         "test_cli_firewall_ping_sets_the_interface_flag",
     ),
+    ("firewall set", "test_cli_firewall_set_sends_both_flags"),
+    ("time set", "test_cli_time_set_sends_the_changes"),
+    ("dns set", "test_cli_dns_set_sends_the_changes"),
     ("ddns set", "test_cli_ddns_set_sends_the_client_changes"),
     ("upnp on", "test_cli_upnp_on_enables_upnp"),
     ("upnp off", "test_cli_upnp_off_disables_upnp"),
@@ -4954,6 +5108,7 @@ fn test_wifi_set_actions_builds_every_option() {
         hidden: Some(true),
         isolation: Some(false),
         wps: Some(true),
+        ..WifiSetOptions::default()
     };
 
     // Act
@@ -5988,4 +6143,1423 @@ fn test_cli_sources_never_reference_the_daemon_crate() -> Result<(), Box<dyn std
         "the CLI crate must not reference {needle}: {offenders:?}"
     );
     Ok(())
+}
+
+// -------------------------------------------- additional modem controls (Phase 4A)
+
+/// Build one band-steering wire object holding every model leaf.
+fn band_steering_wire() -> Value {
+    json!({
+        "Enable": true,
+        "Status": "DISABLED",
+        "BsdParameters": {
+            "BsdScheme": 2,
+            "BSSTransition": true,
+            "LegacyBandSteering": true,
+            "BounceDetection": {
+                "WindowTime": 180,
+                "Counts": 2,
+                "DwellTime": 1800,
+            },
+            "PhyRate": 0,
+            "AirtimeSlowestLink": 0,
+            "MessageLevelDebug": false,
+        },
+    })
+}
+
+#[test]
+fn test_band_steering_row_projects_the_wire_fields() {
+    // Arrange
+    let steering = band_steering_wire();
+
+    // Act
+    let row = band_steering_row(&steering);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "enable": true,
+            "status": "DISABLED",
+            "bsd_scheme": 2,
+            "bss_transition": true,
+            "legacy_band_steering": true,
+            "bounce_detection": {
+                "window_time": 180,
+                "counts": 2,
+                "dwell_time": 1800,
+            },
+            "phy_rate": 0,
+            "airtime_slowest_link": 0,
+            "message_level_debug": false,
+        })
+    );
+}
+
+#[test]
+fn test_band_steering_row_missing_sections_are_null() {
+    // Arrange
+    let steering = json!({"Enable": false});
+
+    // Act
+    let row = band_steering_row(&steering);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "enable": false,
+            "status": null,
+            "bsd_scheme": null,
+            "bss_transition": null,
+            "legacy_band_steering": null,
+            "bounce_detection": {
+                "window_time": null,
+                "counts": null,
+                "dwell_time": null,
+            },
+            "phy_rate": null,
+            "airtime_slowest_link": null,
+            "message_level_debug": null,
+        })
+    );
+}
+
+#[test]
+fn test_band_steering_set_actions_builds_every_option_in_order() {
+    // Arrange
+    let options = WifiSteeringOptions {
+        enable: Some(true),
+        bsd_scheme: Some("2".to_owned()),
+        bss_transition: Some(true),
+        legacy_band_steering: Some(false),
+        bounce_window: Some("180".to_owned()),
+        bounce_counts: Some("2".to_owned()),
+        bounce_dwell: Some("1800".to_owned()),
+        phy_rate: Some("0".to_owned()),
+        slowest_link_airtime: Some("0".to_owned()),
+        debug: Some(true),
+    };
+
+    // Act
+    let actions = band_steering_set_actions(&options);
+
+    // Assert
+    let root = "Device/WiFi/BandSteering";
+    let bsd = format!("{root}/BsdParameters");
+    let bounce = format!("{bsd}/BounceDetection");
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(&format!("{root}/Enable"), json!(true)),
+            Action::set_value(&format!("{bsd}/BsdScheme"), json!(2)),
+            Action::set_value(&format!("{bsd}/BSSTransition"), json!(true)),
+            Action::set_value(&format!("{bsd}/LegacyBandSteering"), json!(false)),
+            Action::set_value(&format!("{bounce}/WindowTime"), json!(180)),
+            Action::set_value(&format!("{bounce}/Counts"), json!(2)),
+            Action::set_value(&format!("{bounce}/DwellTime"), json!(1800)),
+            Action::set_value(&format!("{bsd}/PhyRate"), json!(0)),
+            Action::set_value(&format!("{bsd}/AirtimeSlowestLink"), json!(0)),
+            Action::set_value(&format!("{bsd}/MessageLevelDebug"), json!(true)),
+        ])
+    );
+}
+
+#[test]
+fn test_band_steering_set_actions_disable_sets_false() {
+    // Arrange
+    let options = WifiSteeringOptions {
+        enable: Some(false),
+        ..WifiSteeringOptions::default()
+    };
+
+    // Act
+    let actions = band_steering_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/BandSteering/Enable",
+            json!(false)
+        )])
+    );
+}
+
+#[test]
+fn test_band_steering_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = WifiSteeringOptions::default();
+
+    // Act
+    let actions = band_steering_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_band_steering_set_actions_negative_number_is_usage() {
+    // Arrange
+    let options = WifiSteeringOptions {
+        bsd_scheme: Some("-1".to_owned()),
+        ..WifiSteeringOptions::default()
+    };
+
+    // Act
+    let actions = band_steering_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not an unsigned integer: -1".to_owned()))
+    );
+}
+
+#[test]
+fn test_wifi_set_actions_builds_wmm_uapsd_and_direct_multicast() {
+    // Arrange
+    let options = WifiSetOptions {
+        wmm: Some(false),
+        uapsd: Some(true),
+        direct_multicast: Some(false),
+        ..WifiSetOptions::default()
+    };
+
+    // Act
+    let actions = wifi_set_actions("WL_PRIV_5G", "PRIV1", &options);
+
+    // Assert
+    let ap = "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]";
+    assert_eq!(
+        actions,
+        [
+            Action::set_value(&format!("{ap}/WMMEnable"), json!(false)),
+            Action::set_value(&format!("{ap}/UAPSDEnable"), json!(true)),
+            Action::set_value(&format!("{ap}/DirectMulticast"), json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_normalize_mac_upper_hyphen_becomes_lower_colon() {
+    // Act
+    let mac = normalize_mac("AA-BB-CC-00-00-01");
+
+    // Assert
+    assert_eq!(mac, Ok("aa:bb:cc:00:00:01".to_owned()));
+}
+
+#[test]
+fn test_normalize_mac_trims_surrounding_spaces() {
+    // Act
+    let mac = normalize_mac("  AA:BB:CC:DD:EE:FF  ");
+
+    // Assert
+    assert_eq!(mac, Ok("aa:bb:cc:dd:ee:ff".to_owned()));
+}
+
+#[test]
+fn test_normalize_mac_short_octet_count_is_usage() {
+    // Act
+    let mac = normalize_mac("AA:BB:CC:00:00");
+
+    // Assert
+    assert_eq!(
+        mac,
+        Err(CliError::Usage(
+            "not a MAC address: AA:BB:CC:00:00".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_normalize_mac_non_hex_octet_is_usage() {
+    // Act
+    let mac = normalize_mac("AA:BB:CC:00:00:GG");
+
+    // Assert
+    assert_eq!(
+        mac,
+        Err(CliError::Usage(
+            "not a MAC address: AA:BB:CC:00:00:GG".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_mac_filter_row_projects_mode_and_addresses() {
+    // Arrange
+    let ap = json!({
+        "Alias": "PRIV1",
+        "MACFiltering": {
+            "Mode": "WHITELIST",
+            "MACAddresses": ["aa:bb:cc:00:00:01"],
+        },
+    });
+
+    // Act
+    let row = mac_filter_row(&ap);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({"mode": "WHITELIST", "mac_addresses": ["aa:bb:cc:00:00:01"]})
+    );
+}
+
+#[test]
+fn test_mac_filter_row_missing_filtering_is_empty() {
+    // Arrange
+    let ap = json!({"Alias": "PRIV1"});
+
+    // Act
+    let row = mac_filter_row(&ap);
+
+    // Assert
+    assert_eq!(row, json!({"mode": null, "mac_addresses": []}));
+}
+
+#[test]
+fn test_mac_filter_current_addresses_reads_only_strings() {
+    // Arrange
+    let ap = json!({
+        "MACFiltering": {"MACAddresses": ["aa:bb:cc:00:00:01", 7]},
+    });
+
+    // Act
+    let addresses = mac_filter_current_addresses(&ap);
+
+    // Assert
+    assert_eq!(addresses, vec!["aa:bb:cc:00:00:01".to_owned()]);
+}
+
+#[test]
+fn test_mac_filter_options_default_is_empty() {
+    // Arrange
+    let options = MacFilterOptions::default();
+
+    // Act
+    let empty = options.is_empty();
+
+    // Assert
+    assert!(empty);
+}
+
+#[test]
+fn test_mac_filter_options_mode_is_not_empty() {
+    // Arrange
+    let options = MacFilterOptions {
+        mode: Some("disabled".to_owned()),
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let empty = options.is_empty();
+
+    // Assert
+    assert!(!empty);
+}
+
+#[test]
+fn test_mac_filter_options_add_is_not_empty() {
+    // Arrange
+    let options = MacFilterOptions {
+        add: vec!["aa:bb:cc:00:00:01".to_owned()],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let empty = options.is_empty();
+
+    // Assert
+    assert!(!empty);
+}
+
+#[test]
+fn test_mac_filter_options_remove_is_not_empty() {
+    // Arrange
+    let options = MacFilterOptions {
+        remove: vec!["aa:bb:cc:00:00:01".to_owned()],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let empty = options.is_empty();
+
+    // Assert
+    assert!(!empty);
+}
+
+#[test]
+fn test_mac_filter_options_clear_is_not_empty() {
+    // Arrange
+    let options = MacFilterOptions {
+        clear: true,
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let empty = options.is_empty();
+
+    // Assert
+    assert!(!empty);
+}
+
+#[test]
+fn test_mac_filter_actions_mode_only_sets_the_mode() {
+    // Arrange
+    let options = MacFilterOptions {
+        mode: Some("Blacklist".to_owned()),
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &[], &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/Mode",
+            json!("BLACKLIST")
+        )])
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_add_normalises_and_dedupes() {
+    // Arrange
+    let current = vec!["aa:bb:cc:00:00:01".to_owned()];
+    let options = MacFilterOptions {
+        add: vec![
+            "AA:BB:CC:00:00:01".to_owned(),
+            "AA-BB-CC-00-00-02".to_owned(),
+            "aa:bb:cc:00:00:02".to_owned(),
+        ],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &current, &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/MACAddresses",
+            json!(["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"])
+        )])
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_remove_drops_the_address() {
+    // Arrange
+    let current = vec![
+        "aa:bb:cc:00:00:01".to_owned(),
+        "aa:bb:cc:00:00:02".to_owned(),
+    ];
+    let options = MacFilterOptions {
+        remove: vec!["AA-BB-CC-00-00-01".to_owned()],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &current, &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/MACAddresses",
+            json!(["aa:bb:cc:00:00:02"])
+        )])
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_clear_writes_an_empty_list() {
+    // Arrange
+    let current = vec!["aa:bb:cc:00:00:01".to_owned()];
+    let options = MacFilterOptions {
+        clear: true,
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &current, &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/MACAddresses",
+            json!([])
+        )])
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_mode_and_list_keep_action_order() {
+    // Arrange
+    let current = vec!["aa:bb:cc:00:00:01".to_owned()];
+    let options = MacFilterOptions {
+        mode: Some("whitelist".to_owned()),
+        add: vec!["AA-BB-CC-00-00-03".to_owned()],
+        remove: vec!["aa:bb:cc:00:00:01".to_owned()],
+        clear: false,
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &current, &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(
+                "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/Mode",
+                json!("WHITELIST")
+            ),
+            Action::set_value(
+                "Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]/MACFiltering/MACAddresses",
+                json!(["aa:bb:cc:00:00:03"])
+            ),
+        ])
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_empty_options_is_empty() {
+    // Arrange
+    let options = MacFilterOptions::default();
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &[], &options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_mac_filter_actions_invalid_mode_is_usage() {
+    // Arrange
+    let options = MacFilterOptions {
+        mode: Some("yellow".to_owned()),
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &[], &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "invalid MAC filter mode: yellow".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_invalid_add_mac_is_usage() {
+    // Arrange
+    let options = MacFilterOptions {
+        add: vec!["nope".to_owned()],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &[], &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not a MAC address: nope".to_owned()))
+    );
+}
+
+#[test]
+fn test_mac_filter_actions_invalid_remove_mac_is_usage() {
+    // Arrange
+    let options = MacFilterOptions {
+        remove: vec!["nope".to_owned()],
+        ..MacFilterOptions::default()
+    };
+
+    // Act
+    let actions = mac_filter_actions("PRIV1", &[], &options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not a MAC address: nope".to_owned()))
+    );
+}
+
+/// Build one radio wire object holding every advanced leaf.
+fn radio_advanced_wire() -> Value {
+    json!({
+        "Alias": "RADIO2G4",
+        "AutoChannelRefreshPeriod": 900,
+        "ExtensionChannel": "AUTO",
+        "GuardInterval": "AUTO",
+        "BeaconPeriod": 100,
+        "DTIMPeriod": 1,
+        "FragmentationThreshold": 2346,
+        "RTSThreshold": 2347,
+        "RetryLimit": 7,
+        "LongRetryLimit": 6,
+        "PreambleType": "AUTO",
+        "PacketAggregationEnable": true,
+        "MCS": -1,
+    })
+}
+
+#[test]
+fn test_radio_advanced_row_projects_every_leaf() {
+    // Arrange
+    let radio = radio_advanced_wire();
+
+    // Act
+    let row = radio_advanced_row(&radio);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "auto_channel_refresh_period": 900,
+            "extension_channel": "AUTO",
+            "guard_interval": "AUTO",
+            "beacon_period": 100,
+            "dtim_period": 1,
+            "fragmentation_threshold": 2346,
+            "rts_threshold": 2347,
+            "retry_limit": 7,
+            "long_retry_limit": 6,
+            "preamble_type": "AUTO",
+            "packet_aggregation_enable": true,
+            "mcs": -1,
+        })
+    );
+}
+
+#[test]
+fn test_radio_advanced_row_missing_leaves_are_null() {
+    // Arrange
+    let radio = json!({"Alias": "RADIO5G"});
+
+    // Act
+    let row = radio_advanced_row(&radio);
+
+    // Assert
+    assert_eq!(
+        row,
+        json!({
+            "auto_channel_refresh_period": null,
+            "extension_channel": null,
+            "guard_interval": null,
+            "beacon_period": null,
+            "dtim_period": null,
+            "fragmentation_threshold": null,
+            "rts_threshold": null,
+            "retry_limit": null,
+            "long_retry_limit": null,
+            "preamble_type": null,
+            "packet_aggregation_enable": null,
+            "mcs": null,
+        })
+    );
+}
+
+#[test]
+fn test_radio_set_actions_builds_advanced_options_in_order() {
+    // Arrange
+    let options = WifiRadioSetOptions {
+        auto_channel_refresh: Some("900".to_owned()),
+        extension_channel: Some("above".to_owned()),
+        guard_interval: Some("1xltf_0_8us".to_owned()),
+        beacon_period: Some("100".to_owned()),
+        dtim_period: Some("1".to_owned()),
+        frag_threshold: Some("2346".to_owned()),
+        rts_threshold: Some("2347".to_owned()),
+        retry_limit: Some("7".to_owned()),
+        long_retry_limit: Some("6".to_owned()),
+        preamble: Some("short".to_owned()),
+        packet_aggregation: Some(true),
+        mcs: Some("-1".to_owned()),
+        ..WifiRadioSetOptions::default()
+    };
+
+    // Act
+    let actions = radio_set_actions("RADIO2G4", &options);
+
+    // Assert
+    let radio = "Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]";
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value(&format!("{radio}/AutoChannelRefreshPeriod"), json!(900)),
+            Action::set_value(
+                &format!("{radio}/ExtensionChannel"),
+                json!("ABOVECONTROLCHANNEL")
+            ),
+            Action::set_value(&format!("{radio}/GuardInterval"), json!("1XLTF_0_8US")),
+            Action::set_value(&format!("{radio}/BeaconPeriod"), json!(100)),
+            Action::set_value(&format!("{radio}/DTIMPeriod"), json!(1)),
+            Action::set_value(&format!("{radio}/FragmentationThreshold"), json!(2346)),
+            Action::set_value(&format!("{radio}/RTSThreshold"), json!(2347)),
+            Action::set_value(&format!("{radio}/RetryLimit"), json!(7)),
+            Action::set_value(&format!("{radio}/LongRetryLimit"), json!(6)),
+            Action::set_value(&format!("{radio}/PreambleType"), json!("SHORT")),
+            Action::set_value(&format!("{radio}/PacketAggregationEnable"), json!(true)),
+            Action::set_value(&format!("{radio}/MCS"), json!(-1)),
+        ])
+    );
+}
+
+#[test]
+fn test_extension_channel_value_accepts_each_case() {
+    // Arrange
+    let values = ["Auto", "ABOVE", "below"];
+
+    // Act
+    let mapped = values.map(extension_channel_value);
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [
+            Ok("AUTO"),
+            Ok("ABOVECONTROLCHANNEL"),
+            Ok("BELOWCONTROLCHANNEL"),
+        ]
+    );
+}
+
+#[test]
+fn test_extension_channel_value_unknown_is_usage() {
+    // Act
+    let mapped = extension_channel_value("sideways");
+
+    // Assert
+    assert_eq!(
+        mapped,
+        Err(CliError::Usage(
+            "invalid extension channel: sideways".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_guard_interval_value_accepts_each_wire_enum() {
+    // Arrange
+    let values = [
+        "auto",
+        "400nsec",
+        "800NSEC",
+        "1xltf_0_8us",
+        "1XLTF_1_6US",
+        "2XLTF_0_8US",
+        "2XLTF_1_6US",
+        "4XLTF_0_8US",
+        "4XLTF_3_2US",
+    ];
+
+    // Act
+    let mapped = values.map(guard_interval_value);
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [
+            Ok("AUTO"),
+            Ok("400NSEC"),
+            Ok("800NSEC"),
+            Ok("1XLTF_0_8US"),
+            Ok("1XLTF_1_6US"),
+            Ok("2XLTF_0_8US"),
+            Ok("2XLTF_1_6US"),
+            Ok("4XLTF_0_8US"),
+            Ok("4XLTF_3_2US"),
+        ]
+    );
+}
+
+#[test]
+fn test_guard_interval_value_unknown_is_usage() {
+    // Act
+    let mapped = guard_interval_value("250nsec");
+
+    // Assert
+    assert_eq!(
+        mapped,
+        Err(CliError::Usage(
+            "invalid guard interval: 250nsec".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_preamble_value_accepts_each_case() {
+    // Arrange
+    let values = ["short", "LONG", "Auto"];
+
+    // Act
+    let mapped = values.map(preamble_value);
+
+    // Assert
+    assert_eq!(mapped, [Ok("SHORT"), Ok("LONG"), Ok("AUTO")]);
+}
+
+#[test]
+fn test_preamble_value_unknown_is_usage() {
+    // Act
+    let mapped = preamble_value("medium");
+
+    // Assert
+    assert_eq!(
+        mapped,
+        Err(CliError::Usage("invalid preamble type: medium".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_uint_accepts_surrounding_spaces() {
+    // Act
+    let value = parse_uint(" 4 ");
+
+    // Assert
+    assert_eq!(value, Ok(4));
+}
+
+#[test]
+fn test_parse_uint_accepts_u32_max() {
+    // Act
+    let value = parse_uint("4294967295");
+
+    // Assert
+    assert_eq!(value, Ok(u32::MAX));
+}
+
+#[test]
+fn test_parse_uint_rejects_negative_is_usage() {
+    // Act
+    let value = parse_uint("-1");
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage("not an unsigned integer: -1".to_owned()))
+    );
+}
+
+#[test]
+fn test_parse_uint_rejects_overflow_is_usage() {
+    // Act
+    let value = parse_uint("4294967296");
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage(
+            "not an unsigned integer: 4294967296".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_parse_int_accepts_negative() {
+    // Act
+    let value = parse_int("-1");
+
+    // Assert
+    assert_eq!(value, Ok(-1));
+}
+
+#[test]
+fn test_parse_int_rejects_overflow_is_usage() {
+    // Act
+    let value = parse_int("2147483648");
+
+    // Assert
+    assert_eq!(
+        value,
+        Err(CliError::Usage("not an integer: 2147483648".to_owned()))
+    );
+}
+
+#[test]
+fn test_host_leaf_action_builds_the_uid_xpath() {
+    // Act
+    let action = host_leaf_action(7, "Hidden", json!(true));
+
+    // Assert
+    assert_eq!(
+        action,
+        Action::set_value("Device/Hosts/Hosts/Host[@uid=\"7\"]/Hidden", json!(true))
+    );
+}
+
+#[test]
+fn test_raw_host_rows_keeps_control_fields() {
+    // Arrange — the raw wire row already carries the host control leaves.
+    let hosts = json!([{
+        "uid": 1,
+        "Active": true,
+        "UnblockHoursCount": 4,
+        "BlacklistStatus": true,
+        "Hidden": true,
+    }]);
+
+    // Act
+    let rows = raw_host_rows(&hosts, false);
+
+    // Assert
+    assert_eq!(
+        rows,
+        vec![json!({
+            "uid": 1,
+            "Active": true,
+            "UnblockHoursCount": 4,
+            "BlacklistStatus": true,
+            "Hidden": true,
+        })]
+    );
+}
+
+#[test]
+fn test_firewall_set_actions_projects_every_option() {
+    // Arrange
+    let options = FirewallSetOptions {
+        port_scan_detection: Some(true),
+        block_fragmented: Some(false),
+    };
+
+    // Act
+    let actions = firewall_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        [
+            Action::set_value("Device/Firewall/PortScanDetection", json!(true)),
+            Action::set_value("Device/Firewall/BlockFragmentedIPPackets", json!(false)),
+        ]
+    );
+}
+
+#[test]
+fn test_firewall_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = FirewallSetOptions::default();
+
+    // Act
+    let actions = firewall_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, []);
+}
+
+// -------------------------------------------- time and DNS controls (Phase 4B)
+
+#[test]
+fn test_time_set_actions_builds_every_option_in_order() {
+    // Arrange — server pairs arrive out of order and the builder sorts them.
+    let options = TimeSetOptions {
+        enable: Some(false),
+        servers: vec![
+            "2".to_owned(),
+            "ntp2.example".to_owned(),
+            "1".to_owned(),
+            "ntp1.example".to_owned(),
+        ],
+        timezone: Some("EST5EDT,M3.2.0,M11.1.0".to_owned()),
+        sync_interval: Some("24".to_owned()),
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value("Device/Time/Enable", json!(false)),
+            Action::set_value("Device/Time/NTPServer1", json!("ntp1.example")),
+            Action::set_value("Device/Time/NTPServer2", json!("ntp2.example")),
+            Action::set_value("Device/Time/LocalTimeZone", json!("EST5EDT,M3.2.0,M11.1.0")),
+            Action::set_value("Device/Time/NTPSyncInterval", json!(24)),
+        ])
+    );
+}
+
+#[test]
+fn test_time_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = TimeSetOptions::default();
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_time_set_actions_server_number_zero_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec!["0".to_owned(), "ntp.example".to_owned()],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "NTP server number must be 1 to 5: 0".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_time_set_actions_server_number_six_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec!["6".to_owned(), "ntp.example".to_owned()],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "NTP server number must be 1 to 5: 6".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_time_set_actions_server_number_not_integer_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec!["x".to_owned(), "ntp.example".to_owned()],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not an unsigned integer: x".to_owned()))
+    );
+}
+
+#[test]
+fn test_time_set_actions_odd_server_pair_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec!["1".to_owned()],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("--server requires N HOST".to_owned()))
+    );
+}
+
+#[test]
+fn test_time_set_actions_empty_host_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec!["1".to_owned(), "  ".to_owned()],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("NTP server 1 host is empty".to_owned()))
+    );
+}
+
+#[test]
+fn test_time_set_actions_duplicate_server_number_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        servers: vec![
+            "1".to_owned(),
+            "a.example".to_owned(),
+            "1".to_owned(),
+            "b.example".to_owned(),
+        ],
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("duplicate NTP server number: 1".to_owned()))
+    );
+}
+
+#[test]
+fn test_time_set_actions_invalid_sync_interval_is_usage() {
+    // Arrange
+    let options = TimeSetOptions {
+        sync_interval: Some("-1".to_owned()),
+        ..TimeSetOptions::default()
+    };
+
+    // Act
+    let actions = time_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not an unsigned integer: -1".to_owned()))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_builds_global_and_forward_actions_in_order() {
+    // Arrange
+    let options = DnsSetOptions {
+        relay_enable: Some(true),
+        client_enable: Some(false),
+        cache_size: Some("150".to_owned()),
+        forward_uid: Some("1".to_owned()),
+        forward_server: Some("9.9.9.9".to_owned()),
+        forward_enable: Some(true),
+        forward_remove: None,
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    let forward = "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]";
+    assert_eq!(
+        actions,
+        Ok(vec![
+            Action::set_value("Device/DNS/Relay/Enable", json!(true)),
+            Action::set_value("Device/DNS/Client/Enable", json!(false)),
+            Action::set_value("Device/DNS/Relay/CacheSize", json!(150)),
+            Action::set_value(&format!("{forward}/DNSServer"), json!("9.9.9.9")),
+            Action::set_value(&format!("{forward}/Enable"), json!(true)),
+        ])
+    );
+}
+
+#[test]
+fn test_dns_set_actions_forward_remove_builds_delete_child() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_remove: Some("2".to_owned()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::delete_child(
+            "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"2\"]"
+        )])
+    );
+}
+
+#[test]
+fn test_dns_set_actions_empty_options_is_empty() {
+    // Arrange
+    let options = DnsSetOptions::default();
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(actions, Ok(Vec::new()));
+}
+
+#[test]
+fn test_dns_set_actions_forward_enable_only_builds_one_enable_action() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_uid: Some("1".to_owned()),
+        forward_enable: Some(false),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]/Enable",
+            json!(false)
+        )])
+    );
+}
+
+#[test]
+fn test_dns_set_actions_forward_server_requires_uid() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_server: Some("9.9.9.9".to_owned()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "--forward-uid is required for forwarder changes".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_empty_forward_uid_is_usage() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_uid: Some("  ".to_owned()),
+        forward_enable: Some(false),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("forward uid is empty".to_owned()))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_empty_forward_server_is_usage() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_uid: Some("1".to_owned()),
+        forward_server: Some(" ".to_owned()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("forwarding server is empty".to_owned()))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_forward_server_longer_than_45_is_usage() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_uid: Some("1".to_owned()),
+        forward_server: Some("a".repeat(46)),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage(
+            "forwarding server is longer than 45 characters".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_forward_server_at_45_characters_is_accepted() {
+    // Arrange
+    let server = "a".repeat(45);
+    let options = DnsSetOptions {
+        forward_uid: Some("1".to_owned()),
+        forward_server: Some(server.clone()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Ok(vec![Action::set_value(
+            "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]/DNSServer",
+            json!(server)
+        )])
+    );
+}
+
+#[test]
+fn test_dns_set_actions_invalid_cache_size_is_usage() {
+    // Arrange
+    let options = DnsSetOptions {
+        cache_size: Some("x".to_owned()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("not an unsigned integer: x".to_owned()))
+    );
+}
+
+#[test]
+fn test_dns_set_actions_empty_forward_remove_uid_is_usage() {
+    // Arrange
+    let options = DnsSetOptions {
+        forward_remove: Some("  ".to_owned()),
+        ..DnsSetOptions::default()
+    };
+
+    // Act
+    let actions = dns_set_actions(&options);
+
+    // Assert
+    assert_eq!(
+        actions,
+        Err(CliError::Usage("forward remove uid is empty".to_owned()))
+    );
+}
+
+#[test]
+fn test_write_gate_dns_set_delete_child_without_yes_is_a_confirmation_error() {
+    // Arrange
+    let actions = dns_set_actions(&DnsSetOptions {
+        forward_remove: Some("1".to_owned()),
+        ..DnsSetOptions::default()
+    })
+    .unwrap_or_default();
+    let gate = WriteGate {
+        dry_run: false,
+        yes: false,
+        what: "dns set".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(CliError::Confirmation {
+            message: "dns set is destructive; re-run with --yes (or --dry-run to preview)"
+                .to_owned(),
+            actions: Some(json!([{
+                "method": "deleteChild",
+                "xpath": "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]",
+            }])),
+        })
+    );
+}
+
+#[test]
+fn test_write_gate_dns_set_delete_child_dry_run_previews_without_yes() {
+    // Arrange
+    let actions = dns_set_actions(&DnsSetOptions {
+        forward_remove: Some("1".to_owned()),
+        ..DnsSetOptions::default()
+    })
+    .unwrap_or_default();
+    let gate = WriteGate {
+        dry_run: true,
+        yes: false,
+        what: "dns set".to_owned(),
+        requires_confirmation: false,
+        guarded_methods: &GUARDED_METHODS,
+        secrets: PreviewSecrets::Redact,
+        kind: WriteKind::Other,
+    };
+
+    // Act
+    let result = write_gate(&actions, &gate);
+
+    // Assert
+    assert_eq!(
+        result,
+        Ok(Some(json!({
+            "dry_run": true,
+            "actions": [{
+                "method": "deleteChild",
+                "xpath": "Device/DNS/Relay/Forwardings/Forwarding[@uid=\"1\"]",
+            }],
+        })))
+    );
+}
+
+#[test]
+fn test_leaf_row_omits_every_global_option_including_color() {
+    // Arrange
+    let get = leaf_row("get");
+
+    // Act
+    let opts = get.get("opts").cloned().unwrap_or(Value::Null);
+
+    // Assert
+    assert_eq!(opts, json!([]));
+}
+
+#[test]
+fn test_leaf_rows_include_time_and_dns_read_and_set() {
+    // Arrange
+    let paths = leaf_paths();
+
+    // Act
+    let has_time = paths.contains(&"time".to_owned());
+    let has_time_set = paths.contains(&"time set".to_owned());
+    let has_dns = paths.contains(&"dns".to_owned());
+    let has_dns_set = paths.contains(&"dns set".to_owned());
+
+    // Assert
+    assert!(has_time);
+    assert!(has_time_set);
+    assert!(has_dns);
+    assert!(has_dns_set);
 }

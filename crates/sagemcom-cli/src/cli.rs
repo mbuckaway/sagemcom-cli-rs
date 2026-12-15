@@ -141,6 +141,10 @@ impl fmt::Debug for Cli {
 }
 
 /// Select one command.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "clap derive variants carry the parsed leaf options"
+)]
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Read one or more node values in one request.
@@ -322,12 +326,26 @@ pub enum Command {
     /// Show the LAN configuration.
     #[command(about = "Return the LAN configuration.")]
     Lan,
-    /// Show the DNS settings.
-    #[command(about = "Return the DNS settings.")]
-    Dns,
-    /// Show the clock and NTP state.
-    #[command(about = "Return the clock and NTP state.")]
-    Time,
+    /// Show the DNS settings, or change the router resolver.
+    #[command(
+        about = "Return the DNS settings, or change the router resolver.",
+        long_about = "Return the DNS settings, or change the router resolver. `dns set` writes Device/DNS leaves. It changes the router resolver, distinct from `dhcp set --dns`, which changes the DNS servers handed to DHCP clients."
+    )]
+    Dns {
+        /// Select one DNS command.
+        #[command(subcommand)]
+        command: Option<DnsCommand>,
+    },
+    /// Show the clock and NTP state, or change it.
+    #[command(
+        about = "Return the clock and NTP state, or change it.",
+        long_about = "Return the clock and NTP state, or change it. `time set` writes Device/Time/Enable, Device/Time/NTPServer<N> (N 1..=5), Device/Time/LocalTimeZone and Device/Time/NTPSyncInterval."
+    )]
+    Time {
+        /// Select one time command.
+        #[command(subcommand)]
+        command: Option<TimeCommand>,
+    },
     /// Show the telephony state.
     #[command(about = "Return the telephony state.")]
     Voice,
@@ -418,6 +436,158 @@ pub enum Command {
         /// Select one configuration command.
         #[command(subcommand)]
         command: ConfigCommand,
+    },
+}
+
+/// Select one time command.
+#[derive(Debug, Subcommand)]
+pub enum TimeCommand {
+    /// Change the NTP and time-zone settings.
+    #[command(
+        about = "Change the NTP and time-zone settings.",
+        long_about = "Change the NTP and time-zone settings. Writes Device/Time/Enable, Device/Time/NTPServer<N> (N 1..=5), Device/Time/LocalTimeZone and Device/Time/NTPSyncInterval."
+    )]
+    Set {
+        /// Turn NTP on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn NTP on (Device/Time/Enable)."
+        )]
+        enable: bool,
+        /// Turn NTP off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn NTP off (Device/Time/Enable)."
+        )]
+        disable: bool,
+        /// Set one NTP server as N HOST. Repeatable.
+        #[arg(
+            long = "server",
+            value_names = ["N", "HOST"],
+            num_args = 2,
+            action = ArgAction::Append,
+            help = "Set one NTP server as N HOST, where N is 1 to 5 (Device/Time/NTPServer<N>). Repeatable."
+        )]
+        server: Vec<String>,
+        /// Set the POSIX time zone.
+        #[arg(
+            long,
+            value_name = "POSIX_TZ",
+            help = "Set the POSIX time zone (Device/Time/LocalTimeZone)."
+        )]
+        timezone: Option<String>,
+        /// Set the NTP sync interval.
+        #[arg(
+            long = "sync-interval",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the NTP sync interval (Device/Time/NTPSyncInterval)."
+        )]
+        sync_interval: Option<String>,
+    },
+}
+
+/// Select one DNS command.
+#[derive(Debug, Subcommand)]
+pub enum DnsCommand {
+    /// Change the router DNS resolver and its forwarders.
+    #[command(
+        about = "Change the router DNS resolver settings and forwarders.",
+        long_about = "Change the router DNS resolver settings and forwarders. Writes Device/DNS/Relay/Enable, Device/DNS/Client/Enable, Device/DNS/Relay/CacheSize and Device/DNS/Relay/Forwardings/Forwarding[@uid=\"<uid>\"]/DNSServer or Enable. --forward-remove deletes one Forwarding with deleteChild and needs --yes unless --dry-run. This changes the router resolver, distinct from `dhcp set --dns`."
+    )]
+    Set {
+        /// Enable the DNS relay.
+        #[arg(
+            long = "relay-enable",
+            action = ArgAction::SetTrue,
+            conflicts_with = "relay_disable",
+            help = "Enable the DNS relay (Device/DNS/Relay/Enable)."
+        )]
+        relay_enable: bool,
+        /// Disable the DNS relay.
+        #[arg(
+            long = "relay-disable",
+            action = ArgAction::SetTrue,
+            conflicts_with = "relay_enable",
+            help = "Disable the DNS relay (Device/DNS/Relay/Enable)."
+        )]
+        relay_disable: bool,
+        /// Enable the DNS client.
+        #[arg(
+            long = "client-enable",
+            action = ArgAction::SetTrue,
+            conflicts_with = "client_disable",
+            help = "Enable the DNS client (Device/DNS/Client/Enable)."
+        )]
+        client_enable: bool,
+        /// Disable the DNS client.
+        #[arg(
+            long = "client-disable",
+            action = ArgAction::SetTrue,
+            conflicts_with = "client_enable",
+            help = "Disable the DNS client (Device/DNS/Client/Enable)."
+        )]
+        client_disable: bool,
+        /// Set the DNS relay cache size.
+        #[arg(
+            long = "cache-size",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the DNS relay cache size (Device/DNS/Relay/CacheSize)."
+        )]
+        cache_size: Option<String>,
+        /// Set the forwarding uid to change.
+        #[arg(
+            long = "forward-uid",
+            value_name = "UID",
+            conflicts_with = "forward_remove",
+            help = "Set the forwarding uid to change."
+        )]
+        forward_uid: Option<String>,
+        /// Set the forwarding server address.
+        #[arg(
+            long = "forward-server",
+            value_name = "IP",
+            requires = "forward_uid",
+            conflicts_with = "forward_remove",
+            help = "Set Forwarding[@uid]/DNSServer; the text is 1 to 45 characters."
+        )]
+        forward_server: Option<String>,
+        /// Enable the forwarding entry.
+        #[arg(
+            long = "forward-enable",
+            action = ArgAction::SetTrue,
+            requires = "forward_uid",
+            conflicts_with_all = ["forward_disable", "forward_remove"],
+            help = "Enable the forwarding entry (Forwarding[@uid]/Enable)."
+        )]
+        forward_enable: bool,
+        /// Disable the forwarding entry.
+        #[arg(
+            long = "forward-disable",
+            action = ArgAction::SetTrue,
+            requires = "forward_uid",
+            conflicts_with_all = ["forward_enable", "forward_remove"],
+            help = "Disable the forwarding entry (Forwarding[@uid]/Enable)."
+        )]
+        forward_disable: bool,
+        /// Remove one forwarding entry with deleteChild.
+        #[arg(
+            long = "forward-remove",
+            value_name = "UID",
+            conflicts_with_all = [
+                "forward_uid",
+                "forward_server",
+                "forward_enable",
+                "forward_disable",
+            ],
+            help = "Delete one Forwarding[@uid] with deleteChild. Needs --yes unless --dry-run."
+        )]
+        forward_remove: Option<String>,
     },
 }
 
@@ -562,6 +732,211 @@ pub enum HostCommand {
         #[arg(help = "Set the uid, MAC, IP or name of the host.")]
         ident: String,
     },
+    /// Write `UnblockHoursCount` for one host.
+    #[command(
+        about = "Write UnblockHoursCount = N for one host.",
+        long_about = "Write UnblockHoursCount = N for one host. The command documents and writes only the UnblockHoursCount leaf."
+    )]
+    Block {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+        /// Set the `UnblockHoursCount` value.
+        #[arg(
+            long,
+            value_name = "N",
+            required = true,
+            allow_hyphen_values = true,
+            help = "Set the UnblockHoursCount value."
+        )]
+        hours: String,
+    },
+    /// Write `UnblockHoursCount = 0` for one host.
+    #[command(about = "Write UnblockHoursCount = 0 for one host.")]
+    Unblock {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+    },
+    /// Write `Hidden = true` for one host.
+    #[command(about = "Write Hidden = true for one host.")]
+    Hide {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+    },
+    /// Write `Hidden = false` for one host.
+    #[command(about = "Write Hidden = false for one host.")]
+    Unhide {
+        /// Set the uid, MAC, IP or name of the host.
+        #[arg(help = "Set the uid, MAC, IP or name of the host.")]
+        ident: String,
+    },
+}
+
+/// Select one band-steering command.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "clap derive variants carry the parsed leaf options"
+)]
+#[derive(Debug, Subcommand)]
+pub enum SteeringCommand {
+    /// Show the band-steering configuration and runtime status.
+    #[command(
+        about = "Return the band-steering configuration and runtime status.",
+        long_about = "Return the band-steering configuration and runtime status. status is the runtime state and can lag enable until the Wi-Fi stack reloads. Never reboot the modem to force the status."
+    )]
+    Show,
+    /// Change the band-steering configuration.
+    #[command(
+        about = "Change the band-steering configuration.",
+        long_about = "Change the band-steering configuration. status is the runtime state and can lag enable until the Wi-Fi stack reloads. Never reboot the modem to force the status."
+    )]
+    Set {
+        /// Turn band steering on.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "disable",
+            help = "Turn band steering on."
+        )]
+        enable: bool,
+        /// Turn band steering off.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            conflicts_with = "enable",
+            help = "Turn band steering off."
+        )]
+        disable: bool,
+        /// Set the BSD scheme number.
+        #[arg(
+            long = "bsd-scheme",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the BsdScheme number."
+        )]
+        bsd_scheme: Option<String>,
+        /// Set BSS transition.
+        #[arg(
+            long = "bss-transition",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set BSSTransition: on or off."
+        )]
+        bss_transition: Option<String>,
+        /// Set legacy band steering.
+        #[arg(
+            long = "legacy-band-steering",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set LegacyBandSteering: on or off."
+        )]
+        legacy_band_steering: Option<String>,
+        /// Set the bounce detection window.
+        #[arg(
+            long = "bounce-window",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the BounceDetection WindowTime."
+        )]
+        bounce_window: Option<String>,
+        /// Set the bounce detection counts.
+        #[arg(
+            long = "bounce-counts",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the BounceDetection Counts."
+        )]
+        bounce_counts: Option<String>,
+        /// Set the bounce detection dwell time.
+        #[arg(
+            long = "bounce-dwell",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the BounceDetection DwellTime."
+        )]
+        bounce_dwell: Option<String>,
+        /// Set the PHY rate.
+        #[arg(
+            long = "phy-rate",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the PhyRate."
+        )]
+        phy_rate: Option<String>,
+        /// Set the slowest-link airtime.
+        #[arg(
+            long = "slowest-link-airtime",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set the AirtimeSlowestLink."
+        )]
+        slowest_link_airtime: Option<String>,
+        /// Set the debug level flag.
+        #[arg(
+            long = "debug",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set MessageLevelDebug: on or off."
+        )]
+        debug: Option<String>,
+    },
+}
+
+/// Select one Wi-Fi MAC-filter command.
+#[derive(Debug, Subcommand)]
+pub enum MacFilterCommand {
+    /// Show the MAC-filtering mode and address list.
+    #[command(about = "Return the access-point MAC-filtering mode and address list.")]
+    Show {
+        /// Set the access-point alias or network identifier.
+        #[arg(
+            value_name = "AP",
+            help = "Set the access-point alias or network identifier."
+        )]
+        ap: String,
+    },
+    /// Change the MAC-filtering mode or address list.
+    #[command(about = "Change the access-point MAC-filtering mode or address list.")]
+    Set {
+        /// Set the access-point alias or network identifier.
+        #[arg(
+            value_name = "AP",
+            help = "Set the access-point alias or network identifier."
+        )]
+        ap: String,
+        /// Set the MAC-filtering mode.
+        #[arg(
+            long,
+            value_name = "MODE",
+            help = "Set the MAC-filtering mode: disabled, blacklist or whitelist."
+        )]
+        mode: Option<String>,
+        /// Add MAC addresses to the filter list.
+        #[arg(
+            long,
+            value_name = "MAC",
+            num_args = 1..,
+            help = "Add one or more MAC addresses to the filter list."
+        )]
+        add: Vec<String>,
+        /// Remove MAC addresses from the filter list.
+        #[arg(
+            long,
+            value_name = "MAC",
+            num_args = 1..,
+            help = "Remove one or more MAC addresses from the filter list."
+        )]
+        remove: Vec<String>,
+        /// Clear the whole filter list.
+        #[arg(
+            long,
+            conflicts_with_all = ["add", "remove"],
+            help = "Clear the MAC address list."
+        )]
+        clear: bool,
+    },
 }
 
 /// Select one Wi-Fi command.
@@ -578,7 +953,7 @@ pub enum WifiCommand {
         ident: String,
     },
     /// Change one Wi-Fi network.
-    #[command(about = "Change one network's SSID, password, security or state.")]
+    #[command(about = "Change one network's SSID, password, security, state or AP options.")]
     Set {
         /// Set the network identifier.
         #[arg(help = "Set the SSID alias, access-point alias or SSID name.")]
@@ -674,12 +1049,36 @@ pub enum WifiCommand {
             help = "Disallow WPS."
         )]
         no_wps: bool,
+        /// Set WMM on the access point.
+        #[arg(
+            long,
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set WMMEnable: on or off."
+        )]
+        wmm: Option<String>,
+        /// Set U-APSD on the access point.
+        #[arg(
+            long,
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set UAPSDEnable: on or off."
+        )]
+        uapsd: Option<String>,
+        /// Set direct multicast on the access point.
+        #[arg(
+            long = "direct-multicast",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set DirectMulticast: on or off."
+        )]
+        direct_multicast: Option<String>,
     },
     /// List the radio settings.
     #[command(about = "Return the radio settings.")]
     Radios,
     /// Change one radio.
-    #[command(about = "Change a radio's channel, bandwidth, power or state.")]
+    #[command(about = "Change a radio's channel, bandwidth, power, state or advanced settings.")]
     RadioSet {
         /// Set the radio alias, such as RADIO2G4 or RADIO5G.
         #[arg(value_name = "RADIO", help = "Set the radio alias, such as RADIO2G4.")]
@@ -718,6 +1117,120 @@ pub enum WifiCommand {
             help = "Set the transmit power percent (-1 = auto)."
         )]
         power: Option<i64>,
+        /// Set the auto-channel refresh period.
+        #[arg(
+            long = "auto-channel-refresh",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set AutoChannelRefreshPeriod."
+        )]
+        auto_channel_refresh: Option<String>,
+        /// Set the extension channel.
+        #[arg(
+            long = "extension-channel",
+            value_name = "CHANNEL",
+            help = "Set ExtensionChannel: auto, above or below."
+        )]
+        extension_channel: Option<String>,
+        /// Set the guard interval.
+        #[arg(
+            long = "guard-interval",
+            value_name = "INTERVAL",
+            help = "Set GuardInterval: AUTO, 400NSEC, 800NSEC, 1XLTF_0_8US, 1XLTF_1_6US, 2XLTF_0_8US, 2XLTF_1_6US, 4XLTF_0_8US or 4XLTF_3_2US."
+        )]
+        guard_interval: Option<String>,
+        /// Set the beacon period.
+        #[arg(
+            long = "beacon-period",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set BeaconPeriod."
+        )]
+        beacon_period: Option<String>,
+        /// Set the DTIM period.
+        #[arg(
+            long = "dtim-period",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set DTIMPeriod."
+        )]
+        dtim_period: Option<String>,
+        /// Set the fragmentation threshold.
+        #[arg(
+            long = "frag-threshold",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set FragmentationThreshold."
+        )]
+        frag_threshold: Option<String>,
+        /// Set the RTS threshold.
+        #[arg(
+            long = "rts-threshold",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set RTSThreshold."
+        )]
+        rts_threshold: Option<String>,
+        /// Set the retry limit.
+        #[arg(
+            long = "retry-limit",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set RetryLimit."
+        )]
+        retry_limit: Option<String>,
+        /// Set the long retry limit.
+        #[arg(
+            long = "long-retry-limit",
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set LongRetryLimit."
+        )]
+        long_retry_limit: Option<String>,
+        /// Set the preamble type.
+        #[arg(
+            long,
+            value_name = "TYPE",
+            help = "Set PreambleType: short, long or auto."
+        )]
+        preamble: Option<String>,
+        /// Set packet aggregation.
+        #[arg(
+            long = "packet-aggregation",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set PacketAggregationEnable: on or off."
+        )]
+        packet_aggregation: Option<String>,
+        /// Set the MCS index.
+        #[arg(
+            long,
+            value_name = "N",
+            allow_hyphen_values = true,
+            help = "Set MCS (-1 is valid)."
+        )]
+        mcs: Option<String>,
+    },
+    /// Show the advanced radio settings.
+    #[command(about = "Return the advanced radio settings.")]
+    RadioAdvanced {
+        /// Set the radio alias.
+        #[arg(value_name = "RADIO", help = "Set the radio alias, such as RADIO2G4.")]
+        radio: String,
+    },
+    /// Show or change the band-steering configuration.
+    #[command(about = "Show or change the band-steering configuration.")]
+    Steering {
+        /// Select one band-steering command.
+        #[command(subcommand)]
+        command: SteeringCommand,
+    },
+    /// Show or change the access-point MAC filtering.
+    #[command(about = "Show or change the access-point MAC filtering.")]
+    MacFilter {
+        /// Select one MAC-filter command.
+        #[command(subcommand)]
+        command: MacFilterCommand,
     },
     /// Start WPS pairing on one network.
     #[command(about = "Start WPS push-button pairing on one network.")]
@@ -998,6 +1511,26 @@ pub enum FirewallCommand {
         #[arg(long, help = "Use RespondToPing6 instead of RespondToPing4.")]
         v6: bool,
     },
+    /// Change the firewall extras.
+    #[command(about = "Change firewall port-scan detection and fragmented-packet blocking.")]
+    Set {
+        /// Set port-scan detection.
+        #[arg(
+            long = "port-scan-detection",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set PortScanDetection: on or off."
+        )]
+        port_scan_detection: Option<String>,
+        /// Set fragmented-packet blocking.
+        #[arg(
+            long = "block-fragmented",
+            value_name = "STATE",
+            value_parser = ["on", "off"],
+            help = "Set BlockFragmentedIPPackets: on or off."
+        )]
+        block_fragmented: Option<String>,
+    },
 }
 
 /// Select one dynamic DNS command.
@@ -1208,6 +1741,11 @@ pub(crate) fn flag_pair(on: bool, off: bool) -> Option<bool> {
         (false, true) => Some(false),
         _ => None,
     }
+}
+
+/// Map one clap `on|off` option to a boolean.
+fn parse_on_off(value: Option<String>) -> Option<bool> {
+    value.map(|state| state == "on")
 }
 
 /// Parse one firewall level the way the oracle canonicalises it
@@ -1482,8 +2020,56 @@ async fn execute(context: &RunContext<'_>, command: Command) -> Result<RunOutput
         Command::Wan { raw } => crate::commands::run_wan(context, raw).await,
         Command::Fiber => crate::commands::run_fiber(context).await,
         Command::Lan => crate::commands::run_lan(context).await,
-        Command::Dns => crate::commands::run_dns(context).await,
-        Command::Time => crate::commands::run_time(context).await,
+        Command::Dns { command } => match command {
+            None => crate::commands::run_dns(context).await,
+            Some(DnsCommand::Set {
+                relay_enable,
+                relay_disable,
+                client_enable,
+                client_disable,
+                cache_size,
+                forward_uid,
+                forward_server,
+                forward_enable,
+                forward_disable,
+                forward_remove,
+            }) => {
+                crate::commands::run_dns_set(
+                    context,
+                    &crate::commands::DnsSetOptions {
+                        relay_enable: flag_pair(relay_enable, relay_disable),
+                        client_enable: flag_pair(client_enable, client_disable),
+                        cache_size,
+                        forward_uid,
+                        forward_server,
+                        forward_enable: flag_pair(forward_enable, forward_disable),
+                        forward_remove,
+                    },
+                )
+                .await
+            }
+        },
+        Command::Time { command } => match command {
+            None => crate::commands::run_time(context).await,
+            Some(TimeCommand::Set {
+                enable,
+                disable,
+                server,
+                timezone,
+                sync_interval,
+            }) => {
+                crate::commands::run_time_set(
+                    context,
+                    &crate::commands::TimeSetOptions {
+                        enable: flag_pair(enable, disable),
+                        servers: server,
+                        timezone,
+                        sync_interval,
+                    },
+                )
+                .await
+            }
+        },
         Command::Voice => crate::commands::run_voice(context).await,
         Command::Usb => crate::commands::run_usb(context).await,
         Command::Leds { mode } => match mode {
@@ -1535,6 +2121,12 @@ async fn run_host_command(
             crate::commands::run_host_set_type(context, &ident, &device_type).await
         }
         HostCommand::Forget { ident } => crate::commands::run_host_forget(context, &ident).await,
+        HostCommand::Block { ident, hours } => {
+            crate::commands::run_host_block(context, &ident, &hours).await
+        }
+        HostCommand::Unblock { ident } => crate::commands::run_host_unblock(context, &ident).await,
+        HostCommand::Hide { ident } => crate::commands::run_host_hide(context, &ident).await,
+        HostCommand::Unhide { ident } => crate::commands::run_host_unhide(context, &ident).await,
     }
 }
 
@@ -1544,6 +2136,7 @@ async fn run_host_command(
 ///
 /// Return the error of the Wi-Fi handler.
 #[expect(
+    clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "the flat dispatch arms mirror the Wi-Fi leaves"
 )]
@@ -1568,6 +2161,9 @@ async fn run_wifi_command(
             no_isolation,
             wps,
             no_wps,
+            wmm,
+            uapsd,
+            direct_multicast,
         } => {
             crate::commands::run_wifi_set(
                 context,
@@ -1580,6 +2176,9 @@ async fn run_wifi_command(
                     hidden: flag_pair(hidden, visible),
                     isolation: flag_pair(isolation, no_isolation),
                     wps: flag_pair(wps, no_wps),
+                    wmm: parse_on_off(wmm),
+                    uapsd: parse_on_off(uapsd),
+                    direct_multicast: parse_on_off(direct_multicast),
                 },
             )
             .await
@@ -1592,6 +2191,18 @@ async fn run_wifi_command(
             enable,
             disable,
             power,
+            auto_channel_refresh,
+            extension_channel,
+            guard_interval,
+            beacon_period,
+            dtim_period,
+            frag_threshold,
+            rts_threshold,
+            retry_limit,
+            long_retry_limit,
+            preamble,
+            packet_aggregation,
+            mcs,
         } => {
             crate::commands::run_wifi_radio_set(
                 context,
@@ -1601,10 +2212,82 @@ async fn run_wifi_command(
                     bandwidth,
                     enable: flag_pair(enable, disable),
                     power,
+                    auto_channel_refresh,
+                    extension_channel,
+                    guard_interval,
+                    beacon_period,
+                    dtim_period,
+                    frag_threshold,
+                    rts_threshold,
+                    retry_limit,
+                    long_retry_limit,
+                    preamble,
+                    packet_aggregation: parse_on_off(packet_aggregation),
+                    mcs,
                 },
             )
             .await
         }
+        WifiCommand::RadioAdvanced { radio } => {
+            crate::commands::run_wifi_radio_advanced(context, &radio).await
+        }
+        WifiCommand::Steering { command } => match command {
+            SteeringCommand::Show => crate::commands::run_wifi_steering_show(context).await,
+            SteeringCommand::Set {
+                enable,
+                disable,
+                bsd_scheme,
+                bss_transition,
+                legacy_band_steering,
+                bounce_window,
+                bounce_counts,
+                bounce_dwell,
+                phy_rate,
+                slowest_link_airtime,
+                debug,
+            } => {
+                crate::commands::run_wifi_steering_set(
+                    context,
+                    &crate::commands::WifiSteeringOptions {
+                        enable: flag_pair(enable, disable),
+                        bsd_scheme,
+                        bss_transition: parse_on_off(bss_transition),
+                        legacy_band_steering: parse_on_off(legacy_band_steering),
+                        bounce_window,
+                        bounce_counts,
+                        bounce_dwell,
+                        phy_rate,
+                        slowest_link_airtime,
+                        debug: parse_on_off(debug),
+                    },
+                )
+                .await
+            }
+        },
+        WifiCommand::MacFilter { command } => match command {
+            MacFilterCommand::Show { ap } => {
+                crate::commands::run_wifi_mac_filter_show(context, &ap).await
+            }
+            MacFilterCommand::Set {
+                ap,
+                mode,
+                add,
+                remove,
+                clear,
+            } => {
+                crate::commands::run_wifi_mac_filter_set(
+                    context,
+                    &ap,
+                    &crate::commands::MacFilterOptions {
+                        mode,
+                        add,
+                        remove,
+                        clear,
+                    },
+                )
+                .await
+            }
+        },
         WifiCommand::Wps { ident } => crate::commands::run_wifi_wps(context, &ident).await,
         WifiCommand::Scan { radio } => crate::commands::run_wifi_scan(context, &radio).await,
         WifiCommand::Clients { all } => crate::commands::run_wifi_clients(context, all).await,
@@ -1750,6 +2433,19 @@ async fn run_firewall_command(
                     state_on: state == "on",
                     iface,
                     v6,
+                },
+            )
+            .await
+        }
+        FirewallCommand::Set {
+            port_scan_detection,
+            block_fragmented,
+        } => {
+            crate::commands::run_firewall_set(
+                context,
+                &crate::commands::FirewallSetOptions {
+                    port_scan_detection: parse_on_off(port_scan_detection),
+                    block_fragmented: parse_on_off(block_fragmented),
                 },
             )
             .await

@@ -107,11 +107,8 @@ const CLI_LAN: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_lan.json"
 ));
 
-/// Hold the synthesized `dns` reply.
-const CLI_DNS: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../fixtures/python-sagemcom-api/cli_dns.json"
-));
+/// Hold the synthesized `dns` reply, with two forwarding entries.
+const CLI_DNS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/DNS","parameters":{"value":{"DNS":{"Client":{"HostName":"router","LocalDomains":"lan","Servers":[{"Alias":"Cloudflare","Enable":true,"Status":"Enabled","DNSServer":"1.1.1.1","Type":"Static"}]},"Relay":{"Enable":false,"Status":"Disabled","ForwardedQueries":0,"Forwardings":{"Forwarding":[{"uid":1,"DNSServer":"9.9.9.9","Enable":true},{"uid":2,"DNSServer":"","Enable":false}]}}}}}}]}],"events":[]}}"#;
 
 /// Hold the synthesized `time` reply.
 const CLI_TIME: &str = include_str!(concat!(
@@ -314,6 +311,18 @@ const CLI_DESCRIBE_MULTI: &str = include_str!(concat!(
     "/../../fixtures/python-sagemcom-api/cli_describe_multi.json"
 ));
 
+/// Hold a synthesized `Device/WiFi/BandSteering` reply.
+const CLI_BAND_STEERING: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/BandSteering","parameters":{"value":{"Enable":true,"Status":"DISABLED","BsdParameters":{"BsdScheme":2,"BSSTransition":true,"LegacyBandSteering":true,"BounceDetection":{"WindowTime":180,"Counts":2,"DwellTime":1800},"PhyRate":0,"AirtimeSlowestLink":0,"MessageLevelDebug":false}}}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `AccessPoint[Alias="PRIV1"]` MAC-filtering reply.
+const CLI_WIFI_AP_MAC_FILTER: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/AccessPoints/AccessPoint[Alias=\"PRIV1\"]","parameters":{"value":{"Alias":"PRIV1","MACFiltering":{"Mode":"BLACKLIST","MACAddresses":["aa:bb:cc:00:00:01","aa:bb:cc:00:00:09"]}}}}]}],"events":[]}}"#;
+
+/// Hold a synthesized advanced radio reply.
+const CLI_RADIO_ADVANCED: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/WiFi/Radios/Radio[Alias=\"RADIO2G4\"]","parameters":{"value":{"Alias":"RADIO2G4","AutoChannelRefreshPeriod":900,"ExtensionChannel":"AUTO","GuardInterval":"AUTO","BeaconPeriod":100,"DTIMPeriod":1,"FragmentationThreshold":2346,"RTSThreshold":2347,"RetryLimit":7,"LongRetryLimit":6,"PreambleType":"AUTO","PacketAggregationEnable":true,"MCS":-1}}}]}],"events":[]}}"#;
+
+/// Hold a synthesized `host show` reply whose host carries the control leaves.
+const CLI_HOST_SHOW_CONTROLS: &str = r#"{"reply":{"uid":0,"id":1,"error":{"code":16777216,"description":"XMO_REQUEST_NO_ERR"},"actions":[{"uid":1,"id":0,"error":{"code":16777238,"description":"XMO_NO_ERR"},"callbacks":[{"uid":1,"result":{"code":16777238,"description":"XMO_NO_ERR"},"xpath":"Device/Hosts/Hosts","parameters":{"value":[{"uid":1,"UserFriendlyName":"laptop","IPAddress":"192.0.2.10","PhysAddress":"AA:BB:CC:00:00:01","Active":true,"InterfaceType":"Ethernet","AddressSource":"DHCP","UserDeviceType":"COMPUTER","LeaseTimeRemaining":3600,"UnblockHoursCount":4,"BlacklistStatus":true,"Hidden":true}]}}]}],"events":[]}}"#;
+
 /// Name one harness reply body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fixture {
@@ -420,6 +429,14 @@ pub enum Fixture {
     CliDescribe,
     /// Answer a multi-xpath `describe` with its synthesized failed second action.
     CliDescribeMulti,
+    /// Answer the band-steering read with its synthesized reply.
+    CliBandSteering,
+    /// Answer the access-point MAC-filtering read with its synthesized reply.
+    CliWifiApMacFilter,
+    /// Answer the advanced radio read with its synthesized reply.
+    CliRadioAdvanced,
+    /// Answer the `host show` read with a host that carries the control leaves.
+    CliHostShowControls,
 }
 
 impl Fixture {
@@ -481,6 +498,10 @@ impl Fixture {
             Self::CliTree => CLI_TREE,
             Self::CliDescribe => CLI_DESCRIBE,
             Self::CliDescribeMulti => CLI_DESCRIBE_MULTI,
+            Self::CliBandSteering => CLI_BAND_STEERING,
+            Self::CliWifiApMacFilter => CLI_WIFI_AP_MAC_FILTER,
+            Self::CliRadioAdvanced => CLI_RADIO_ADVANCED,
+            Self::CliHostShowControls => CLI_HOST_SHOW_CONTROLS,
         }
     }
 }

@@ -14,12 +14,13 @@ use serde_json::json;
 
 use super::{
     Cli, CliError, ColorChoice, Command as CliCommand, DaemonCommand, DaemonConfigCommand,
-    DdnsCommand, DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs,
-    HiddenValue, HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand,
-    UpnpCommand, WifiCommand, api_mode, build_client_with_cache_dir, build_transport, clear_cache,
-    clears_cache, client_config, color_enabled, color_mode_from_choice, connection_timeout,
-    effective_color_mode, finish, flag_pair, format_from_config, output_options,
-    parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
+    DdnsCommand, DhcpCommand, DiagCommand, DmzCommand, DnsCommand, FirewallCommand, Format,
+    GlobalArgs, HiddenValue, HostCommand, LedsMode, MacFilterCommand, NO_PASSWORD, PortfwCommand,
+    ResolvedConfig, SteeringCommand, SystemCommand, TimeCommand, UpnpCommand, WifiCommand,
+    api_mode, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
+    client_config, color_enabled, color_mode_from_choice, connection_timeout, effective_color_mode,
+    finish, flag_pair, format_from_config, output_options, parse_firewall_level, parse_proto,
+    resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::ConfigFlags;
@@ -1536,7 +1537,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 95] = [
+const COMMAND_TREE_NAMES: [&str; 105] = [
     "host",
     "wifi",
     "dhcp",
@@ -1590,6 +1591,9 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "radios",
     "clients",
     "neighbors",
+    "steering",
+    "mac-filter",
+    "radio-advanced",
     "leases",
     "reservations",
     "arp",
@@ -1600,6 +1604,10 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "rename",
     "set-type",
     "forget",
+    "block",
+    "unblock",
+    "hide",
+    "unhide",
     "set",
     "radio-set",
     "wps",
@@ -1619,6 +1627,11 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "on",
     "off",
     "ping",
+    // Phase 4A adds the firewall set leaf.
+    "set",
+    // Phase 4B adds the time set and dns set leaves.
+    "set",
+    "set",
     "traceroute",
     "nslookup",
     "arping",
@@ -2389,7 +2402,7 @@ fn test_cli_dns_parses() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::try_parse_from(argv)?;
 
     // Assert
-    assert!(matches!(cli.command, CliCommand::Dns));
+    assert!(matches!(cli.command, CliCommand::Dns { command: None }));
     Ok(())
 }
 
@@ -2402,7 +2415,7 @@ fn test_cli_time_parses() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::try_parse_from(argv)?;
 
     // Assert
-    assert!(matches!(cli.command, CliCommand::Time));
+    assert!(matches!(cli.command, CliCommand::Time { command: None }));
     Ok(())
 }
 
@@ -3130,6 +3143,7 @@ fn test_cli_wifi_radio_set_parses() -> Result<(), Box<dyn std::error::Error>> {
                 enable: true,
                 disable: false,
                 power: Some(-1),
+                ..
             }
         } if radio == "RADIO5G"
             && channel.as_deref() == Some("36")
@@ -3698,4 +3712,887 @@ fn test_cli_diag_speedtest_parses() -> Result<(), Box<dyn std::error::Error>> {
         }
     ));
     Ok(())
+}
+
+// -------------------------------------------- additional modem controls (Phase 4A)
+
+#[test]
+fn test_cli_wifi_steering_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "steering", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Steering {
+                command: SteeringCommand::Show
+            }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one clap parse test covers every new steering flag"
+)]
+fn test_cli_wifi_steering_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--disable",
+        "--bsd-scheme",
+        "2",
+        "--bss-transition",
+        "off",
+        "--legacy-band-steering",
+        "on",
+        "--bounce-window",
+        "180",
+        "--bounce-counts",
+        "2",
+        "--bounce-dwell",
+        "1800",
+        "--phy-rate",
+        "0",
+        "--slowest-link-airtime",
+        "0",
+        "--debug",
+        "on",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Steering {
+                command: SteeringCommand::Set {
+                    enable: false,
+                    disable: true,
+                    bsd_scheme,
+                    bss_transition,
+                    legacy_band_steering,
+                    bounce_window,
+                    bounce_counts,
+                    bounce_dwell,
+                    phy_rate,
+                    slowest_link_airtime,
+                    debug,
+                }
+            }
+        } if bsd_scheme.as_deref() == Some("2")
+            && bss_transition.as_deref() == Some("off")
+            && legacy_band_steering.as_deref() == Some("on")
+            && bounce_window.as_deref() == Some("180")
+            && bounce_counts.as_deref() == Some("2")
+            && bounce_dwell.as_deref() == Some("1800")
+            && phy_rate.as_deref() == Some("0")
+            && slowest_link_airtime.as_deref() == Some("0")
+            && debug.as_deref() == Some("on")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_steering_set_conflicting_pair_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--enable",
+        "--disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_steering_set_rejects_unknown_toggle() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--bss-transition",
+        "maybe",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_steering_help_notes_status_and_no_reboot() {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "steering", "show", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("status"));
+    assert!(help.contains("reboot"));
+}
+
+#[test]
+fn test_cli_wifi_set_ap_extra_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "set",
+        "WL_PRIV_5G",
+        "--wmm",
+        "off",
+        "--uapsd",
+        "on",
+        "--direct-multicast",
+        "off",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Set {
+                wmm,
+                uapsd,
+                direct_multicast,
+                ..
+            }
+        } if wmm.as_deref() == Some("off")
+            && uapsd.as_deref() == Some("on")
+            && direct_multicast.as_deref() == Some("off")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "mac-filter", "show", "PRIV1"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::MacFilter {
+                command: MacFilterCommand::Show { ap }
+            }
+        } if ap == "PRIV1"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_parses_add_remove_and_mode()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--mode",
+        "blacklist",
+        "--add",
+        "aa:bb:cc:00:00:01",
+        "aa:bb:cc:00:00:02",
+        "--remove",
+        "aa-bb-cc-00-00-03",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::MacFilter {
+                command: MacFilterCommand::Set {
+                    ap,
+                    mode,
+                    add,
+                    remove,
+                    clear: false,
+                }
+            }
+        } if ap == "PRIV1"
+            && mode.as_deref() == Some("blacklist")
+            && add == vec!["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"]
+            && remove == vec!["aa-bb-cc-00-00-03"]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_clear_conflicts_with_add() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--clear",
+        "--add",
+        "aa:bb:cc:00:00:01",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_clear_conflicts_with_remove() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--clear",
+        "--remove",
+        "aa:bb:cc:00:00:01",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_radio_advanced_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "radio-advanced", "RADIO5G"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::RadioAdvanced { radio }
+        } if radio == "RADIO5G"
+    ));
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one clap parse test covers every new radio-set flag"
+)]
+fn test_cli_wifi_radio_set_advanced_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "radio-set",
+        "RADIO2G4",
+        "--auto-channel-refresh",
+        "900",
+        "--extension-channel",
+        "above",
+        "--guard-interval",
+        "400nsec",
+        "--beacon-period",
+        "100",
+        "--dtim-period",
+        "1",
+        "--frag-threshold",
+        "2346",
+        "--rts-threshold",
+        "2347",
+        "--retry-limit",
+        "7",
+        "--long-retry-limit",
+        "6",
+        "--preamble",
+        "short",
+        "--packet-aggregation",
+        "on",
+        "--mcs",
+        "-1",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::RadioSet {
+                radio,
+                auto_channel_refresh,
+                extension_channel,
+                guard_interval,
+                beacon_period,
+                dtim_period,
+                frag_threshold,
+                rts_threshold,
+                retry_limit,
+                long_retry_limit,
+                preamble,
+                packet_aggregation,
+                mcs,
+                ..
+            }
+        } if radio == "RADIO2G4"
+            && auto_channel_refresh.as_deref() == Some("900")
+            && extension_channel.as_deref() == Some("above")
+            && guard_interval.as_deref() == Some("400nsec")
+            && beacon_period.as_deref() == Some("100")
+            && dtim_period.as_deref() == Some("1")
+            && frag_threshold.as_deref() == Some("2346")
+            && rts_threshold.as_deref() == Some("2347")
+            && retry_limit.as_deref() == Some("7")
+            && long_retry_limit.as_deref() == Some("6")
+            && preamble.as_deref() == Some("short")
+            && packet_aggregation.as_deref() == Some("on")
+            && mcs.as_deref() == Some("-1")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_parses_hours() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop", "--hours", "4"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Block { ident, hours }
+        } if ident == "laptop" && hours == "4"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_negative_hours_parses_for_validation()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop", "--hours", "-1"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Block { hours, .. }
+        } if hours == "-1"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_requires_hours() {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_host_unblock_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "unblock", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Unblock { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_hide_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "hide", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Hide { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_unhide_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "unhide", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Unhide { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_help_names_the_written_leaf() {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("UnblockHoursCount"));
+}
+
+#[test]
+fn test_cli_firewall_set_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "firewall",
+        "set",
+        "--port-scan-detection",
+        "on",
+        "--block-fragmented",
+        "off",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Firewall {
+            command: FirewallCommand::Set {
+                port_scan_detection,
+                block_fragmented,
+            }
+        } if port_scan_detection.as_deref() == Some("on")
+            && block_fragmented.as_deref() == Some("off")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_firewall_set_rejects_unknown_toggle() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "firewall",
+        "set",
+        "--port-scan-detection",
+        "maybe",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+// -------------------------------------------- time and DNS controls (Phase 4B)
+
+#[test]
+fn test_cli_time_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "time",
+        "set",
+        "--disable",
+        "--server",
+        "1",
+        "pool.example",
+        "--server",
+        "2",
+        "ntp.example",
+        "--timezone",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "--sync-interval",
+        "24",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Time {
+            command: Some(TimeCommand::Set {
+                enable: false,
+                disable: true,
+                server,
+                timezone,
+                sync_interval,
+            })
+        } if server
+            == vec![
+                "1".to_owned(),
+                "pool.example".to_owned(),
+                "2".to_owned(),
+                "ntp.example".to_owned(),
+            ]
+            && timezone.as_deref() == Some("EST5EDT,M3.2.0,M11.1.0")
+            && sync_interval.as_deref() == Some("24")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_time_set_enable_disable_conflict() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--enable", "--disable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_time_set_server_requires_host() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--server", "1"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_time_help_names_the_written_leaves() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("Device/Time/Enable"));
+    assert!(help.contains("NTPServer"));
+    assert!(help.contains("LocalTimeZone"));
+    assert!(help.contains("NTPSyncInterval"));
+}
+
+#[test]
+fn test_cli_dns_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--relay-enable",
+        "--client-disable",
+        "--cache-size",
+        "150",
+        "--forward-uid",
+        "1",
+        "--forward-server",
+        "9.9.9.9",
+        "--forward-enable",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dns {
+            command: Some(DnsCommand::Set {
+                relay_enable: true,
+                relay_disable: false,
+                client_enable: false,
+                client_disable: true,
+                cache_size,
+                forward_uid,
+                forward_server,
+                forward_enable: true,
+                forward_disable: false,
+                forward_remove: None,
+            })
+        } if cache_size.as_deref() == Some("150")
+            && forward_uid.as_deref() == Some("1")
+            && forward_server.as_deref() == Some("9.9.9.9")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-remove", "2"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dns {
+            command: Some(DnsCommand::Set {
+                forward_remove: Some(uid),
+                forward_uid: None,
+                ..
+            })
+        } if uid == "2"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dns_set_relay_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--relay-enable",
+        "--relay-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_client_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--client-enable",
+        "--client-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-uid",
+        "1",
+        "--forward-enable",
+        "--forward-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_server_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-server", "9.9.9.9"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_uid() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-uid",
+        "2",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_enable_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-enable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_disable_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-disable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_server() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-server",
+        "9.9.9.9",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_enable() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-enable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_disable() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_help_names_resolver_leaves_and_dhcp_distinction() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("Device/DNS/Relay/Enable"));
+    assert!(help.contains("Device/DNS/Client/Enable"));
+    assert!(help.contains("dhcp"));
 }
