@@ -2,12 +2,14 @@
 
 use std::borrow::Cow;
 
+use sagemcom_config::{ColorName, ColorsConfig};
 use serde_json::{Map, Value, json};
 
 use super::{
-    OutputOptions, Where, emit, filter_rows, filter_rows_cow, limit_rows, limit_rows_cow,
-    parse_where, project_fields, project_fields_cow, redact, redact_cow, render_error,
-    write_stderr, write_stdout,
+    ErrorRender, OutputOptions, Where, emit, filter_rows, filter_rows_cow,
+    human::{HumanRender, Palette},
+    limit_rows, limit_rows_cow, parse_where, project_fields, project_fields_cow, redact,
+    redact_cow, render, render_error, render_error_human, write_stderr, write_stdout,
 };
 use crate::cli::{CliError, Format};
 
@@ -24,6 +26,7 @@ fn options(format: Format) -> OutputOptions {
         where_: Vec::new(),
         limit: None,
         show_secrets: false,
+        human: HumanRender::default(),
     }
 }
 
@@ -64,6 +67,47 @@ fn test_out_json_preserves_insertion_order() {
 
     // Assert
     assert_eq!(text, "{\"z\":1,\"a\":2}\n");
+}
+
+#[test]
+fn test_out_human_renders_aligned_rows() {
+    // Arrange
+    let value = json!({"serial": "A1B2", "up": true});
+
+    // Act
+    let text = emit(&value, &options(Format::Human)).expect("the pipeline renders");
+
+    // Assert
+    assert_eq!(text, "serial: A1B2\nup:     true\n");
+}
+
+#[test]
+fn test_out_human_uses_options_color_and_palette() {
+    // Arrange
+    let value = json!({"n": 1});
+    let mut settings = options(Format::Human);
+    settings.human = HumanRender {
+        color: true,
+        ..HumanRender::default()
+    };
+
+    // Act
+    let text = emit(&value, &settings).expect("the pipeline renders");
+
+    // Assert
+    assert_eq!(text, "\x1b[94mn\x1b[0m: \x1b[93m1\x1b[0m\n");
+}
+
+#[test]
+fn test_out_render_human_without_options_is_plain() {
+    // Arrange
+    let value = json!({"a": 1});
+
+    // Act
+    let text = render(&value, Format::Human);
+
+    // Assert
+    assert_eq!(text, Ok("a: 1".to_owned()));
 }
 
 #[test]
@@ -1028,4 +1072,204 @@ fn test_project_fields_cow_with_fields_owns() {
 
     // Assert
     assert_eq!(result.into_owned(), json!({"name": "a"}));
+}
+
+/// Build one human error render with the default palette and color off.
+fn human_error(extras: Map<String, Value>) -> ErrorRender {
+    ErrorRender {
+        extras,
+        color: false,
+        palette: Palette::default(),
+    }
+}
+
+#[test]
+fn test_out_error_human_without_extras_renders_one_line() {
+    // Arrange
+    let options = ErrorRender::default();
+
+    // Act
+    let text = render_error_human("usage", "bad flag", &options);
+
+    // Assert
+    assert_eq!(text, "error: bad flag\n");
+}
+
+#[test]
+fn test_out_error_human_with_color_styles_error_label() {
+    // Arrange
+    let options = ErrorRender {
+        color: true,
+        ..ErrorRender::default()
+    };
+
+    // Act
+    let text = render_error_human("usage", "bad flag", &options);
+
+    // Assert — the default configured error color is bright red (91).
+    assert_eq!(text, "\x1b[91merror:\x1b[0m bad flag\n");
+}
+
+#[test]
+fn test_out_error_human_scalar_extras_keep_insertion_order() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert("code".to_owned(), json!(16_777_236));
+    extras.insert("xpath".to_owned(), json!("Device"));
+    let options = human_error(extras);
+
+    // Act
+    let text = render_error_human("router", "m", &options);
+
+    // Assert
+    assert_eq!(text, "error: m\n  code: 16777236\n  xpath: Device\n");
+}
+
+#[test]
+fn test_out_error_human_color_on_styles_extra_keys() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert("code".to_owned(), json!(16_777_236));
+    extras.insert("xpath".to_owned(), json!("Device"));
+    let options = ErrorRender {
+        extras,
+        color: true,
+        palette: Palette::default(),
+    };
+
+    // Act
+    let text = render_error_human("router", "m", &options);
+
+    // Assert — the default configured key color is bright blue (94).
+    assert_eq!(
+        text,
+        "\x1b[91merror:\x1b[0m m\n  \x1b[94mcode\x1b[0m: 16777236\n  \x1b[94mxpath\x1b[0m: Device\n"
+    );
+}
+
+#[test]
+fn test_out_error_human_custom_palette_changes_error_and_key_ansi() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert("field".to_owned(), json!("daemon.interval_secs"));
+    let colors = ColorsConfig {
+        error: ColorName::Green,
+        key: ColorName::Cyan,
+        ..Default::default()
+    };
+    let options = ErrorRender {
+        extras,
+        color: true,
+        palette: Palette::from_config(&colors),
+    };
+
+    // Act
+    let text = render_error_human("validation", "m", &options);
+
+    // Assert
+    assert_eq!(
+        text,
+        "\x1b[32merror:\x1b[0m m\n  \x1b[36mfield\x1b[0m: daemon.interval_secs\n"
+    );
+}
+
+#[test]
+fn test_out_error_human_actions_render_as_indented_table() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert(
+        "actions".to_owned(),
+        json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+    );
+    let options = human_error(extras);
+
+    // Act
+    let text = render_error_human(
+        "confirmation_required",
+        "this action is destructive; re-run with --yes",
+        &options,
+    );
+
+    // Assert
+    assert_eq!(
+        text,
+        concat!(
+            "error: this action is destructive; re-run with --yes\n",
+            "  actions:\n",
+            "    method       xpath\n",
+            "    deleteChild  Device.WiFi\n"
+        )
+    );
+}
+
+#[test]
+fn test_out_error_human_actions_color_on_styles_key_and_table_heading() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert(
+        "actions".to_owned(),
+        json!([{"method": "deleteChild", "xpath": "Device.WiFi"}]),
+    );
+    let colors = ColorsConfig {
+        heading: ColorName::Red,
+        error: ColorName::Green,
+        key: ColorName::Cyan,
+        ..Default::default()
+    };
+    let options = ErrorRender {
+        extras,
+        color: true,
+        palette: Palette::from_config(&colors),
+    };
+
+    // Act
+    let text = render_error_human("confirmation_required", "m", &options);
+
+    // Assert
+    assert_eq!(
+        text,
+        concat!(
+            "\x1b[32merror:\x1b[0m m\n",
+            "  \x1b[36mactions\x1b[0m:\n",
+            "    \x1b[31mmethod\x1b[0m       \x1b[31mxpath\x1b[0m\n",
+            "    deleteChild  Device.WiFi\n"
+        )
+    );
+}
+
+#[test]
+fn test_out_error_human_empty_container_renders_indented_none() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert("actions".to_owned(), json!([]));
+    let options = human_error(extras);
+
+    // Act
+    let text = render_error_human("confirmation_required", "m", &options);
+
+    // Assert
+    assert_eq!(text, "error: m\n  actions:\n    (none)\n");
+}
+
+#[test]
+fn test_out_error_human_color_off_emits_no_ansi() {
+    // Arrange
+    let mut extras = Map::new();
+    extras.insert("actions".to_owned(), json!([{"method": "setValue"}]));
+    extras.insert("field".to_owned(), json!("x"));
+    let colors = ColorsConfig {
+        error: ColorName::Red,
+        ..Default::default()
+    };
+    let options = ErrorRender {
+        extras,
+        color: false,
+        palette: Palette::from_config(&colors),
+    };
+
+    // Act
+    let text = render_error_human("usage", "m", &options);
+
+    // Assert
+    assert!(!text.contains('\u{1b}'));
 }

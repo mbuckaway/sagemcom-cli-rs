@@ -3533,6 +3533,7 @@ fn test_paths_returns_the_typed_catalog_unavailable_error() {
         where_: Vec::new(),
         limit: None,
         show_secrets: false,
+        human: crate::output::human::HumanRender::default(),
     };
     let context = crate::cli::RunContext {
         global: &global,

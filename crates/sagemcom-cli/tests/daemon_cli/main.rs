@@ -239,7 +239,7 @@ fn cli_command(dir: &TempDir) -> Result<Command, Box<dyn std::error::Error>> {
     cli_command_with_socket(dir, &dir.path().join("daemon.sock"))
 }
 
-/// Build one `sagemcom` command whose config names one socket.
+/// Build one `sagemcom` command whose config names one socket and selects JSON output.
 fn cli_command_with_socket(
     dir: &TempDir,
     socket: &Path,
@@ -249,7 +249,8 @@ fn cli_command_with_socket(
     command
         .current_dir(dir.path())
         .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path());
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(["--output", "json"]);
     Ok(command)
 }
 

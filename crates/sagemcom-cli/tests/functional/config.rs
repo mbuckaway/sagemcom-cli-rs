@@ -297,7 +297,7 @@ fn test_config_init_second_run_without_force_exits_eight() -> Result<(), Box<dyn
     first.args(["config", "init"]);
     assert_eq!(first.output()?.status.code(), Some(0));
     let mut second = isolated(home.path())?;
-    second.args(["config", "init"]);
+    second.args(["--output", "json", "config", "init"]);
 
     // Act
     let output = second.output()?;
@@ -408,6 +408,8 @@ fn test_config_set_rejects_an_invalid_value_and_leaves_the_file_identical()
     let before = std::fs::read(&path)?;
     let mut command = isolated(dir.path())?;
     command.args([
+        "--output",
+        "json",
         "--config",
         &path.to_string_lossy(),
         "config",
@@ -564,7 +566,14 @@ fn test_daemon_reload_reports_restart_required() -> Result<(), Box<dyn std::erro
         config.clone(),
     )?;
     let mut command = isolated(dir.path())?;
-    command.args(["--config", &path.to_string_lossy(), "daemon", "reload"]);
+    command.args([
+        "--config",
+        &path.to_string_lossy(),
+        "--output",
+        "json",
+        "daemon",
+        "reload",
+    ]);
 
     // Act
     let output = command.output()?;

@@ -3,9 +3,25 @@
 //! Render the documented configuration template.
 
 use crate::schema::{
-    Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig, ModemConfig,
-    OutputConfig, ProbesConfig,
+    ColorsConfig, Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig,
+    ModemConfig, OutputConfig, ProbesConfig,
 };
+
+/// Name each output color item, in template order, with its comment.
+const COLOR_ROLES: [(&str, &str); 12] = [
+    ("heading", "Section titles and table headers."),
+    ("key", "Object keys and field labels."),
+    ("string", "String values."),
+    ("number", "Numeric values."),
+    ("boolean_true", "True values and on/active indicators."),
+    ("boolean_false", "False values and off/inactive indicators."),
+    ("null", "Null and absent values."),
+    ("info", "Informational status lines."),
+    ("ok", "Success results, ok checks and write confirmations."),
+    ("warn", "Warning lines on stderr."),
+    ("error", "Error lines on stderr and failed states."),
+    ("muted", "Secondary text, (none) markers and hints."),
+];
 
 /// Set the file name of the one configuration file.
 pub const FILE_NAME: &str = "config.toml";
@@ -76,8 +92,35 @@ fn render_output(config: &OutputConfig, lines: &mut Vec<String>) {
     lines.push(String::new());
     lines.push("# Command output settings.".to_owned());
     lines.push("[output]".to_owned());
-    lines.push("# Output format: json, pretty, jsonl, tsv or raw.".to_owned());
+    lines.push("# Output format: human, json, pretty, jsonl, tsv or raw.".to_owned());
     lines.push(format!("format = {}", text(config.format.as_str())));
+    lines.push("# Color mode: auto, always or never.".to_owned());
+    lines.push(format!("color = {}", text(config.color.as_str())));
+    render_colors(&config.colors, lines);
+}
+
+fn render_colors(config: &ColorsConfig, lines: &mut Vec<String>) {
+    lines.push(String::new());
+    lines.push("# Output colors: ANSI color names, or default for no color.".to_owned());
+    lines.push("[output.colors]".to_owned());
+    let values = [
+        config.heading,
+        config.key,
+        config.string,
+        config.number,
+        config.boolean_true,
+        config.boolean_false,
+        config.null,
+        config.info,
+        config.ok,
+        config.warn,
+        config.error,
+        config.muted,
+    ];
+    for ((item, comment), color) in COLOR_ROLES.into_iter().zip(values) {
+        lines.push(format!("# {comment}"));
+        lines.push(format!("{item} = {}", text(color.as_str())));
+    }
 }
 
 fn render_daemon(config: &DaemonConfig, lines: &mut Vec<String>) {

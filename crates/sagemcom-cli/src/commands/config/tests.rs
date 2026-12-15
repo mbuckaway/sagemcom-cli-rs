@@ -11,8 +11,10 @@ use sagemcom_config::{Config, HiddenString, save, template};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, CliError, Command, ConfigCommand, DaemonCommand, Format, GlobalArgs, RunOutput,
+    Cli, CliError, ColorChoice, Command, ConfigCommand, DaemonCommand, Format, GlobalArgs,
+    RunOutput,
 };
+use crate::output::human::Palette;
 
 use super::{
     InitInputs, MigrateRequest, SetRequest, SetValue, group_options, reload_message, run_doctor,
@@ -1258,7 +1260,7 @@ fn test_config_group_options_fall_back_to_the_schema_default() {
     let options = group_options(&global);
 
     // Assert
-    assert_eq!(options.format, Format::Json);
+    assert_eq!(options.format, Format::Human);
     assert!(!options.show_secrets);
 }
 
@@ -1277,6 +1279,38 @@ fn test_config_group_options_keep_the_output_flag_and_show_secrets() {
     // Assert
     assert_eq!(options.format, Format::Tsv);
     assert!(options.show_secrets);
+}
+
+#[test]
+fn test_config_group_options_color_never_disables_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Never),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let options = group_options(&global);
+
+    // Assert
+    assert!(!options.human.color);
+    assert_eq!(options.human.palette, Palette::default());
+}
+
+#[test]
+fn test_config_group_options_color_always_enables_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let options = group_options(&global);
+
+    // Assert
+    assert!(options.human.color);
+    assert_eq!(options.human.palette, Palette::default());
 }
 
 #[test]

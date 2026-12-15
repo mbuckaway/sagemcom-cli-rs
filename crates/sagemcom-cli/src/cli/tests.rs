@@ -7,19 +7,23 @@ use clap::Parser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, ValueEnum};
 use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportError};
-use sagemcom_config::{Config, HiddenString, OutputFormat, Protocol};
+use sagemcom_config::{
+    ColorMode, ColorName, ColorsConfig, Config, HiddenString, OutputFormat, Protocol,
+};
 use serde_json::json;
 
 use super::{
-    Cli, CliError, Command as CliCommand, DaemonCommand, DaemonConfigCommand, DdnsCommand,
-    DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs, HiddenValue,
-    HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand,
-    WifiCommand, api_mode, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
-    client_config, connection_timeout, finish, flag_pair, format_from_config, output_options,
+    Cli, CliError, ColorChoice, Command as CliCommand, DaemonCommand, DaemonConfigCommand,
+    DdnsCommand, DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs,
+    HiddenValue, HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand,
+    UpnpCommand, WifiCommand, api_mode, build_client_with_cache_dir, build_transport, clear_cache,
+    clears_cache, client_config, color_enabled, color_mode_from_choice, connection_timeout,
+    effective_color_mode, finish, flag_pair, format_from_config, output_options,
     parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::ConfigFlags;
+use crate::output::human::{HumanRender, HumanView, Palette};
 use crate::output::{self, OutputOptions};
 
 // A throwaway self-signed public test certificate. It was generated with
@@ -470,6 +474,7 @@ fn test_cli_root_help_lists_global_flags() {
     assert!(help.contains("--user"));
     assert!(help.contains("--password"));
     assert!(help.contains("--config"));
+    assert!(help.contains("--color"));
     assert!(!help.contains("--env-file"));
     assert!(!help.contains("--ca-cert"));
     assert!(!help.contains("--insecure"));
@@ -775,6 +780,21 @@ fn test_cli_global_args_debug_prints_none_password() {
 
     // Assert
     assert!(debug.contains("password: None"));
+}
+
+#[test]
+fn test_cli_global_args_debug_prints_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let debug = format!("{global:?}");
+
+    // Assert
+    assert!(debug.contains("color: Some(Always)"));
 }
 
 #[test]
@@ -1124,6 +1144,7 @@ fn test_cli_api_mode_maps_auto() {
 fn test_cli_format_from_config_maps_each() {
     // Arrange
     let formats = [
+        OutputFormat::Human,
         OutputFormat::Json,
         OutputFormat::Pretty,
         OutputFormat::Jsonl,
@@ -1138,6 +1159,7 @@ fn test_cli_format_from_config_maps_each() {
     assert_eq!(
         mapped,
         [
+            Format::Human,
             Format::Json,
             Format::Pretty,
             Format::Jsonl,
@@ -1249,6 +1271,13 @@ fn parsed_output_format(value: &str) -> Option<Format> {
         .and_then(|cli| cli.global.output)
 }
 
+/// Return the parsed color choice for one `--color` value.
+fn parsed_color_choice(value: &str) -> Option<ColorChoice> {
+    Cli::try_parse_from(["sagemcom", "get", "Device/X", "--color", value])
+        .ok()
+        .and_then(|cli| cli.global.color)
+}
+
 /// Return every subcommand name in the tree, sorted and with duplicates kept.
 fn command_tree_names() -> Vec<String> {
     let root = Cli::command();
@@ -1269,7 +1298,7 @@ fn command_tree_names() -> Vec<String> {
 #[test]
 fn test_cli_format_parses() {
     // Arrange
-    let values = ["json", "pretty", "jsonl", "tsv", "raw"];
+    let values = ["human", "json", "pretty", "jsonl", "tsv", "raw"];
 
     // Act
     let formats = values.map(parsed_output_format);
@@ -1278,6 +1307,7 @@ fn test_cli_format_parses() {
     assert_eq!(
         formats,
         [
+            Some(Format::Human),
             Some(Format::Json),
             Some(Format::Pretty),
             Some(Format::Jsonl),
@@ -1288,7 +1318,7 @@ fn test_cli_format_parses() {
 }
 
 #[test]
-fn test_cli_format_default_is_json() {
+fn test_cli_format_default_is_human() {
     // Arrange
     let format = Format::default();
 
@@ -1298,8 +1328,8 @@ fn test_cli_format_default_is_json() {
         .map(|value| value.get_name().to_owned());
 
     // Assert
-    assert_eq!(format, Format::Json);
-    assert_eq!(name.as_deref(), Some("json"));
+    assert_eq!(format, Format::Human);
+    assert_eq!(name.as_deref(), Some("human"));
 }
 
 #[test]
@@ -1312,6 +1342,110 @@ fn test_cli_format_rejects_unknown() {
 
     // Assert
     assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_color_choice_parses_each() {
+    // Arrange
+    let values = ["auto", "always", "never"];
+
+    // Act
+    let choices = values.map(parsed_color_choice);
+
+    // Assert
+    assert_eq!(
+        choices,
+        [
+            Some(ColorChoice::Auto),
+            Some(ColorChoice::Always),
+            Some(ColorChoice::Never),
+        ]
+    );
+}
+
+#[test]
+fn test_cli_color_choice_default_is_auto() {
+    // Arrange
+    let choice = ColorChoice::default();
+
+    // Act
+    let name = choice
+        .to_possible_value()
+        .map(|value| value.get_name().to_owned());
+
+    // Assert
+    assert_eq!(choice, ColorChoice::Auto);
+    assert_eq!(name.as_deref(), Some("auto"));
+}
+
+#[test]
+fn test_cli_color_choice_rejects_unknown() {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--color", "sometimes"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_color_mode_from_choice_maps_each() {
+    // Arrange
+    let choices = [ColorChoice::Auto, ColorChoice::Always, ColorChoice::Never];
+
+    // Act
+    let mapped = choices.map(color_mode_from_choice);
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Auto, ColorMode::Always, ColorMode::Never]
+    );
+}
+
+#[test]
+fn test_cli_color_global_flag_before_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "--color", "always", "get", "/Device"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, Some(ColorChoice::Always));
+    assert!(matches!(
+        cli.command,
+        CliCommand::Get { xpaths } if xpaths == vec!["/Device".to_owned()]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_color_global_flag_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "/Device", "--color", "never"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, Some(ColorChoice::Never));
+    Ok(())
+}
+
+#[test]
+fn test_cli_color_global_flag_omitted_is_none() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "/Device"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, None);
+    Ok(())
 }
 
 #[test]
@@ -1624,7 +1758,8 @@ fn resolved_with_format(format: Option<Format>) -> ResolvedConfig {
     config.modem.user = "flag-user".to_owned();
     config.modem.password = HiddenString::from("fixture-input");
     config.modem.protocol = Protocol::Legacy;
-    config.output.format = format.map_or(OutputFormat::Json, |format| match format {
+    config.output.format = format.map_or(OutputFormat::Human, |format| match format {
+        Format::Human => OutputFormat::Human,
         Format::Json => OutputFormat::Json,
         Format::Pretty => OutputFormat::Pretty,
         Format::Jsonl => OutputFormat::Jsonl,
@@ -1646,6 +1781,7 @@ fn default_options() -> OutputOptions {
         where_: Vec::new(),
         limit: None,
         show_secrets: false,
+        human: HumanRender::default(),
     }
 }
 
@@ -1659,7 +1795,7 @@ fn test_cli_output_format_flag_wins_over_config() -> Result<(), Box<dyn std::err
     let resolved = resolved_with_format(Some(Format::Pretty));
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.format, Format::Tsv);
@@ -1673,7 +1809,7 @@ fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn s
     let resolved = resolved_with_format(Some(Format::Pretty));
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.format, Format::Pretty);
@@ -1681,16 +1817,16 @@ fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn test_cli_output_format_defaults_to_json() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_output_format_defaults_to_human() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let global = GlobalArgs::default();
     let resolved = resolved_with_format(None);
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
-    assert_eq!(options.format, Format::Json);
+    assert_eq!(options.format, Format::Human);
     Ok(())
 }
 
@@ -1743,7 +1879,7 @@ fn test_cli_output_options_carry_filter_limit_and_secrets() -> Result<(), Box<dy
     let resolved = resolved_with_format(None);
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.where_.len(), 2);
@@ -1762,11 +1898,231 @@ fn test_cli_output_options_bad_where_is_usage() {
     let resolved = resolved_with_format(None);
 
     // Act
-    let result = output_options(&global, &resolved);
+    let result = output_options(&global, &resolved, false);
 
     // Assert
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_cli_effective_color_mode_none_uses_config() {
+    // Arrange
+    let modes = [ColorMode::Auto, ColorMode::Always, ColorMode::Never];
+
+    // Act
+    let mapped = modes.map(|mode| effective_color_mode(None, mode));
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Auto, ColorMode::Always, ColorMode::Never]
+    );
+}
+
+#[test]
+fn test_cli_effective_color_mode_flag_overrides_config() {
+    // Arrange
+    let cases = [
+        (Some(ColorChoice::Never), ColorMode::Always),
+        (Some(ColorChoice::Always), ColorMode::Never),
+        (Some(ColorChoice::Auto), ColorMode::Always),
+    ];
+
+    // Act
+    let mapped = cases.map(|(flag, mode)| effective_color_mode(flag, mode));
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Never, ColorMode::Always, ColorMode::Auto]
+    );
+}
+
+#[test]
+fn test_cli_color_enabled_auto_follows_tty() {
+    // Arrange
+    let mode = ColorMode::Auto;
+
+    // Act
+    let on_tty = color_enabled(mode, true);
+    let piped = color_enabled(mode, false);
+
+    // Assert
+    assert!(on_tty);
+    assert!(!piped);
+}
+
+#[test]
+fn test_cli_color_enabled_always_and_never_ignore_tty() {
+    // Arrange
+    let modes = [
+        (ColorMode::Always, true),
+        (ColorMode::Always, false),
+        (ColorMode::Never, true),
+        (ColorMode::Never, false),
+    ];
+
+    // Act
+    let enabled = modes.map(|(mode, is_tty)| color_enabled(mode, is_tty));
+
+    // Assert
+    assert_eq!(enabled, [true, true, false, false]);
+}
+
+#[test]
+fn test_cli_output_options_auto_color_is_off_when_piped() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(!options.human.color);
+    assert_eq!(
+        options.human.palette,
+        Palette::from_config(&resolved.config.output.colors)
+    );
+    assert_eq!(options.human.view, HumanView::Generic);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_auto_color_is_on_when_tty() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved, true)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_config_always_colors_piped_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Always;
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_flag_always_overrides_config_never()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Never;
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_flag_never_overrides_config_always_on_tty()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Never),
+        ..GlobalArgs::default()
+    };
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Always;
+
+    // Act
+    let options = output_options(&global, &resolved, true)?;
+
+    // Assert
+    assert!(!options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_palette_uses_configured_colors() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs::default();
+    let mut resolved = resolved_with_format(None);
+    let colors = ColorsConfig {
+        heading: ColorName::Red,
+        string: ColorName::BrightCyan,
+        ..Default::default()
+    };
+    resolved.config.output.colors = colors.clone();
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert_eq!(options.human.palette, Palette::from_config(&colors));
+    Ok(())
+}
+
+#[test]
+fn test_cli_human_view_from_command_returns_generic() {
+    // Arrange
+    let command = CliCommand::Commands;
+
+    // Act
+    let view = HumanView::from_command(&command);
+
+    // Assert
+    assert_eq!(view, HumanView::Generic);
+}
+
+#[test]
+fn test_cli_piped_auto_human_output_has_no_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(Some(Format::Human));
+    let options = output_options(&global, &resolved, false)?;
+
+    // Act
+    let text = output::emit(&json!({"ok": true, "count": 2}), &options)?;
+
+    // Assert
+    assert_eq!(text, "ok:    true\ncount: 2\n");
+    assert!(!text.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_piped_always_human_output_has_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(Some(Format::Human));
+    let options = output_options(&global, &resolved, false)?;
+
+    // Act
+    let text = output::emit(&json!({"ok": true}), &options)?;
+
+    // Assert
+    assert_eq!(text, "\x1b[94mok\x1b[0m: \x1b[92mtrue\x1b[0m\n");
+    Ok(())
 }
 
 #[test]

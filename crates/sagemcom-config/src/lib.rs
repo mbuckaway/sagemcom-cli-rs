@@ -31,8 +31,9 @@ pub use keys::{GetOptions, KeyError, get, get_with_options, list, set, set_parti
 pub use load::{ParseError, parse};
 pub use migrate::{MigrateError, Migration};
 pub use schema::{
-    Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig, ModemConfig,
-    OutputConfig, OutputFormat, ProbesConfig, Protocol, SCHEMA_VERSION, UnknownOutputFormat,
+    ColorMode, ColorName, ColorsConfig, Config, ConnectionConfig, ControlConfig, DaemonConfig,
+    LoggingConfig, ModemConfig, OutputConfig, OutputFormat, ProbesConfig, Protocol, SCHEMA_VERSION,
+    UnknownColorMode, UnknownColorName, UnknownOutputFormat,
 };
 pub use secret::HiddenString;
 pub use template::{FILE_NAME, render};

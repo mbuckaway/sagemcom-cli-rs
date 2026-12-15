@@ -11,6 +11,7 @@
 //! fails a save.
 
 use std::io::ErrorKind;
+use std::io::IsTerminal as _;
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -21,12 +22,14 @@ use sagemcom_config::{
 use serde_json::{Map, Value};
 
 use crate::cli::{
-    CliError, ConfigCommand, GlobalArgs, RunOutput, connection_timeout, finish, format_from_config,
+    CliError, ConfigCommand, GlobalArgs, RunOutput, color_enabled, connection_timeout,
+    effective_color_mode, finish, format_from_config,
 };
 use crate::config;
 use crate::daemon_client::{self, DaemonClient, DaemonError};
 use crate::exit::{EXIT_CONFIG, EXIT_NETWORK};
 use crate::output::OutputOptions;
+use crate::output::human::{HumanRender, HumanView, Palette};
 
 /// Set the dotted key that names the login password.
 const PASSWORD_KEY: &str = "modem.password";
@@ -1036,17 +1039,25 @@ fn save_error(path: &Path, error: &save::SaveError) -> CliError {
 
 /// Build the output options of the configuration group.
 ///
-/// No configuration is loaded yet, so the format falls back to the schema
-/// default and the filters stay empty.
+/// No configuration is loaded yet, so the format, color mode and palette fall
+/// back to the schema defaults and the filters stay empty.
 fn group_options(global: &GlobalArgs) -> OutputOptions {
+    let output = Config::default().output;
+    let mode = effective_color_mode(global.color, output.color);
+    let color = color_enabled(mode, std::io::stdout().is_terminal());
     OutputOptions {
         format: global
             .output
-            .unwrap_or_else(|| format_from_config(Config::default().output.format)),
+            .unwrap_or_else(|| format_from_config(output.format)),
         fields: Vec::new(),
         where_: Vec::new(),
         limit: None,
         show_secrets: global.show_secrets,
+        human: HumanRender {
+            view: HumanView::Generic,
+            color,
+            palette: Palette::from_config(&output.colors),
+        },
     }
 }
 

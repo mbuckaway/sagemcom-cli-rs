@@ -10,10 +10,12 @@
 //! A success value is written as UTF-8 and a non-ASCII scalar is not escaped,
 //! matching `json.dumps(..., ensure_ascii=False)` (`output.py:118`).
 //!
-//! A failure becomes the compact `{"error":{"type":…,"message":…}}` envelope on
-//! stderr plus exactly one trailing newline. Every non-ASCII scalar in the
-//! envelope is escaped as `\uXXXX`, and an astral scalar becomes a surrogate
-//! pair, matching `json.dumps(..., ensure_ascii=True)` (`output.py:141-142`).
+//! A failure in a machine format becomes the compact
+//! `{"error":{"type":…,"message":…}}` envelope on stderr plus exactly one
+//! trailing newline. Every non-ASCII scalar in the envelope is escaped as
+//! `\uXXXX`, and an astral scalar becomes a surrogate pair, matching
+//! `json.dumps(..., ensure_ascii=True)` (`output.py:141-142`). The human format
+//! writes `error: <message>` plus indented extras instead.
 //!
 //! Every renderer is a pure function. [`render`] returns the text or a usage
 //! error, and [`write_stdout`] and [`write_stderr`] write the finished text to
@@ -26,6 +28,10 @@ use std::io::{self, Write};
 use serde_json::{Map, Value};
 
 use crate::cli::{CliError, Format};
+use human::{HumanRender, HumanView, Palette};
+
+/// Render the human-readable layouts and the ANSI palette.
+pub mod human;
 
 /// Set the text that replaces a secret value.
 pub(crate) const REDACTED: &str = "***";
@@ -57,6 +63,8 @@ pub struct OutputOptions {
     pub limit: Option<usize>,
     /// Set whether redaction is skipped.
     pub show_secrets: bool,
+    /// Hold the human renderer view, color flag and palette.
+    pub human: HumanRender,
 }
 
 /// Select one row filter.
@@ -100,7 +108,7 @@ pub fn emit(value: &Value, options: &OutputOptions) -> Result<String, CliError> 
     let filtered = filter_rows_cow(&redacted, &options.where_);
     let limited = limit_rows_cow(&filtered, options.limit);
     let projected = project_fields_cow(&limited, &options.fields);
-    let mut text = render(&projected, options.format)?;
+    let mut text = render_with(&projected, options.format, &options.human)?;
     if !text.is_empty() {
         text.push('\n');
     }
@@ -419,12 +427,25 @@ fn list_index(part: &str, length: usize) -> Option<usize> {
 
 /// Render one value in one format, without a trailing newline.
 ///
+/// The human format uses the default plain render options.
+///
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when the pretty serializer cannot encode the
 /// value. Every other format always succeeds.
 pub fn render(value: &Value, format: Format) -> Result<String, CliError> {
+    render_with(value, format, &HumanRender::default())
+}
+
+/// Render one value in one format with one set of human render options.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the pretty serializer cannot encode the
+/// value. Every other format always succeeds.
+pub fn render_with(value: &Value, format: Format, human: &HumanRender) -> Result<String, CliError> {
     match format {
+        Format::Human => Ok(human::render_human(value, human)),
         Format::Json => Ok(value.to_string()),
         Format::Pretty => serde_json::to_string_pretty(value)
             .map_err(|error| CliError::Usage(format!("cannot render the value: {error}"))),
@@ -517,6 +538,71 @@ fn render_raw(value: &Value) -> String {
     }
 }
 
+/// Hold the style and extra fields for one human error rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorRender {
+    /// Hold the extra fields to render below the error line.
+    pub extras: Map<String, Value>,
+    /// Set whether the renderer writes ANSI color.
+    pub color: bool,
+    /// Hold the ANSI code of each output role.
+    pub palette: Palette,
+}
+
+impl Default for ErrorRender {
+    fn default() -> Self {
+        Self {
+            extras: Map::new(),
+            color: false,
+            palette: Palette::default(),
+        }
+    }
+}
+
+/// Render one error as human-readable text plus one trailing newline.
+///
+/// The first line is `error: <message>` and the machine error type is not
+/// written. Each extra follows in insertion order: a scalar as
+/// `  key: value`, and a container as `  key:` with its human rendering
+/// indented below.
+#[must_use]
+pub fn render_error_human(_kind: &str, message: &str, options: &ErrorRender) -> String {
+    let mut lines = vec![format!(
+        "{} {message}",
+        options.palette.style_error(options.color, "error:")
+    )];
+    for (key, value) in &options.extras {
+        let styled_key = options.palette.style_key(options.color, key);
+        if is_container(value) {
+            lines.push(format!("  {styled_key}:"));
+            lines.extend(indented_lines(value, options));
+            continue;
+        }
+        lines.push(format!("  {styled_key}: {}", human::token_text(value)));
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// Return whether one error extra renders as an indented container block.
+fn is_container(value: &Value) -> bool {
+    matches!(value, Value::Object(_) | Value::Array(_))
+}
+
+/// Render one container extra as human lines indented under its key.
+fn indented_lines(value: &Value, options: &ErrorRender) -> Vec<String> {
+    let rendered = human::render_human(
+        value,
+        &HumanRender {
+            view: HumanView::Generic,
+            color: options.color,
+            palette: options.palette.clone(),
+        },
+    );
+    rendered.lines().map(|line| format!("    {line}")).collect()
+}
+
 /// Render one error as the ASCII-escaped envelope plus one trailing newline.
 ///
 /// The envelope holds `type` and `message` first, then each key of `extras` in
@@ -541,7 +627,7 @@ pub fn render_error(kind: &str, message: &str, extras: &Map<String, Value>) -> S
 /// # Errors
 ///
 /// Return the I/O error from the write.
-pub fn write_stdout(writer: &mut impl Write, text: &str) -> io::Result<()> {
+pub fn write_stdout(writer: &mut (impl Write + ?Sized), text: &str) -> io::Result<()> {
     writer.write_all(text.as_bytes())
 }
 
@@ -550,7 +636,7 @@ pub fn write_stdout(writer: &mut impl Write, text: &str) -> io::Result<()> {
 /// # Errors
 ///
 /// Return the I/O error from the write.
-pub fn write_stderr(writer: &mut impl Write, text: &str) -> io::Result<()> {
+pub fn write_stderr(writer: &mut (impl Write + ?Sized), text: &str) -> io::Result<()> {
     writer.write_all(text.as_bytes())
 }
 

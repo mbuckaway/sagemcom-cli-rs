@@ -3,6 +3,7 @@
 //! Define the command-line interface root, its shared flags and `get`.
 
 use std::fmt;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,14 +16,17 @@ use serde_json::{Value, json};
 
 use crate::cache::{self, CacheIdentity, CachedSession, SessionCache};
 use crate::config::{self, ConfigFlags, ResolvedConfig};
+use crate::output::human::{HumanRender, HumanView, Palette};
 use crate::output::{self, OutputOptions};
 
 /// Select one output format.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
-    /// Write compact JSON.
+    /// Write human-readable output.
     #[default]
+    Human,
+    /// Write compact JSON.
     Json,
     /// Write two-space indented JSON.
     Pretty,
@@ -32,6 +36,18 @@ pub enum Format {
     Tsv,
     /// Write the value without JSON quoting.
     Raw,
+}
+
+/// Select the color mode of the standard streams.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    /// Color only when the stream is a terminal.
+    #[default]
+    Auto,
+    /// Color even when the stream is not a terminal.
+    Always,
+    /// Never color.
+    Never,
 }
 
 /// Select how one `set` value is parsed (`cli.py:379-387`).
@@ -1255,6 +1271,10 @@ pub struct GlobalArgs {
     #[arg(short = 'o', long, value_name = "FORMAT", global = true)]
     pub output: Option<Format>,
 
+    /// Set the color mode of standard output and standard error.
+    #[arg(long, value_name = "MODE", global = true)]
+    pub color: Option<ColorChoice>,
+
     /// Set the comma-separated fields to keep.
     #[arg(short = 'f', long, value_name = "FIELDS", global = true)]
     pub fields: Option<String>,
@@ -1293,6 +1313,7 @@ impl fmt::Debug for GlobalArgs {
             .field("password", &self.password.as_ref().map(|_value| "***"))
             .field("config", &self.config)
             .field("output", &self.output)
+            .field("color", &self.color)
             .field("fields", &self.fields)
             .field("where_", &self.where_)
             .field("limit", &self.limit)
@@ -1394,7 +1415,9 @@ pub async fn run(cli: Cli) -> Result<RunOutput, CliError> {
         Command::Config { command } => crate::commands::config::run(&global, command).await,
         command => {
             let resolved = resolve_config(&global)?;
-            let options = output_options(&global, &resolved)?;
+            let is_tty = std::io::stdout().is_terminal();
+            let mut options = output_options(&global, &resolved, is_tty)?;
+            options.human.view = HumanView::from_command(&command);
             let context = RunContext {
                 global: &global,
                 resolved: &resolved,
@@ -1835,7 +1858,8 @@ async fn run_system_command(
 
 /// Build the output options from the global flags and the resolved config.
 ///
-/// A `--output` flag wins over `output.format` for this run.
+/// A `--output` flag wins over `output.format` for this run, and `--color`
+/// wins over `output.color`.
 ///
 /// # Errors
 ///
@@ -1843,27 +1867,73 @@ async fn run_system_command(
 fn output_options(
     global: &GlobalArgs,
     resolved: &ResolvedConfig,
+    is_tty: bool,
 ) -> Result<OutputOptions, CliError> {
+    let output_config = &resolved.config.output;
     let format = global
         .output
-        .unwrap_or_else(|| format_from_config(resolved.config.output.format));
+        .unwrap_or_else(|| format_from_config(output_config.format));
+    let mode = effective_color_mode(global.color, output_config.color);
+    let color = color_enabled(mode, is_tty);
     Ok(OutputOptions {
         format,
         fields: split_fields(global.fields.as_deref()),
         where_: output::parse_where(&global.where_)?,
         limit: global.limit,
         show_secrets: global.show_secrets,
+        human: HumanRender {
+            view: HumanView::Generic,
+            color,
+            palette: Palette::from_config(&output_config.colors),
+        },
     })
+}
+
+/// Select the color mode from the flag when given, else the config value.
+pub(crate) fn effective_color_mode(
+    flag: Option<ColorChoice>,
+    config: sagemcom_config::ColorMode,
+) -> sagemcom_config::ColorMode {
+    flag.map_or(config, color_mode_from_choice)
+}
+
+/// Return whether one color mode enables ANSI color for one stream.
+pub(crate) fn color_enabled(mode: sagemcom_config::ColorMode, is_tty: bool) -> bool {
+    match mode {
+        sagemcom_config::ColorMode::Auto => is_tty,
+        sagemcom_config::ColorMode::Always => true,
+        sagemcom_config::ColorMode::Never => false,
+    }
+}
+
+impl HumanView {
+    /// Select the human layout for one command.
+    ///
+    /// Phase 5 adds the bespoke layouts for each command family.
+    #[must_use]
+    pub(crate) fn from_command(_command: &Command) -> Self {
+        Self::Generic
+    }
 }
 
 /// Map one configuration output format to the presentation format.
 pub(crate) fn format_from_config(format: sagemcom_config::OutputFormat) -> Format {
     match format {
+        sagemcom_config::OutputFormat::Human => Format::Human,
         sagemcom_config::OutputFormat::Json => Format::Json,
         sagemcom_config::OutputFormat::Pretty => Format::Pretty,
         sagemcom_config::OutputFormat::Jsonl => Format::Jsonl,
         sagemcom_config::OutputFormat::Tsv => Format::Tsv,
         sagemcom_config::OutputFormat::Raw => Format::Raw,
+    }
+}
+
+/// Map one command-line color choice to the configuration color mode.
+pub(crate) fn color_mode_from_choice(choice: ColorChoice) -> sagemcom_config::ColorMode {
+    match choice {
+        ColorChoice::Auto => sagemcom_config::ColorMode::Auto,
+        ColorChoice::Always => sagemcom_config::ColorMode::Always,
+        ColorChoice::Never => sagemcom_config::ColorMode::Never,
     }
 }
 

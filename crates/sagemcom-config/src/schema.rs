@@ -51,9 +51,7 @@ impl Default for Config {
                 verify_tls: true,
                 saltrouter_compat: false,
             },
-            output: OutputConfig {
-                format: OutputFormat::Json,
-            },
+            output: OutputConfig::default(),
             daemon: DaemonConfig {
                 interval_secs: 60,
                 probe_timeout_secs: 5,
@@ -142,16 +140,23 @@ pub struct ConnectionConfig {
 }
 
 /// Hold the command output settings.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OutputConfig {
     /// Select the output format.
     pub format: OutputFormat,
+    /// Select when the renderer writes ANSI color.
+    pub color: ColorMode,
+    /// Hold the color for each output role.
+    pub colors: ColorsConfig,
 }
 
 /// Select the command output format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
+    /// Write human-readable text.
+    #[default]
+    Human,
     /// Write one JSON document.
     Json,
     /// Write indented JSON.
@@ -166,11 +171,12 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     /// List the accepted spellings in enum order.
-    pub const ALL: [&'static str; 5] = ["json", "pretty", "jsonl", "tsv", "raw"];
+    pub const ALL: [&'static str; 6] = ["human", "json", "pretty", "jsonl", "tsv", "raw"];
 
     /// Return the lowercase wire spelling.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            Self::Human => "human",
             Self::Json => "json",
             Self::Pretty => "pretty",
             Self::Jsonl => "jsonl",
@@ -211,6 +217,7 @@ impl FromStr for OutputFormat {
     /// [`OutputFormat::ALL`].
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "human" => Ok(Self::Human),
             "json" => Ok(Self::Json),
             "pretty" => Ok(Self::Pretty),
             "jsonl" => Ok(Self::Jsonl),
@@ -219,6 +226,268 @@ impl FromStr for OutputFormat {
             other => Err(UnknownOutputFormat {
                 value: other.to_owned(),
             }),
+        }
+    }
+}
+
+/// Select when the renderer writes ANSI color.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    /// Write color only when the stream is a TTY.
+    #[default]
+    Auto,
+    /// Write color even when the stream is not a TTY.
+    Always,
+    /// Never write color.
+    Never,
+}
+
+impl ColorMode {
+    /// List the accepted spellings in enum order.
+    pub const ALL: [&'static str; 3] = ["auto", "always", "never"];
+
+    /// Return the lowercase wire spelling.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+}
+
+/// Report a color mode that the parser does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownColorMode {
+    /// Set the value that the parser rejected.
+    pub value: String,
+}
+
+impl fmt::Display for UnknownColorMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "unknown color mode `{}`; expected one of {}",
+            self.value,
+            ColorMode::ALL.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for UnknownColorMode {}
+
+impl FromStr for ColorMode {
+    type Err = UnknownColorMode;
+
+    /// Parse one color mode spelling.
+    ///
+    /// # Errors
+    ///
+    /// Return [`UnknownColorMode`] when the value is not one of
+    /// [`ColorMode::ALL`].
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            other => Err(UnknownColorMode {
+                value: other.to_owned(),
+            }),
+        }
+    }
+}
+
+/// Name one ANSI color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorName {
+    /// Keep the terminal default color.
+    Default,
+    /// Use black.
+    Black,
+    /// Use red.
+    Red,
+    /// Use green.
+    Green,
+    /// Use yellow.
+    Yellow,
+    /// Use blue.
+    Blue,
+    /// Use magenta.
+    Magenta,
+    /// Use cyan.
+    Cyan,
+    /// Use white.
+    White,
+    /// Use bright red.
+    BrightRed,
+    /// Use bright green.
+    BrightGreen,
+    /// Use bright yellow.
+    BrightYellow,
+    /// Use bright blue.
+    BrightBlue,
+    /// Use bright magenta.
+    BrightMagenta,
+    /// Use bright cyan.
+    BrightCyan,
+    /// Use bright white.
+    BrightWhite,
+    /// Use grey, the ANSI bright black.
+    Grey,
+    /// Use bright black, an alias for grey.
+    BrightBlack,
+}
+
+impl ColorName {
+    /// List the accepted spellings in enum order.
+    pub const ALL: [&'static str; 18] = [
+        "default",
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "brightred",
+        "brightgreen",
+        "brightyellow",
+        "brightblue",
+        "brightmagenta",
+        "brightcyan",
+        "brightwhite",
+        "grey",
+        "brightblack",
+    ];
+
+    /// Return the lowercase wire spelling.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Black => "black",
+            Self::Red => "red",
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Blue => "blue",
+            Self::Magenta => "magenta",
+            Self::Cyan => "cyan",
+            Self::White => "white",
+            Self::BrightRed => "brightred",
+            Self::BrightGreen => "brightgreen",
+            Self::BrightYellow => "brightyellow",
+            Self::BrightBlue => "brightblue",
+            Self::BrightMagenta => "brightmagenta",
+            Self::BrightCyan => "brightcyan",
+            Self::BrightWhite => "brightwhite",
+            Self::Grey => "grey",
+            Self::BrightBlack => "brightblack",
+        }
+    }
+}
+
+/// Report a color name that the parser does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownColorName {
+    /// Set the value that the parser rejected.
+    pub value: String,
+}
+
+impl fmt::Display for UnknownColorName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "unknown color name `{}`; expected one of {}",
+            self.value,
+            ColorName::ALL.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for UnknownColorName {}
+
+impl FromStr for ColorName {
+    type Err = UnknownColorName;
+
+    /// Parse one color name spelling.
+    ///
+    /// # Errors
+    ///
+    /// Return [`UnknownColorName`] when the value is not one of
+    /// [`ColorName::ALL`].
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "default" => Ok(Self::Default),
+            "black" => Ok(Self::Black),
+            "red" => Ok(Self::Red),
+            "green" => Ok(Self::Green),
+            "yellow" => Ok(Self::Yellow),
+            "blue" => Ok(Self::Blue),
+            "magenta" => Ok(Self::Magenta),
+            "cyan" => Ok(Self::Cyan),
+            "white" => Ok(Self::White),
+            "brightred" => Ok(Self::BrightRed),
+            "brightgreen" => Ok(Self::BrightGreen),
+            "brightyellow" => Ok(Self::BrightYellow),
+            "brightblue" => Ok(Self::BrightBlue),
+            "brightmagenta" => Ok(Self::BrightMagenta),
+            "brightcyan" => Ok(Self::BrightCyan),
+            "brightwhite" => Ok(Self::BrightWhite),
+            "grey" => Ok(Self::Grey),
+            "brightblack" => Ok(Self::BrightBlack),
+            other => Err(UnknownColorName {
+                value: other.to_owned(),
+            }),
+        }
+    }
+}
+
+/// Hold the color for each output role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorsConfig {
+    /// Set the color for section titles and table headers.
+    pub heading: ColorName,
+    /// Set the color for object keys and field labels.
+    pub key: ColorName,
+    /// Set the color for string values.
+    pub string: ColorName,
+    /// Set the color for numeric values.
+    pub number: ColorName,
+    /// Set the color for true values and on or active indicators.
+    pub boolean_true: ColorName,
+    /// Set the color for false values and off or inactive indicators.
+    pub boolean_false: ColorName,
+    /// Set the color for null and absent values.
+    pub null: ColorName,
+    /// Set the color for informational status lines.
+    pub info: ColorName,
+    /// Set the color for success results and write confirmations.
+    pub ok: ColorName,
+    /// Set the color for warning lines on stderr.
+    pub warn: ColorName,
+    /// Set the color for error lines on stderr and failed states.
+    pub error: ColorName,
+    /// Set the color for secondary text, markers and hints.
+    pub muted: ColorName,
+}
+
+impl Default for ColorsConfig {
+    fn default() -> Self {
+        Self {
+            heading: ColorName::BrightCyan,
+            key: ColorName::BrightBlue,
+            string: ColorName::Default,
+            number: ColorName::BrightYellow,
+            boolean_true: ColorName::BrightGreen,
+            boolean_false: ColorName::BrightRed,
+            null: ColorName::Grey,
+            info: ColorName::BrightCyan,
+            ok: ColorName::BrightGreen,
+            warn: ColorName::BrightYellow,
+            error: ColorName::BrightRed,
+            muted: ColorName::Grey,
         }
     }
 }
@@ -321,6 +590,71 @@ struct ConnectionFile {
 #[serde(deny_unknown_fields)]
 struct OutputFile {
     format: OutputFormat,
+    #[serde(default)]
+    color: ColorMode,
+    #[serde(default)]
+    colors: ColorsFile,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct ColorsFile {
+    heading: ColorName,
+    key: ColorName,
+    string: ColorName,
+    number: ColorName,
+    boolean_true: ColorName,
+    boolean_false: ColorName,
+    null: ColorName,
+    info: ColorName,
+    ok: ColorName,
+    warn: ColorName,
+    error: ColorName,
+    muted: ColorName,
+}
+
+impl Default for ColorsFile {
+    fn default() -> Self {
+        Self::from(&ColorsConfig::default())
+    }
+}
+
+impl From<&ColorsConfig> for ColorsFile {
+    fn from(config: &ColorsConfig) -> Self {
+        Self {
+            heading: config.heading,
+            key: config.key,
+            string: config.string,
+            number: config.number,
+            boolean_true: config.boolean_true,
+            boolean_false: config.boolean_false,
+            null: config.null,
+            info: config.info,
+            ok: config.ok,
+            warn: config.warn,
+            error: config.error,
+            muted: config.muted,
+        }
+    }
+}
+
+impl From<ColorsFile> for ColorsConfig {
+    fn from(file: ColorsFile) -> Self {
+        Self {
+            heading: file.heading,
+            key: file.key,
+            string: file.string,
+            number: file.number,
+            boolean_true: file.boolean_true,
+            boolean_false: file.boolean_false,
+            null: file.null,
+            info: file.info,
+            ok: file.ok,
+            warn: file.warn,
+            error: file.error,
+            muted: file.muted,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -381,6 +715,8 @@ impl From<&Config> for ConfigFile {
             },
             output: OutputFile {
                 format: config.output.format,
+                color: config.output.color,
+                colors: ColorsFile::from(&config.output.colors),
             },
             daemon: DaemonFile {
                 interval_secs: config.daemon.interval_secs,
@@ -432,6 +768,8 @@ impl From<ConfigFile> for Config {
             },
             output: OutputConfig {
                 format: file.output.format,
+                color: file.output.color,
+                colors: ColorsConfig::from(file.output.colors),
             },
             daemon: DaemonConfig {
                 interval_secs: file.daemon.interval_secs,

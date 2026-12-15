@@ -182,6 +182,8 @@ fn test_cli_refused_connection_exits_five() -> Result<(), Box<dyn std::error::Er
     // Arrange
     let (_home, mut command) = isolated_command()?;
     command.args([
+        "--output",
+        "json",
         "--host",
         "http://127.0.0.1:1",
         "--password",
@@ -220,6 +222,8 @@ fn test_cli_auth_error_exits_three() -> Result<(), Box<dyn std::error::Error>> {
     let password = "fixture-input"; // ggignore — non-secret test fixture
     let (_home, mut command) = isolated_command()?;
     command.args([
+        "--output",
+        "json",
         "--host",
         url.as_str(),
         "--password",
@@ -252,6 +256,8 @@ fn test_cli_empty_config_password_exits_eight() -> Result<(), Box<dyn std::error
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .args([
+            "--output",
+            "json",
             "--host",
             "http://127.0.0.1:1",
             "get",
@@ -352,7 +358,7 @@ fn test_cli_removed_timeout_flag_exits_two() -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> {
-    // Arrange: the default format is compact JSON plus one trailing newline.
+    // Arrange: explicit JSON is compact JSON plus one trailing newline.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -366,6 +372,8 @@ fn test_cli_get_output_json_compact() -> Result<(), Box<dyn std::error::Error>> 
         url.as_str(),
         "--password",
         "fixture-input", // ggignore — non-secret test fixture
+        "--output",
+        "json",
         "get",
         "Device/DeviceInfo",
     ]);
@@ -444,6 +452,8 @@ fn test_cli_tz_is_pinned() -> Result<(), Box<dyn std::error::Error>> {
                 url.as_str(),
                 "--password",
                 "fixture-input", // ggignore — non-secret test fixture
+                "--output",
+                "json",
                 "get",
                 "Device/DeviceInfo",
             ])
@@ -552,6 +562,24 @@ impl Drop for TempCacheRoot {
     }
 }
 
+/// Return the arguments with an explicit JSON output format when none is set.
+fn with_json_output<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let has_output = args.iter().any(|arg| {
+        *arg == "-o"
+            || *arg == "--output"
+            || arg.starts_with("--output=")
+            || arg
+                .strip_prefix("-o")
+                .is_some_and(|value| !value.is_empty())
+    });
+    if has_output {
+        return args.to_vec();
+    }
+    let mut with_output: Vec<&'a str> = vec!["--output", "json"];
+    with_output.extend_from_slice(args);
+    with_output
+}
+
 /// Run the built binary with one private HOME and cache root.
 fn run_cli(
     cache: &TempCacheRoot,
@@ -567,7 +595,7 @@ fn run_cli(
         .env("HOME", cache.path())
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_CACHE_HOME", cache.path())
-        .args(args);
+        .args(with_json_output(args));
     Ok(command.output()?)
 }
 

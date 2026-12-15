@@ -2,9 +2,11 @@
 
 //! Read and write one leaf of the configuration by its dotted key.
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::schema::{Config, ConfigFile};
+use crate::schema::{ColorMode, ColorName, Config, ConfigFile, OutputFormat};
 use crate::secret::HiddenString;
 use crate::validate::{ValidationError, validate};
 
@@ -167,63 +169,70 @@ pub fn list(config: &Config) -> Vec<(String, Value)> {
     };
     let mut leaves = Vec::new();
     for (section, value) in sections {
-        let Value::Object(fields) = value else {
+        let Value::Object(_) = &value else {
             continue;
         };
-        for (field, value) in fields {
-            let key = format!("{section}.{field}");
-            let value = if key == PASSWORD_KEY {
-                Value::String(REDACTED.to_owned())
-            } else {
-                value
-            };
-            leaves.push((key, value));
-        }
+        flatten(&section, &value, &mut leaves);
     }
     leaves
+}
+
+fn flatten(prefix: &str, value: &Value, leaves: &mut Vec<(String, Value)>) {
+    let Value::Object(fields) = value else {
+        leaves.push((prefix.to_owned(), redact(prefix, value)));
+        return;
+    };
+    for (field, value) in fields {
+        let key = format!("{prefix}.{field}");
+        flatten(&key, value, leaves);
+    }
+}
+
+fn redact(key: &str, value: &Value) -> Value {
+    if key == PASSWORD_KEY {
+        Value::String(REDACTED.to_owned())
+    } else {
+        value.clone()
+    }
 }
 
 fn document(config: &Config) -> Value {
     serde_json::to_value(ConfigFile::from(config)).unwrap_or(Value::Null)
 }
 
-fn split_key(key: &str) -> Result<(&str, &str), KeyError> {
-    let mut parts = key.split('.');
-    let section = parts.next().unwrap_or_default();
-    let Some(field) = parts.next() else {
-        return Err(KeyError::Unknown {
-            key: key.to_owned(),
-        });
-    };
-    if parts.next().is_some() || section.is_empty() || field.is_empty() {
+fn split_key(key: &str) -> Result<Vec<&str>, KeyError> {
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
         return Err(KeyError::Unknown {
             key: key.to_owned(),
         });
     }
-    Ok((section, field))
+    Ok(parts)
 }
 
 fn walk<'a>(root: &'a Value, key: &str) -> Result<&'a Value, KeyError> {
-    let (section, field) = split_key(key)?;
-    root.get(section)
-        .and_then(|value| value.get(field))
-        .ok_or_else(|| KeyError::Unknown {
+    let mut current = root;
+    for part in split_key(key)? {
+        current = current.get(part).ok_or_else(|| KeyError::Unknown {
             key: key.to_owned(),
-        })
+        })?;
+    }
+    Ok(current)
 }
 
 fn walk_mut<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Value, KeyError> {
-    let (section, field) = split_key(key)?;
-    root.get_mut(section)
-        .and_then(|value| value.get_mut(field))
-        .ok_or_else(|| KeyError::Unknown {
+    let mut current = root;
+    for part in split_key(key)? {
+        current = current.get_mut(part).ok_or_else(|| KeyError::Unknown {
             key: key.to_owned(),
-        })
+        })?;
+    }
+    Ok(current)
 }
 
 fn coerce(current: &Value, key: &str, raw: &str) -> Result<Value, KeyError> {
     match current {
-        Value::String(_) => Ok(Value::String(raw.to_owned())),
+        Value::String(_) => coerce_string(key, raw),
         Value::Bool(_) => parse_bool(raw)
             .map(Value::Bool)
             .ok_or_else(|| invalid(key, "expected true or false")),
@@ -246,6 +255,28 @@ fn coerce(current: &Value, key: &str, raw: &str) -> Result<Value, KeyError> {
             key: key.to_owned(),
         }),
     }
+}
+
+fn coerce_string(key: &str, raw: &str) -> Result<Value, KeyError> {
+    if key == "output.format" {
+        return coerce_enum::<OutputFormat>(key, raw);
+    }
+    if key == "output.color" {
+        return coerce_enum::<ColorMode>(key, raw);
+    }
+    if key.starts_with("output.colors.") {
+        return coerce_enum::<ColorName>(key, raw);
+    }
+    Ok(Value::String(raw.to_owned()))
+}
+
+fn coerce_enum<T>(key: &str, raw: &str) -> Result<Value, KeyError>
+where
+    T: DeserializeOwned + Serialize,
+{
+    let parsed: T = serde_json::from_value(Value::String(raw.to_owned()))
+        .map_err(|error| invalid(key, &error.to_string()))?;
+    serde_json::to_value(parsed).map_err(|error| invalid(key, &error.to_string()))
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {

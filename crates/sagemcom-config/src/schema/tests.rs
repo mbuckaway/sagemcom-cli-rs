@@ -3,8 +3,9 @@
 //! Unit tests for the configuration schema and its defaults.
 
 use super::{
-    Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig, ModemConfig,
-    OutputConfig, OutputFormat, ProbesConfig, Protocol, SCHEMA_VERSION, UnknownOutputFormat,
+    ColorMode, ColorName, ColorsConfig, Config, ConnectionConfig, ControlConfig, DaemonConfig,
+    LoggingConfig, ModemConfig, OutputConfig, OutputFile, OutputFormat, ProbesConfig, Protocol,
+    SCHEMA_VERSION, UnknownColorMode, UnknownColorName, UnknownOutputFormat,
 };
 use crate::secret::HiddenString;
 
@@ -53,7 +54,34 @@ fn test_schema_output_defaults_match_the_table() {
     assert_eq!(
         output,
         OutputConfig {
-            format: OutputFormat::Json,
+            format: OutputFormat::Human,
+            color: ColorMode::Auto,
+            colors: ColorsConfig::default(),
+        }
+    );
+}
+
+#[test]
+fn test_schema_colors_defaults_match_the_table() {
+    // Act
+    let colors = ColorsConfig::default();
+
+    // Assert
+    assert_eq!(
+        colors,
+        ColorsConfig {
+            heading: ColorName::BrightCyan,
+            key: ColorName::BrightBlue,
+            string: ColorName::Default,
+            number: ColorName::BrightYellow,
+            boolean_true: ColorName::BrightGreen,
+            boolean_false: ColorName::BrightRed,
+            null: ColorName::Grey,
+            info: ColorName::BrightCyan,
+            ok: ColorName::BrightGreen,
+            warn: ColorName::BrightYellow,
+            error: ColorName::BrightRed,
+            muted: ColorName::Grey,
         }
     );
 }
@@ -158,7 +186,25 @@ fn test_schema_output_format_all_lists_the_accepted_spellings() {
     let all = OutputFormat::ALL;
 
     // Assert
-    assert_eq!(all, ["json", "pretty", "jsonl", "tsv", "raw"]);
+    assert_eq!(all, ["human", "json", "pretty", "jsonl", "tsv", "raw"]);
+}
+
+#[test]
+fn test_schema_output_format_default_is_human() {
+    // Act
+    let format = OutputFormat::default();
+
+    // Assert
+    assert_eq!(format, OutputFormat::Human);
+}
+
+#[test]
+fn test_schema_output_format_from_str_human() {
+    // Act
+    let format = "human".parse::<OutputFormat>();
+
+    // Assert
+    assert_eq!(format, Ok(OutputFormat::Human));
 }
 
 #[test]
@@ -231,7 +277,10 @@ fn test_schema_output_format_error_lists_every_spelling() {
     let text = error.to_string();
 
     // Assert
-    assert!(OutputFormat::ALL.iter().all(|name| text.contains(name)));
+    assert_eq!(
+        text,
+        "unknown output format `xml`; expected one of human, json, pretty, jsonl, tsv, raw"
+    );
 }
 
 #[test]
@@ -304,4 +353,242 @@ fn test_schema_output_format_raw_spelling() {
 
     // Assert
     assert_eq!(name, "raw");
+}
+
+#[test]
+fn test_schema_output_format_human_spelling() {
+    // Act
+    let name = OutputFormat::Human.as_str();
+
+    // Assert
+    assert_eq!(name, "human");
+}
+
+#[test]
+fn test_schema_color_mode_default_is_auto() {
+    // Act
+    let mode = ColorMode::default();
+
+    // Assert
+    assert_eq!(mode, ColorMode::Auto);
+}
+
+#[test]
+fn test_schema_color_mode_all_lists_the_accepted_spellings() {
+    // Act
+    let all = ColorMode::ALL;
+
+    // Assert
+    assert_eq!(all, ["auto", "always", "never"]);
+}
+
+#[test]
+fn test_schema_color_mode_from_str_accepts_every_spelling() {
+    // Arrange
+    let cases = [
+        ("auto", ColorMode::Auto),
+        ("always", ColorMode::Always),
+        ("never", ColorMode::Never),
+    ];
+
+    // Act
+    let parsed = cases.map(|(text, _mode)| text.parse::<ColorMode>());
+
+    // Assert
+    assert_eq!(parsed, cases.map(|(_text, mode)| Ok(mode)));
+}
+
+#[test]
+fn test_schema_color_mode_as_str_matches_every_spelling() {
+    // Arrange
+    let modes = [ColorMode::Auto, ColorMode::Always, ColorMode::Never];
+
+    // Act
+    let names = modes.map(ColorMode::as_str);
+
+    // Assert
+    assert_eq!(names, ["auto", "always", "never"]);
+}
+
+#[test]
+fn test_schema_color_mode_from_str_unknown_returns_the_value() {
+    // Act
+    let mode = "sometimes".parse::<ColorMode>();
+
+    // Assert
+    assert_eq!(
+        mode,
+        Err(UnknownColorMode {
+            value: "sometimes".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_schema_color_mode_error_lists_every_spelling() {
+    // Arrange
+    let error = UnknownColorMode {
+        value: "sometimes".to_owned(),
+    };
+
+    // Act
+    let text = error.to_string();
+
+    // Assert
+    assert_eq!(
+        text,
+        "unknown color mode `sometimes`; expected one of auto, always, never"
+    );
+}
+
+#[test]
+fn test_schema_color_name_all_lists_the_accepted_spellings() {
+    // Act
+    let all = ColorName::ALL;
+
+    // Assert
+    assert_eq!(
+        all,
+        [
+            "default",
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightred",
+            "brightgreen",
+            "brightyellow",
+            "brightblue",
+            "brightmagenta",
+            "brightcyan",
+            "brightwhite",
+            "grey",
+            "brightblack",
+        ]
+    );
+}
+
+#[test]
+fn test_schema_color_name_from_str_accepts_every_spelling() {
+    // Arrange
+    let cases = [
+        ("default", ColorName::Default),
+        ("black", ColorName::Black),
+        ("red", ColorName::Red),
+        ("green", ColorName::Green),
+        ("yellow", ColorName::Yellow),
+        ("blue", ColorName::Blue),
+        ("magenta", ColorName::Magenta),
+        ("cyan", ColorName::Cyan),
+        ("white", ColorName::White),
+        ("brightred", ColorName::BrightRed),
+        ("brightgreen", ColorName::BrightGreen),
+        ("brightyellow", ColorName::BrightYellow),
+        ("brightblue", ColorName::BrightBlue),
+        ("brightmagenta", ColorName::BrightMagenta),
+        ("brightcyan", ColorName::BrightCyan),
+        ("brightwhite", ColorName::BrightWhite),
+        ("grey", ColorName::Grey),
+        ("brightblack", ColorName::BrightBlack),
+    ];
+
+    // Act
+    let parsed = cases.map(|(text, _name)| text.parse::<ColorName>());
+
+    // Assert
+    assert_eq!(parsed, cases.map(|(_text, name)| Ok(name)));
+}
+
+#[test]
+fn test_schema_color_name_as_str_matches_every_spelling() {
+    // Arrange
+    let names = [
+        ColorName::Default,
+        ColorName::Black,
+        ColorName::Red,
+        ColorName::Green,
+        ColorName::Yellow,
+        ColorName::Blue,
+        ColorName::Magenta,
+        ColorName::Cyan,
+        ColorName::White,
+        ColorName::BrightRed,
+        ColorName::BrightGreen,
+        ColorName::BrightYellow,
+        ColorName::BrightBlue,
+        ColorName::BrightMagenta,
+        ColorName::BrightCyan,
+        ColorName::BrightWhite,
+        ColorName::Grey,
+        ColorName::BrightBlack,
+    ];
+
+    // Act
+    let spellings = names.map(ColorName::as_str);
+
+    // Assert
+    assert_eq!(spellings, ColorName::ALL);
+}
+
+#[test]
+fn test_schema_color_name_from_str_unknown_returns_the_value() {
+    // Act
+    let name = "chartreuse".parse::<ColorName>();
+
+    // Assert
+    assert_eq!(
+        name,
+        Err(UnknownColorName {
+            value: "chartreuse".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_schema_color_name_error_lists_every_spelling() {
+    // Arrange
+    let error = UnknownColorName {
+        value: "chartreuse".to_owned(),
+    };
+    let expected = format!(
+        "unknown color name `chartreuse`; expected one of {}",
+        ColorName::ALL.join(", ")
+    );
+
+    // Act
+    let text = error.to_string();
+
+    // Assert
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn test_schema_output_file_missing_color_and_colors_use_defaults() {
+    // Arrange
+    let value = serde_json::json!({"format": "json"});
+
+    // Act
+    let file: OutputFile = serde_json::from_value(value).expect("the output file deserializes");
+
+    // Assert
+    assert_eq!(file.color, ColorMode::Auto);
+    assert_eq!(ColorsConfig::from(file.colors), ColorsConfig::default());
+}
+
+#[test]
+fn test_schema_output_file_missing_color_item_uses_default() {
+    // Arrange
+    let value = serde_json::json!({"format": "json", "colors": {"heading": "red"}});
+
+    // Act
+    let file: OutputFile = serde_json::from_value(value).expect("the output file deserializes");
+    let colors = ColorsConfig::from(file.colors);
+
+    // Assert
+    assert_eq!(colors.heading, ColorName::Red);
+    assert_eq!(colors.muted, ColorsConfig::default().muted);
 }

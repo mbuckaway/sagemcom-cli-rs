@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::{ValidationError, validate};
-use crate::schema::Config;
+use crate::schema::{ColorMode, ColorName, Config};
 use crate::secret::HiddenString;
 
 fn valid_config() -> Config {
@@ -37,6 +37,20 @@ fn loopback_name() -> &'static str {
 fn test_validate_valid_config_is_accepted() {
     // Arrange
     let config = valid_config();
+
+    // Act
+    let result = validate(&config);
+
+    // Assert
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn test_validate_custom_output_colors_is_accepted() {
+    // Arrange
+    let mut config = valid_config();
+    config.output.color = ColorMode::Never;
+    config.output.colors.heading = ColorName::Red;
 
     // Act
     let result = validate(&config);

@@ -88,6 +88,84 @@ fn test_keys_set_then_get_output_format() {
 }
 
 #[test]
+fn test_keys_set_then_get_output_format_human() {
+    assert_set_get("output.format", "human", json!("human"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_color() {
+    assert_set_get("output.color", "never", json!("never"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_heading() {
+    assert_set_get("output.colors.heading", "red", json!("red"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_key() {
+    assert_set_get("output.colors.key", "green", json!("green"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_string() {
+    assert_set_get("output.colors.string", "default", json!("default"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_number() {
+    assert_set_get("output.colors.number", "yellow", json!("yellow"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_boolean_true() {
+    assert_set_get(
+        "output.colors.boolean_true",
+        "brightgreen",
+        json!("brightgreen"),
+    );
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_boolean_false() {
+    assert_set_get(
+        "output.colors.boolean_false",
+        "brightred",
+        json!("brightred"),
+    );
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_null() {
+    assert_set_get("output.colors.null", "grey", json!("grey"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_info() {
+    assert_set_get("output.colors.info", "brightcyan", json!("brightcyan"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_ok() {
+    assert_set_get("output.colors.ok", "green", json!("green"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_warn() {
+    assert_set_get("output.colors.warn", "brightyellow", json!("brightyellow"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_error() {
+    assert_set_get("output.colors.error", "red", json!("red"));
+}
+
+#[test]
+fn test_keys_set_then_get_output_colors_muted() {
+    assert_set_get("output.colors.muted", "brightblack", json!("brightblack"));
+}
+
+#[test]
 fn test_keys_set_then_get_daemon_interval() {
     assert_set_get("daemon.interval_secs", "120", json!(120));
 }
@@ -360,6 +438,74 @@ fn test_keys_set_enum_wrong_value_returns_invalid() {
 }
 
 #[test]
+fn test_keys_set_output_color_invalid_value_returns_invalid() {
+    // Arrange
+    let mut config = base_config();
+    let before = config.clone();
+
+    // Act
+    let result = set(&mut config, "output.color", "sometimes");
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(KeyError::Invalid { key, .. }) if key == "output.color"
+    ));
+    assert_eq!(config, before);
+}
+
+#[test]
+fn test_keys_set_output_colors_item_invalid_value_returns_invalid() {
+    // Arrange
+    let mut config = base_config();
+    let before = config.clone();
+
+    // Act
+    let result = set(&mut config, "output.colors.heading", "chartreuse");
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(KeyError::Invalid { key, .. }) if key == "output.colors.heading"
+    ));
+    assert_eq!(config, before);
+}
+
+#[test]
+fn test_keys_get_unknown_output_colors_item_returns_unknown() {
+    // Arrange
+    let config = base_config();
+
+    // Act
+    let result = get(&config, "output.colors.bogus");
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(KeyError::Unknown {
+            key: "output.colors.bogus".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn test_keys_set_unknown_output_colors_item_returns_unknown() {
+    // Arrange
+    let mut config = base_config();
+
+    // Act
+    let result = set(&mut config, "output.colors.bogus", "red");
+
+    // Assert
+    assert_eq!(
+        result,
+        Err(KeyError::Unknown {
+            key: "output.colors.bogus".to_owned(),
+        })
+    );
+}
+
+#[test]
 fn test_keys_set_probes_sites_rejects_empty_item() {
     // Arrange
     let mut config = base_config();
@@ -476,7 +622,61 @@ fn test_keys_list_returns_every_leaf() {
     let leaves = list(&config);
 
     // Assert
-    assert_eq!(leaves.len(), 29);
+    assert_eq!(leaves.len(), 42);
+}
+
+#[test]
+fn test_keys_list_flattens_output_colors_in_field_order() {
+    // Arrange
+    let config = base_config();
+    let leaves = list(&config);
+
+    // Act
+    let color_keys: Vec<&str> = leaves
+        .iter()
+        .filter(|(key, _value)| key.starts_with("output.colors."))
+        .map(|(key, _value)| key.as_str())
+        .collect();
+
+    // Assert
+    assert_eq!(
+        color_keys,
+        [
+            "output.colors.heading",
+            "output.colors.key",
+            "output.colors.string",
+            "output.colors.number",
+            "output.colors.boolean_true",
+            "output.colors.boolean_false",
+            "output.colors.null",
+            "output.colors.info",
+            "output.colors.ok",
+            "output.colors.warn",
+            "output.colors.error",
+            "output.colors.muted",
+        ]
+    );
+}
+
+#[test]
+fn test_keys_list_contains_output_color_and_colors_defaults() {
+    // Arrange
+    let config = base_config();
+    let leaves = list(&config);
+
+    // Act
+    let color = leaves
+        .iter()
+        .find(|(key, _value)| key == "output.color")
+        .map(|(_key, value)| value.clone());
+    let heading = leaves
+        .iter()
+        .find(|(key, _value)| key == "output.colors.heading")
+        .map(|(_key, value)| value.clone());
+
+    // Assert
+    assert_eq!(color, Some(json!("auto")));
+    assert_eq!(heading, Some(json!("brightcyan")));
 }
 
 #[test]
