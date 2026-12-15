@@ -135,7 +135,20 @@ ignored. Defaults are the operating values until you change them:
 | `connection.timeout_secs` | `30.0` |
 | `connection.min_request_interval_ms` | `500` |
 | `connection.verify_tls` | `true` |
-| `output.format` | `"json"` |
+| `output.format` | `"human"` |
+| `output.color` | `"auto"` |
+| `output.colors.heading` | `"brightcyan"` |
+| `output.colors.key` | `"brightblue"` |
+| `output.colors.string` | `"default"` |
+| `output.colors.number` | `"brightyellow"` |
+| `output.colors.boolean_true` | `"brightgreen"` |
+| `output.colors.boolean_false` | `"brightred"` |
+| `output.colors.null` | `"grey"` |
+| `output.colors.info` | `"brightcyan"` |
+| `output.colors.ok` | `"brightgreen"` |
+| `output.colors.warn` | `"brightyellow"` |
+| `output.colors.error` | `"brightred"` |
+| `output.colors.muted` | `"grey"` |
 | `daemon.interval_secs` | `60` |
 | `daemon.probe_timeout_secs` | `5` |
 | `daemon.failure_threshold` | `5` |
@@ -154,6 +167,11 @@ ignored. Defaults are the operating values until you change them:
 | `logging.filter` | `"info"` |
 | `logging.max_bytes` | `10485760` |
 | `logging.max_files` | `5` |
+
+`output.format` accepts `human`, `json`, `pretty`, `jsonl`, `tsv` or `raw` (default `human`);
+`output.color` accepts `auto`, `always` or `never` (default `auto`); the twelve `output.colors`
+roles take an ANSI color name or `default` (no color). `--output` and `--color` override both for
+one run and never write the file.
 
 **Migration:** `sagemcom config migrate` reads the old `cli.toml` and `daemon.toml` (from the config
 directory or `--from <dir>`), carries the keys the one schema still has, reports every dropped key,

@@ -225,6 +225,7 @@ fn serve_recording_with(
                 .route("/v1/config", get(record))
                 .route("/v1/check", post(record))
                 .route("/v1/reboot", post(record))
+                .route("/v1/reload", post(record))
                 .route("/v1/stop", post(record_stop))
                 .with_state(served);
             let _ = axum::serve(listener, app).await;
@@ -239,12 +240,25 @@ fn cli_command(dir: &TempDir) -> Result<Command, Box<dyn std::error::Error>> {
     cli_command_with_socket(dir, &dir.path().join("daemon.sock"))
 }
 
-/// Build one `sagemcom` command whose config names one socket.
+/// Build one `sagemcom` command whose config names one socket and selects JSON output.
 fn cli_command_with_socket(
     dir: &TempDir,
     socket: &Path,
 ) -> Result<Command, Box<dyn std::error::Error>> {
     write_config(dir, socket)?;
+    let mut command = Command::cargo_bin("sagemcom")?;
+    command
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(["--output", "json"]);
+    Ok(command)
+}
+
+/// Build one `sagemcom` command with human output and no JSON override.
+fn cli_command_human(dir: &TempDir) -> Result<Command, Box<dyn std::error::Error>> {
+    let socket = dir.path().join("daemon.sock");
+    write_config(dir, &socket)?;
     let mut command = Command::cargo_bin("sagemcom")?;
     command
         .current_dir(dir.path())
@@ -994,5 +1008,154 @@ fn cli_daemon_stop_socket_still_present_warns() -> Result<(), Box<dyn std::error
     );
     assert_eq!(state.requests().len(), 1);
     assert!(socket.exists());
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_status_human_default_renders_summary() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"uptime_secs":1234,"last_check":{"at":"2026-12-05T12:00:00Z","ok":true,"steps":{"link":"up","modem":"ok","wan":"up","sites":"ok"}},"consecutive_failures":0,"last_reboot":null,"reboots_last_24h":1,"cooldown_remaining_secs":0,"wan_state":"up","version":"0.1.0"}"#;
+    let _state = serve_recording(&socket, 200, body)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "status"]).output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("uptime: 20m 34s"));
+    assert!(stdout.contains("last check:"));
+    assert!(stdout.contains("modem: ok"));
+    assert!(stdout.contains("consecutive failures: 0"));
+    assert!(stdout.contains("version: 0.1.0"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_check_now_human_default_renders_steps() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body =
+        r#"{"ok":false,"steps":{"link":"up","modem":"failed","wan":"down","sites":"skipped"}}"#;
+    let _state = serve_recording(&socket, 200, body)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "check-now"]).output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("ok: false"));
+    assert!(stdout.contains("modem: failed"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_config_show_human_default_renders_sections() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"schema_version":1,"modem":{"host":"192.168.1.1","user":"admin","password":"***"},"logging":{"filter":"info"}}"#;
+    let _state = serve_recording(&socket, 200, body)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "config", "show"]).output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("schema_version: 1"));
+    assert!(stdout.contains("modem:"));
+    assert!(stdout.contains("password: ***"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reload_human_default_renders_restart_list() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let body = r#"{"restart_required":["modem.host","modem.user"]}"#;
+    let _state = serve_recording(&socket, 200, body)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "reload"]).output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("restart required: modem.host, modem.user"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_human_default_renders_accepted() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let _state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "reboot", "--yes"]).output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"reboot accepted\n");
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_reboot_dry_run_human_default_renders_would_send()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let _state = serve_recording(&socket, 202, r#"{"accepted":true}"#)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "reboot", "--dry-run"]).output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("would send:"));
+    assert!(stdout.contains("POST /v1/reboot confirm=true"));
+    assert!(!stdout.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn cli_daemon_stop_human_default_renders_stopping() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = TempDir::new()?;
+    let socket = dir.path().join("daemon.sock");
+    let response = FakeResponse {
+        status: 200,
+        body: r#"{"stopping":true}"#,
+    };
+    let _state = serve_recording_with(&socket, response, StopBehavior::Unlink)?;
+    let mut command = cli_command_human(&dir)?;
+
+    // Act
+    let output = command.args(["daemon", "stop"]).output()?;
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.as_slice(), b"daemon stopping\n");
     Ok(())
 }

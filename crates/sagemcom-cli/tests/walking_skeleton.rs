@@ -154,6 +154,8 @@ async fn run_binary(modem: &FakeModem) -> Result<std::process::Output, Box<dyn s
                 url.as_str(),
                 "--user",
                 "admin",
+                "--output",
+                "json",
                 "get",
                 XPATH,
             ])

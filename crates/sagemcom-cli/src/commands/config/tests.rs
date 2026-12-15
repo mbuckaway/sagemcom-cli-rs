@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use sagemcom_config::keys;
-use sagemcom_config::{Config, HiddenString, save, template};
+use sagemcom_config::{ColorName, Config, HiddenString, save, template};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, CliError, Command, ConfigCommand, DaemonCommand, Format, GlobalArgs, RunOutput,
+    Cli, CliError, ColorChoice, Command, ConfigCommand, DaemonCommand, Format, GlobalArgs,
+    RunOutput,
 };
+use crate::output::human::Palette;
 
 use super::{
     InitInputs, MigrateRequest, SetRequest, SetValue, group_options, reload_message, run_doctor,
@@ -1258,7 +1260,7 @@ fn test_config_group_options_fall_back_to_the_schema_default() {
     let options = group_options(&global);
 
     // Assert
-    assert_eq!(options.format, Format::Json);
+    assert_eq!(options.format, Format::Human);
     assert!(!options.show_secrets);
 }
 
@@ -1277,6 +1279,38 @@ fn test_config_group_options_keep_the_output_flag_and_show_secrets() {
     // Assert
     assert_eq!(options.format, Format::Tsv);
     assert!(options.show_secrets);
+}
+
+#[test]
+fn test_config_group_options_color_never_disables_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Never),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let options = group_options(&global);
+
+    // Assert
+    assert!(!options.human.color);
+    assert_eq!(options.human.palette, Palette::default());
+}
+
+#[test]
+fn test_config_group_options_color_always_enables_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let options = group_options(&global);
+
+    // Assert
+    assert!(options.human.color);
+    assert_eq!(options.human.palette, Palette::default());
 }
 
 #[test]
@@ -1638,4 +1672,112 @@ async fn test_config_set_completes_the_required_keys() -> Result<(), Box<dyn std
     let loaded = crate::config::load_config(&path)?;
     assert_eq!(loaded.modem.password.expose(), "fixture-input");
     Ok(())
+}
+
+#[test]
+fn test_config_list_color_always_styles_keys_with_configured_color()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join("sagemcom").join(template::FILE_NAME);
+    let mut config = sample_config(dir.path());
+    config.output.colors.key = ColorName::Red;
+    save::write_atomic(&path, template::render(&config).as_bytes())?;
+    let global = GlobalArgs {
+        config: Some(path),
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let output = run_list(&global, &env_with([]))?;
+
+    // Assert
+    assert!(
+        output
+            .text
+            .contains("\x1b[31mmodem.host\x1b[0m = 192.0.2.1")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_config_list_human_route_keeps_plain_text_without_ansi()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = dir.path().join("sagemcom").join(template::FILE_NAME);
+    let config = sample_config(dir.path());
+    save::write_atomic(&path, template::render(&config).as_bytes())?;
+    let global = GlobalArgs {
+        config: Some(path),
+        output: Some(Format::Human),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let output = run_list(&global, &env_with([]))?;
+
+    // Assert
+    assert!(output.text.contains("modem.host = 192.0.2.1"));
+    assert!(!output.text.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_config_get_color_always_styles_number_value() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_sample(dir.path())?;
+    let global = GlobalArgs {
+        config: Some(path),
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let output = run_get(&global, "daemon.interval_secs", &env_with([]))?;
+
+    // Assert
+    assert_eq!(output.text, "\x1b[93m60\x1b[0m\n");
+    Ok(())
+}
+
+#[test]
+fn test_config_get_human_route_keeps_plain_scalar() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let dir = tempfile::TempDir::new()?;
+    let path = write_sample(dir.path())?;
+    let global = GlobalArgs {
+        config: Some(path),
+        output: Some(Format::Human),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let output = run_get(&global, "daemon.interval_secs", &env_with([]))?;
+
+    // Assert
+    assert_eq!(output.text, "60\n");
+    Ok(())
+}
+
+#[test]
+fn test_config_doctor_color_always_styles_fail_line() {
+    // Arrange
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let path = dir.path().join(template::FILE_NAME);
+    let global = GlobalArgs {
+        config: Some(path),
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let output = run_doctor(&global, &env_with([]), &|_socket| true).expect("doctor runs");
+
+    // Assert
+    assert!(output.text.contains("\x1b[96mconfig doctor:"));
+    assert!(output.text.contains("\x1b[91mFAIL config file"));
+    assert_eq!(output.exit_code, 8);
 }

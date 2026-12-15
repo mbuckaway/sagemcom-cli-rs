@@ -760,7 +760,8 @@ sudo installer -pkg "$mount/sagemcom-${VERSION}.pkg" -target /
 Then, in a temporary `HOME`:
 
 - `sagemcom config init` writes `~/.config/sagemcom/config.toml`, mode 0600, with the three required
-  keys empty.
+  keys empty and the `[output]` defaults (`format = "human"`, `color = "auto"`, the twelve
+  `[output.colors]` roles from §7.1).
 - `sagemcom config init` again **without** `--force` exits non-zero (the negative case: the tool
   refuses to overwrite operator state).
 - `sagemcom config doctor` on the fresh file exits 8 and names `modem.host`; after
@@ -897,6 +898,15 @@ explicit override — the data-resolution rule in `rules/porting-python-to-rust.
 
 No package ships a conffile in `/etc`; no package installs a system-wide launchd job or system unit.
 The 24/7 root service is a documented opt-in (`ARCHITECTURE.md` §8.4), not the default.
+
+The packaged `config.toml.example` and the `sagemcom config init` template carry the `[output]`
+defaults: `format = "human"` (`human`, `json`, `pretty`, `jsonl`, `tsv` or `raw`), `color = "auto"`
+(`auto`, `always` or `never`), and the twelve `[output.colors]` roles (`heading = "brightcyan"`,
+`key = "brightblue"`, `string = "default"`, `number = "brightyellow"`,
+`boolean_true = "brightgreen"`, `boolean_false = "brightred"`, `null = "grey"`,
+`info = "brightcyan"`, `ok = "brightgreen"`, `warn = "brightyellow"`, `error = "brightred"`,
+`muted = "grey"`). `--output` and `--color` override them for one run; no environment variable sets
+them.
 
 ### 7.2 LaunchAgent (macOS)
 

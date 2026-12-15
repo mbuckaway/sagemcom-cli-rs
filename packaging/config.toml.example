@@ -28,8 +28,37 @@ saltrouter_compat = false
 
 # Command output settings.
 [output]
-# Output format: json, pretty, jsonl, tsv or raw.
-format = "json"
+# Output format: human, json, pretty, jsonl, tsv or raw.
+format = "human"
+# Color mode: auto, always or never.
+color = "auto"
+
+# Output colors: ANSI color names, or default for no color.
+[output.colors]
+# Section titles and table headers.
+heading = "brightcyan"
+# Object keys and field labels.
+key = "brightblue"
+# String values.
+string = "default"
+# Numeric values.
+number = "brightyellow"
+# True values and on/active indicators.
+boolean_true = "brightgreen"
+# False values and off/inactive indicators.
+boolean_false = "brightred"
+# Null and absent values.
+null = "grey"
+# Informational status lines.
+info = "brightcyan"
+# Success results, ok checks and write confirmations.
+ok = "brightgreen"
+# Warning lines on stderr.
+warn = "brightyellow"
+# Error lines on stderr and failed states.
+error = "brightred"
+# Secondary text, (none) markers and hints.
+muted = "grey"
 
 # Daemon cycle and reboot settings.
 [daemon]

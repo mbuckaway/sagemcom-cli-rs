@@ -56,8 +56,16 @@ const POOL_XPATH: &str = r#"Device/DHCPv4/Server/Pools/Pool[Alias="DEFAULT_POOL"
 const DHCP_ENABLE_XPATH: &str = "Device/DHCPv4/Server/Enable";
 /// Set the DNS container xpath (`cli.py:1339`).
 const DNS_XPATH: &str = "Device/DNS";
+/// Set the DNS forwarding entry container xpath.
+const DNS_FORWARDINGS_XPATH: &str = "Device/DNS/Relay/Forwardings/Forwarding";
+/// Set the maximum length of the forwarding server leaf.
+const FORWARD_SERVER_MAX_LEN: usize = 45;
 /// Set the time container xpath (`cli.py:1445`).
 const TIME_XPATH: &str = "Device/Time";
+/// Set the first valid NTP server number.
+const NTP_SERVER_MIN: u32 = 1;
+/// Set the last valid NTP server number.
+const NTP_SERVER_MAX: u32 = 5;
 /// Set the voice services xpath (`cli.py:1452`).
 const VOICE_XPATH: &str = "Device/Services/VoiceServices";
 /// Set the USB container xpath (`cli.py:1471`).
@@ -74,6 +82,30 @@ const WIFI_APS_XPATH: &str = "Device/WiFi/AccessPoints";
 const WIFI_RADIOS_XPATH: &str = "Device/WiFi/Radios";
 /// Set the last neighbor-scan payload xpath (`cli.py:866`).
 const WIFI_NEIGHBORS_XPATH: &str = "Device/WiFi/NeighboringWiFiDiagnostic";
+/// Set the band-steering container xpath.
+const BAND_STEERING_XPATH: &str = "Device/WiFi/BandSteering";
+/// Set the accepted guard-interval wire values.
+const GUARD_INTERVALS: [&str; 9] = [
+    "400NSEC",
+    "800NSEC",
+    "1XLTF_0_8US",
+    "1XLTF_1_6US",
+    "2XLTF_0_8US",
+    "2XLTF_1_6US",
+    "4XLTF_0_8US",
+    "4XLTF_3_2US",
+    "AUTO",
+];
+/// Set the accepted preamble wire values.
+const PREAMBLE_TYPES: [&str; 3] = ["SHORT", "LONG", "AUTO"];
+/// Map each extension-channel CLI name to its wire value.
+const EXTENSION_CHANNELS: [(&str, &str); 3] = [
+    ("auto", "AUTO"),
+    ("above", "ABOVECONTROLCHANNEL"),
+    ("below", "BELOWCONTROLCHANNEL"),
+];
+/// Set the accepted MAC-filtering modes.
+const MAC_FILTER_MODES: [&str; 3] = ["DISABLED", "BLACKLIST", "WHITELIST"];
 /// Set the NAT port-mapping container xpath (`cli.py:1120`).
 const PORT_MAPPINGS_XPATH: &str = "Device/NAT/PortMappings";
 /// Set the DMZ port-mapping xpath (`cli.py:1234`).
@@ -461,6 +493,31 @@ pub(crate) async fn run_dns(context: &RunContext<'_>) -> Result<RunOutput, CliEr
     session.render(context, &row)
 }
 
+/// Run `dns set [OPTIONS]`.
+///
+/// `--forward-remove` sends `deleteChild`, so the write gate asks for `--yes`
+/// unless the run previews with `--dry-run`.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, confirmation, write or pipeline
+/// error.
+pub(crate) async fn run_dns_set(
+    context: &RunContext<'_>,
+    options: &DnsSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = dns_set_actions(options)?;
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "dns set"),
+    )
+    .await
+}
+
 /// Run `time` (`cli.py:1443-1449`).
 ///
 /// # Errors
@@ -471,6 +528,27 @@ pub(crate) async fn run_time(context: &RunContext<'_>) -> Result<RunOutput, CliE
     let time = session.read_wire_one(TIME_XPATH).await?;
     let row = Value::Object(scalars(&time));
     session.render(context, &row)
+}
+
+/// Run `time set [OPTIONS]`.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_time_set(
+    context: &RunContext<'_>,
+    options: &TimeSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = time_set_actions(options)?;
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "time set"),
+    )
+    .await
 }
 
 /// Run `voice` (`cli.py:1450-1468`).
@@ -1014,12 +1092,15 @@ fn dns_row(dns: &Value) -> Value {
         .and_then(Value::as_array)
         .map(|servers| servers.iter().map(dns_server_row).collect::<Vec<Value>>())
         .unwrap_or_default();
+    let relay_object = dns.get("Relay").and_then(Value::as_object);
     let relay = dns.get("Relay").map_or_else(Map::new, scalars);
+    let forwardings = dns_forwardings_rows(relay_object);
     json!({
         "hostnames": field_value(client, "HostName"),
         "local_domains": field_value(client, "LocalDomains"),
         "servers": servers,
         "relay": Value::Object(relay),
+        "forwardings": forwardings,
     })
 }
 
@@ -1033,6 +1114,46 @@ fn dns_server_row(server: &Value) -> Value {
         "DNSServer": field_value(server, "DNSServer"),
         "Type": field_value(server, "Type"),
     })
+}
+
+/// Project the DNS relay forwardings as `{uid, server, enable}` rows.
+fn dns_forwardings_rows(relay: Option<&Map<String, Value>>) -> Vec<Value> {
+    let Some(forwardings) = field(relay, "Forwardings") else {
+        return Vec::new();
+    };
+    dns_forwarding_entries(forwardings)
+        .into_iter()
+        .map(dns_forwarding_row)
+        .collect()
+}
+
+/// Return the forwarding entry values of one `Forwardings` node.
+fn dns_forwarding_entries(forwardings: &Value) -> Vec<&Value> {
+    match forwardings {
+        Value::Object(object) => match object.get("Forwarding") {
+            Some(entry) => list(Some(entry)),
+            None if object.is_empty() => Vec::new(),
+            None => list(Some(forwardings)),
+        },
+        other => list(Some(other)),
+    }
+}
+
+/// Project one forwarding entry, accepting the wire and decamelized keys.
+fn dns_forwarding_row(entry: &Value) -> Value {
+    let entry = entry.as_object();
+    json!({
+        "uid": first_field_value(entry, &["uid", "Uid"]),
+        "server": first_field_value(entry, &["dns_server", "DNSServer"]),
+        "enable": first_field_value(entry, &["enable", "Enable"]),
+    })
+}
+
+/// Return the first present field among several wire spellings.
+fn first_field_value(object: Option<&Map<String, Value>>, keys: &[&str]) -> Value {
+    keys.iter()
+        .find_map(|key| field(object, key).cloned())
+        .unwrap_or(Value::Null)
 }
 
 /// Project the voice services (`cli.py:1454-1466`).
@@ -1317,6 +1438,65 @@ pub(crate) async fn run_wifi_radios(context: &RunContext<'_>) -> Result<RunOutpu
     let radios = session.read_wire_one(WIFI_RADIOS_XPATH).await?;
     let rows = Value::Array(wifi_radio_rows(&radios));
     session.render(context, &rows)
+}
+
+/// Run `wifi steering show`.
+///
+/// `status` is runtime state and can lag `enable` until the Wi-Fi stack
+/// reloads. The command never reboots the modem to force the status.
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_steering_show(
+    context: &RunContext<'_>,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let steering = session.read_wire_one(BAND_STEERING_XPATH).await?;
+    let row = band_steering_row(&steering);
+    session.render(context, &row)
+}
+
+/// Resolve one Wi-Fi identifier to its access-point alias.
+///
+/// # Errors
+///
+/// Return the read, not-found or protocol error.
+async fn resolve_ap_alias(session: &mut Session, ident: &str) -> Result<String, CliError> {
+    let rows = wifi_rows(&wifi_read(session).await?);
+    let row = resolve_wifi(ident, &rows)?;
+    Ok(wifi_identity(&row, "ap", "access-point alias")?.to_owned())
+}
+
+/// Run `wifi mac-filter show AP`.
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, not-found or pipeline error.
+pub(crate) async fn run_wifi_mac_filter_show(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let ap = resolve_ap_alias(&mut session, ident).await?;
+    let wire = session.read_wire_one(&ap_xpath(&ap)).await?;
+    let row = mac_filter_row(&wire);
+    session.render(context, &row)
+}
+
+/// Run `wifi radio-advanced RADIO`.
+///
+/// # Errors
+///
+/// Return the client-build, login, read or pipeline error.
+pub(crate) async fn run_wifi_radio_advanced(
+    context: &RunContext<'_>,
+    radio: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let wire = session.read_wire_one(&radio_xpath(radio)).await?;
+    let row = radio_advanced_row(&wire);
+    session.render(context, &row)
 }
 
 /// Run `wifi clients [-a]` (`cli.py:816-849`).
@@ -2306,12 +2486,13 @@ const MISSING_ACTION_DESCRIPTION: &str = "action failed without a description";
 /// root-global flags, because clap marks them global on every leaf. The check
 /// reads the clap id, so a leaf option that reuses a global long name, such as
 /// `wifi set --password`, still appears in the row.
-const INHERITED_OPTIONS: [&str; 12] = [
+const INHERITED_OPTIONS: [&str; 13] = [
     "host",
     "user",
     "password",
     "config",
     "output",
+    "color",
     "fields",
     "where_",
     "limit",
@@ -2592,17 +2773,22 @@ pub(crate) fn run_commands(context: &RunContext<'_>) -> Result<RunOutput, CliErr
 }
 
 /// Walk one command node and return one row per leaf.
+///
+/// A command whose subcommand is optional, such as `time` and `dns`, also
+/// yields its own row, so the read form stays visible beside its `set` leaf.
 fn command_rows_in(command: &clap::Command, prefix: &str) -> Vec<Value> {
     if command.get_subcommands().next().is_none() {
         return vec![command_row(command, prefix)];
     }
-    command
-        .get_subcommands()
-        .flat_map(|child| {
-            let name = format!("{prefix} {}", child.get_name()).trim().to_owned();
-            command_rows_in(child, &name)
-        })
-        .collect()
+    let mut rows = Vec::new();
+    if !prefix.is_empty() && !command.is_subcommand_required_set() {
+        rows.push(command_row(command, prefix));
+    }
+    rows.extend(command.get_subcommands().flat_map(|child| {
+        let name = format!("{prefix} {}", child.get_name()).trim().to_owned();
+        command_rows_in(child, &name)
+    }));
+    rows
 }
 
 /// Build one leaf row with its arguments, options and first help line.
@@ -3245,6 +3431,12 @@ pub(crate) struct WifiSetOptions {
     pub(crate) isolation: Option<bool>,
     /// Set whether WPS is allowed.
     pub(crate) wps: Option<bool>,
+    /// Set WMM on the access point.
+    pub(crate) wmm: Option<bool>,
+    /// Set U-APSD on the access point.
+    pub(crate) uapsd: Option<bool>,
+    /// Set direct multicast on the access point.
+    pub(crate) direct_multicast: Option<bool>,
 }
 
 /// Hold the optional parameters of `wifi radio-set` (`cli.py:788-813`).
@@ -3258,6 +3450,121 @@ pub(crate) struct WifiRadioSetOptions {
     pub(crate) enable: Option<bool>,
     /// Set the transmit power percent.
     pub(crate) power: Option<i64>,
+    /// Set the auto-channel refresh period.
+    pub(crate) auto_channel_refresh: Option<String>,
+    /// Set the extension channel.
+    pub(crate) extension_channel: Option<String>,
+    /// Set the guard interval.
+    pub(crate) guard_interval: Option<String>,
+    /// Set the beacon period.
+    pub(crate) beacon_period: Option<String>,
+    /// Set the DTIM period.
+    pub(crate) dtim_period: Option<String>,
+    /// Set the fragmentation threshold.
+    pub(crate) frag_threshold: Option<String>,
+    /// Set the RTS threshold.
+    pub(crate) rts_threshold: Option<String>,
+    /// Set the retry limit.
+    pub(crate) retry_limit: Option<String>,
+    /// Set the long retry limit.
+    pub(crate) long_retry_limit: Option<String>,
+    /// Set the preamble type.
+    pub(crate) preamble: Option<String>,
+    /// Set packet aggregation.
+    pub(crate) packet_aggregation: Option<bool>,
+    /// Set the MCS index.
+    pub(crate) mcs: Option<String>,
+}
+
+/// Hold the optional parameters of `wifi steering set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WifiSteeringOptions {
+    /// Set the band-steering enable state.
+    pub(crate) enable: Option<bool>,
+    /// Set the BSD scheme number.
+    pub(crate) bsd_scheme: Option<String>,
+    /// Set BSS transition.
+    pub(crate) bss_transition: Option<bool>,
+    /// Set legacy band steering.
+    pub(crate) legacy_band_steering: Option<bool>,
+    /// Set the bounce window time.
+    pub(crate) bounce_window: Option<String>,
+    /// Set the bounce count.
+    pub(crate) bounce_counts: Option<String>,
+    /// Set the bounce dwell time.
+    pub(crate) bounce_dwell: Option<String>,
+    /// Set the PHY rate.
+    pub(crate) phy_rate: Option<String>,
+    /// Set the slowest-link airtime.
+    pub(crate) slowest_link_airtime: Option<String>,
+    /// Set the message-level debug flag.
+    pub(crate) debug: Option<bool>,
+}
+
+/// Hold the optional parameters of `wifi mac-filter set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MacFilterOptions {
+    /// Set the MAC-filtering mode.
+    pub(crate) mode: Option<String>,
+    /// Set the MAC addresses to add.
+    pub(crate) add: Vec<String>,
+    /// Set the MAC addresses to remove.
+    pub(crate) remove: Vec<String>,
+    /// Clear the whole address list.
+    pub(crate) clear: bool,
+}
+
+impl MacFilterOptions {
+    /// Return whether no change option was supplied.
+    fn is_empty(&self) -> bool {
+        self.mode.is_none() && self.add.is_empty() && self.remove.is_empty() && !self.clear
+    }
+
+    /// Return whether a list change was requested.
+    fn has_list_change(&self) -> bool {
+        self.clear || !self.add.is_empty() || !self.remove.is_empty()
+    }
+}
+
+/// Hold the optional parameters of `firewall set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FirewallSetOptions {
+    /// Set port-scan detection.
+    pub(crate) port_scan_detection: Option<bool>,
+    /// Set fragmented-packet blocking.
+    pub(crate) block_fragmented: Option<bool>,
+}
+
+/// Hold the optional parameters of `time set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TimeSetOptions {
+    /// Set the NTP enable state.
+    pub(crate) enable: Option<bool>,
+    /// Hold the flat `NUMBER HOST` pairs of every `--server` option.
+    pub(crate) servers: Vec<String>,
+    /// Set the POSIX time zone.
+    pub(crate) timezone: Option<String>,
+    /// Set the sync interval.
+    pub(crate) sync_interval: Option<String>,
+}
+
+/// Hold the optional parameters of `dns set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DnsSetOptions {
+    /// Set the DNS relay enable state.
+    pub(crate) relay_enable: Option<bool>,
+    /// Set the DNS client enable state.
+    pub(crate) client_enable: Option<bool>,
+    /// Set the relay cache size.
+    pub(crate) cache_size: Option<String>,
+    /// Set the forwarding uid to change.
+    pub(crate) forward_uid: Option<String>,
+    /// Set the forwarding server address.
+    pub(crate) forward_server: Option<String>,
+    /// Set the forwarding enable state.
+    pub(crate) forward_enable: Option<bool>,
+    /// Set the forwarding uid to delete.
+    pub(crate) forward_remove: Option<String>,
 }
 
 /// Hold the optional parameters of `dhcp set` (`cli.py:1085-1110`).
@@ -3352,6 +3659,14 @@ fn quote_predicate(value: &str) -> String {
 fn host_uid(host: &Device) -> Result<i64, CliError> {
     host.uid
         .ok_or_else(|| CliError::Api(ApiError::Protocol("host has no uid".to_owned())))
+}
+
+/// Build one host-leaf `setValue` action from the resolved uid.
+fn host_leaf_action(uid: i64, leaf: &str, value: Value) -> Action {
+    Action::set_value(
+        &format!(r#"Device/Hosts/Hosts/Host[@uid="{uid}"]/{leaf}"#),
+        value,
+    )
 }
 
 /// Return the IPv4 address of one resolved host.
@@ -3531,7 +3846,7 @@ fn wifi_security_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
     actions
 }
 
-/// Build the hidden, isolation and WPS actions of `wifi set`
+/// Build the hidden, isolation, WPS and AP-extra actions of `wifi set`
 /// (`cli.py:754-759`).
 fn wifi_feature_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -3553,7 +3868,142 @@ fn wifi_feature_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
             Value::Bool(value),
         ));
     }
+    push_bool_action(&mut actions, &format!("{ap}/WMMEnable"), options.wmm);
+    push_bool_action(&mut actions, &format!("{ap}/UAPSDEnable"), options.uapsd);
+    push_bool_action(
+        &mut actions,
+        &format!("{ap}/DirectMulticast"),
+        options.direct_multicast,
+    );
     actions
+}
+
+/// Return the access-point xpath for one alias.
+fn ap_xpath(ap_alias: &str) -> String {
+    format!(
+        "Device/WiFi/AccessPoints/AccessPoint[Alias={}]",
+        quote_predicate(ap_alias)
+    )
+}
+
+/// Return the radio xpath for one alias.
+fn radio_xpath(radio: &str) -> String {
+    format!("Device/WiFi/Radios/Radio[Alias={}]", quote_predicate(radio))
+}
+
+/// Append one boolean `setValue` action when the option is present.
+fn push_bool_action(actions: &mut Vec<Action>, xpath: &str, value: Option<bool>) {
+    if let Some(value) = value {
+        actions.push(Action::set_value(xpath, Value::Bool(value)));
+    }
+}
+
+/// Parse one unsigned integer option.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not a `u32`.
+fn parse_uint(raw: &str) -> Result<u32, CliError> {
+    raw.trim()
+        .parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("not an unsigned integer: {raw}")))
+}
+
+/// Parse one signed integer option.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not an `i32`.
+fn parse_int(raw: &str) -> Result<i32, CliError> {
+    raw.trim()
+        .parse::<i32>()
+        .map_err(|_| CliError::Usage(format!("not an integer: {raw}")))
+}
+
+/// Append one unsigned-integer `setValue` action when the option is present.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not a `u32`.
+fn push_uint_action(
+    actions: &mut Vec<Action>,
+    xpath: &str,
+    raw: Option<&str>,
+) -> Result<(), CliError> {
+    if let Some(raw) = raw {
+        actions.push(Action::set_value(xpath, Value::from(parse_uint(raw)?)));
+    }
+    Ok(())
+}
+
+/// Map one extension-channel option to its wire value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the value is not `auto`, `above` or `below`.
+fn extension_channel_value(raw: &str) -> Result<&'static str, CliError> {
+    let lower = raw.to_ascii_lowercase();
+    EXTENSION_CHANNELS
+        .iter()
+        .copied()
+        .find(|(name, _)| *name == lower.as_str())
+        .map(|(_, wire)| wire)
+        .ok_or_else(|| CliError::Usage(format!("invalid extension channel: {raw}")))
+}
+
+/// Map one guard-interval option to its wire value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the value is not a guard-interval enum.
+fn guard_interval_value(raw: &str) -> Result<&'static str, CliError> {
+    let upper = raw.to_ascii_uppercase();
+    GUARD_INTERVALS
+        .iter()
+        .copied()
+        .find(|value| *value == upper.as_str())
+        .ok_or_else(|| CliError::Usage(format!("invalid guard interval: {raw}")))
+}
+
+/// Map one preamble option to its wire value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the value is not `short`, `long` or `auto`.
+fn preamble_value(raw: &str) -> Result<&'static str, CliError> {
+    let upper = raw.to_ascii_uppercase();
+    PREAMBLE_TYPES
+        .iter()
+        .copied()
+        .find(|value| *value == upper.as_str())
+        .ok_or_else(|| CliError::Usage(format!("invalid preamble type: {raw}")))
+}
+
+/// Map one MAC-filtering mode option to its wire value.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the value is not a MAC-filtering mode.
+fn mac_filter_mode(raw: &str) -> Result<&'static str, CliError> {
+    let upper = raw.to_ascii_uppercase();
+    MAC_FILTER_MODES
+        .iter()
+        .copied()
+        .find(|mode| *mode == upper.as_str())
+        .ok_or_else(|| CliError::Usage(format!("invalid MAC filter mode: {raw}")))
+}
+
+/// Normalize one MAC address to lower-case colon form.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not a six-octet MAC address.
+fn normalize_mac(raw: &str) -> Result<String, CliError> {
+    let trimmed = raw.trim();
+    if !mac_like(trimmed) {
+        return Err(CliError::Usage(format!("not a MAC address: {raw}")));
+    }
+    Ok(trimmed.to_ascii_lowercase().replace('-', ":"))
 }
 
 /// Build the `wifi radio-set` actions (`cli.py:798-812`).
@@ -3561,9 +4011,25 @@ fn wifi_feature_actions(ap: &str, options: &WifiSetOptions) -> Vec<Action> {
 /// # Errors
 ///
 /// Return [`CliError::Usage`] when `--channel` is neither `auto` nor an
-/// integer.
+/// integer, or a new option fails validation.
 fn radio_set_actions(radio: &str, options: &WifiRadioSetOptions) -> Result<Vec<Action>, CliError> {
-    let xpath = format!("Device/WiFi/Radios/Radio[Alias={}]", quote_predicate(radio));
+    let xpath = radio_xpath(radio);
+    let mut actions = radio_basic_actions(&xpath, options)?;
+    actions.extend(radio_advanced_head_actions(&xpath, options)?);
+    actions.extend(radio_advanced_tail_actions(&xpath, options)?);
+    Ok(actions)
+}
+
+/// Build the oracle radio-set actions (`cli.py:798-812`).
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when `--channel` is neither `auto` nor an
+/// integer.
+fn radio_basic_actions(
+    xpath: &str,
+    options: &WifiRadioSetOptions,
+) -> Result<Vec<Action>, CliError> {
     let mut actions = Vec::new();
     if let Some(channel) = options.channel.as_deref() {
         if channel.to_lowercase() == "auto" {
@@ -3588,12 +4054,7 @@ fn radio_set_actions(radio: &str, options: &WifiRadioSetOptions) -> Result<Vec<A
             Value::String(bandwidth.to_uppercase()),
         ));
     }
-    if let Some(enable) = options.enable {
-        actions.push(Action::set_value(
-            &format!("{xpath}/Enable"),
-            Value::Bool(enable),
-        ));
-    }
+    push_bool_action(&mut actions, &format!("{xpath}/Enable"), options.enable);
     if let Some(power) = options.power {
         actions.push(Action::set_value(
             &format!("{xpath}/TransmitPower"),
@@ -3601,6 +4062,512 @@ fn radio_set_actions(radio: &str, options: &WifiRadioSetOptions) -> Result<Vec<A
         ));
     }
     Ok(actions)
+}
+
+/// Build the leading advanced radio-set actions.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a numeric or enum option is invalid.
+fn radio_advanced_head_actions(
+    xpath: &str,
+    options: &WifiRadioSetOptions,
+) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/AutoChannelRefreshPeriod"),
+        options.auto_channel_refresh.as_deref(),
+    )?;
+    if let Some(raw) = options.extension_channel.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{xpath}/ExtensionChannel"),
+            Value::String(extension_channel_value(raw)?.to_owned()),
+        ));
+    }
+    if let Some(raw) = options.guard_interval.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{xpath}/GuardInterval"),
+            Value::String(guard_interval_value(raw)?.to_owned()),
+        ));
+    }
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/BeaconPeriod"),
+        options.beacon_period.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/DTIMPeriod"),
+        options.dtim_period.as_deref(),
+    )?;
+    Ok(actions)
+}
+
+/// Build the trailing advanced radio-set actions.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a numeric or enum option is invalid.
+fn radio_advanced_tail_actions(
+    xpath: &str,
+    options: &WifiRadioSetOptions,
+) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/FragmentationThreshold"),
+        options.frag_threshold.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/RTSThreshold"),
+        options.rts_threshold.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/RetryLimit"),
+        options.retry_limit.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{xpath}/LongRetryLimit"),
+        options.long_retry_limit.as_deref(),
+    )?;
+    if let Some(raw) = options.preamble.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{xpath}/PreambleType"),
+            Value::String(preamble_value(raw)?.to_owned()),
+        ));
+    }
+    push_bool_action(
+        &mut actions,
+        &format!("{xpath}/PacketAggregationEnable"),
+        options.packet_aggregation,
+    );
+    if let Some(raw) = options.mcs.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{xpath}/MCS"),
+            Value::from(parse_int(raw)?),
+        ));
+    }
+    Ok(actions)
+}
+
+/// Project the band-steering wire object into the CLI row.
+fn band_steering_row(steering: &Value) -> Value {
+    let root = steering.as_object();
+    let bsd = field(root, "BsdParameters").and_then(Value::as_object);
+    let bounce = field(bsd, "BounceDetection").and_then(Value::as_object);
+    json!({
+        "enable": field_value(root, "Enable"),
+        "status": field_value(root, "Status"),
+        "bsd_scheme": field_value(bsd, "BsdScheme"),
+        "bss_transition": field_value(bsd, "BSSTransition"),
+        "legacy_band_steering": field_value(bsd, "LegacyBandSteering"),
+        "bounce_detection": {
+            "window_time": field_value(bounce, "WindowTime"),
+            "counts": field_value(bounce, "Counts"),
+            "dwell_time": field_value(bounce, "DwellTime"),
+        },
+        "phy_rate": field_value(bsd, "PhyRate"),
+        "airtime_slowest_link": field_value(bsd, "AirtimeSlowestLink"),
+        "message_level_debug": field_value(bsd, "MessageLevelDebug"),
+    })
+}
+
+/// Build the `wifi steering set` actions in flag order.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a numeric option is not a `u32`.
+fn band_steering_set_actions(options: &WifiSteeringOptions) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    let bsd = format!("{BAND_STEERING_XPATH}/BsdParameters");
+    push_bool_action(
+        &mut actions,
+        &format!("{BAND_STEERING_XPATH}/Enable"),
+        options.enable,
+    );
+    actions.extend(band_steering_bsd_actions(&bsd, options)?);
+    actions.extend(band_steering_rate_actions(&bsd, options)?);
+    Ok(actions)
+}
+
+/// Build the BSD and bounce-detection actions of `wifi steering set`.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a numeric option is not a `u32`.
+fn band_steering_bsd_actions(
+    bsd: &str,
+    options: &WifiSteeringOptions,
+) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_uint_action(
+        &mut actions,
+        &format!("{bsd}/BsdScheme"),
+        options.bsd_scheme.as_deref(),
+    )?;
+    push_bool_action(
+        &mut actions,
+        &format!("{bsd}/BSSTransition"),
+        options.bss_transition,
+    );
+    push_bool_action(
+        &mut actions,
+        &format!("{bsd}/LegacyBandSteering"),
+        options.legacy_band_steering,
+    );
+    let bounce = format!("{bsd}/BounceDetection");
+    push_uint_action(
+        &mut actions,
+        &format!("{bounce}/WindowTime"),
+        options.bounce_window.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{bounce}/Counts"),
+        options.bounce_counts.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{bounce}/DwellTime"),
+        options.bounce_dwell.as_deref(),
+    )?;
+    Ok(actions)
+}
+
+/// Build the rate and debug actions of `wifi steering set`.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a numeric option is not a `u32`.
+fn band_steering_rate_actions(
+    bsd: &str,
+    options: &WifiSteeringOptions,
+) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_uint_action(
+        &mut actions,
+        &format!("{bsd}/PhyRate"),
+        options.phy_rate.as_deref(),
+    )?;
+    push_uint_action(
+        &mut actions,
+        &format!("{bsd}/AirtimeSlowestLink"),
+        options.slowest_link_airtime.as_deref(),
+    )?;
+    push_bool_action(
+        &mut actions,
+        &format!("{bsd}/MessageLevelDebug"),
+        options.debug,
+    );
+    Ok(actions)
+}
+
+/// Project the MAC-filtering fields of one access-point wire object.
+fn mac_filter_row(ap: &Value) -> Value {
+    let filtering = ap
+        .as_object()
+        .and_then(|object| object.get("MACFiltering"))
+        .and_then(Value::as_object);
+    let addresses = field(filtering, "MACAddresses")
+        .filter(|value| value.is_array())
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    json!({
+        "mode": field_value(filtering, "Mode"),
+        "mac_addresses": addresses,
+    })
+}
+
+/// Return the current MAC address list of one access-point wire object.
+fn mac_filter_current_addresses(ap: &Value) -> Vec<String> {
+    let filtering = ap
+        .as_object()
+        .and_then(|object| object.get("MACFiltering"))
+        .and_then(Value::as_object);
+    list(field(filtering, "MACAddresses"))
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Apply the MAC-filtering list options to the current list.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when an added or removed MAC is invalid.
+fn mac_filter_apply(
+    current: &[String],
+    options: &MacFilterOptions,
+) -> Result<Vec<String>, CliError> {
+    let mut addresses: Vec<String> = if options.clear {
+        Vec::new()
+    } else {
+        current.iter().map(|mac| mac_norm(mac)).collect()
+    };
+    for raw in &options.add {
+        let mac = normalize_mac(raw)?;
+        if !addresses.contains(&mac) {
+            addresses.push(mac);
+        }
+    }
+    for raw in &options.remove {
+        let mac = normalize_mac(raw)?;
+        addresses.retain(|existing| existing != &mac);
+    }
+    Ok(addresses)
+}
+
+/// Build the `wifi mac-filter set` actions in mode-then-list order.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the mode or a MAC address is invalid.
+fn mac_filter_actions(
+    ap_alias: &str,
+    current: &[String],
+    options: &MacFilterOptions,
+) -> Result<Vec<Action>, CliError> {
+    let xpath = ap_xpath(ap_alias);
+    let mut actions = Vec::new();
+    if let Some(mode) = &options.mode {
+        actions.push(Action::set_value(
+            &format!("{xpath}/MACFiltering/Mode"),
+            Value::String(mac_filter_mode(mode)?.to_owned()),
+        ));
+    }
+    if options.has_list_change() {
+        let addresses = mac_filter_apply(current, options)?;
+        actions.push(Action::set_value(
+            &format!("{xpath}/MACFiltering/MACAddresses"),
+            Value::Array(addresses.into_iter().map(Value::String).collect()),
+        ));
+    }
+    Ok(actions)
+}
+
+/// Project the advanced radio wire object into the CLI row.
+fn radio_advanced_row(radio: &Value) -> Value {
+    let radio = radio.as_object();
+    json!({
+        "auto_channel_refresh_period": field_value(radio, "AutoChannelRefreshPeriod"),
+        "extension_channel": field_value(radio, "ExtensionChannel"),
+        "guard_interval": field_value(radio, "GuardInterval"),
+        "beacon_period": field_value(radio, "BeaconPeriod"),
+        "dtim_period": field_value(radio, "DTIMPeriod"),
+        "fragmentation_threshold": field_value(radio, "FragmentationThreshold"),
+        "rts_threshold": field_value(radio, "RTSThreshold"),
+        "retry_limit": field_value(radio, "RetryLimit"),
+        "long_retry_limit": field_value(radio, "LongRetryLimit"),
+        "preamble_type": field_value(radio, "PreambleType"),
+        "packet_aggregation_enable": field_value(radio, "PacketAggregationEnable"),
+        "mcs": field_value(radio, "MCS"),
+    })
+}
+
+/// Build the `firewall set` actions in option order.
+fn firewall_set_actions(options: &FirewallSetOptions) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(value) = options.port_scan_detection {
+        actions.push(Action::set_value(
+            "Device/Firewall/PortScanDetection",
+            Value::Bool(value),
+        ));
+    }
+    if let Some(value) = options.block_fragmented {
+        actions.push(Action::set_value(
+            "Device/Firewall/BlockFragmentedIPPackets",
+            Value::Bool(value),
+        ));
+    }
+    actions
+}
+
+/// Build the `time set` actions in a fixed leaf order.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a server pair or number is invalid, or when
+/// the sync interval is not a `u32`.
+fn time_set_actions(options: &TimeSetOptions) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_bool_action(
+        &mut actions,
+        &format!("{TIME_XPATH}/Enable"),
+        options.enable,
+    );
+    actions.extend(ntp_server_actions(&options.servers)?);
+    if let Some(timezone) = options.timezone.as_deref() {
+        actions.push(Action::set_value(
+            &format!("{TIME_XPATH}/LocalTimeZone"),
+            Value::String(timezone.to_owned()),
+        ));
+    }
+    push_uint_action(
+        &mut actions,
+        &format!("{TIME_XPATH}/NTPSyncInterval"),
+        options.sync_interval.as_deref(),
+    )?;
+    Ok(actions)
+}
+
+/// Build the `NTPServer<N>` actions sorted by server number.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a pair is incomplete, the number is outside
+/// 1 to 5, the host is empty or a number repeats.
+fn ntp_server_actions(pairs: &[String]) -> Result<Vec<Action>, CliError> {
+    let mut servers = BTreeMap::new();
+    let (chunks, remainder) = pairs.as_chunks::<2>();
+    for [number, host] in chunks {
+        let number = parse_ntp_server_number(number)?;
+        let host = host.trim();
+        if host.is_empty() {
+            return Err(CliError::Usage(format!(
+                "NTP server {number} host is empty"
+            )));
+        }
+        if servers.insert(number, host.to_owned()).is_some() {
+            return Err(CliError::Usage(format!(
+                "duplicate NTP server number: {number}"
+            )));
+        }
+    }
+    if !remainder.is_empty() {
+        return Err(CliError::Usage("--server requires N HOST".to_owned()));
+    }
+    Ok(servers
+        .into_iter()
+        .map(|(number, host)| {
+            Action::set_value(
+                &format!("{TIME_XPATH}/NTPServer{number}"),
+                Value::String(host),
+            )
+        })
+        .collect())
+}
+
+/// Parse one NTP server number and check the 1 to 5 range.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is not a `u32` or is out of range.
+fn parse_ntp_server_number(raw: &str) -> Result<u32, CliError> {
+    let number = parse_uint(raw)?;
+    if !(NTP_SERVER_MIN..=NTP_SERVER_MAX).contains(&number) {
+        return Err(CliError::Usage(format!(
+            "NTP server number must be {NTP_SERVER_MIN} to {NTP_SERVER_MAX}: {raw}"
+        )));
+    }
+    Ok(number)
+}
+
+/// Build the `dns set` actions in a fixed leaf order.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when a cache size or forwarder value is invalid.
+fn dns_set_actions(options: &DnsSetOptions) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    push_bool_action(
+        &mut actions,
+        &format!("{DNS_XPATH}/Relay/Enable"),
+        options.relay_enable,
+    );
+    push_bool_action(
+        &mut actions,
+        &format!("{DNS_XPATH}/Client/Enable"),
+        options.client_enable,
+    );
+    push_uint_action(
+        &mut actions,
+        &format!("{DNS_XPATH}/Relay/CacheSize"),
+        options.cache_size.as_deref(),
+    )?;
+    actions.extend(dns_forwarding_set_actions(options)?);
+    actions.extend(dns_forward_remove_action(options)?);
+    Ok(actions)
+}
+
+/// Build the `DNSServer` and `Enable` actions of one forwarding entry.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the uid or server is empty or too long.
+fn dns_forwarding_set_actions(options: &DnsSetOptions) -> Result<Vec<Action>, CliError> {
+    let mut actions = Vec::new();
+    if options.forward_server.is_none() && options.forward_enable.is_none() {
+        return Ok(actions);
+    }
+    let Some(uid) = options.forward_uid.as_deref() else {
+        return Err(CliError::Usage(
+            "--forward-uid is required for forwarder changes".to_owned(),
+        ));
+    };
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return Err(CliError::Usage("forward uid is empty".to_owned()));
+    }
+    let xpath = dns_forwarding_xpath(uid);
+    if let Some(server) = options.forward_server.as_deref() {
+        let server = forward_server_value(server)?;
+        actions.push(Action::set_value(
+            &format!("{xpath}/DNSServer"),
+            Value::String(server.to_owned()),
+        ));
+    }
+    if let Some(enable) = options.forward_enable {
+        actions.push(Action::set_value(
+            &format!("{xpath}/Enable"),
+            Value::Bool(enable),
+        ));
+    }
+    Ok(actions)
+}
+
+/// Build the `deleteChild` action of `--forward-remove`.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the uid is empty.
+fn dns_forward_remove_action(options: &DnsSetOptions) -> Result<Vec<Action>, CliError> {
+    let Some(uid) = options.forward_remove.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return Err(CliError::Usage("forward remove uid is empty".to_owned()));
+    }
+    Ok(vec![Action::delete_child(&dns_forwarding_xpath(uid))])
+}
+
+/// Return the xpath of one forwarding entry.
+fn dns_forwarding_xpath(uid: &str) -> String {
+    format!("{DNS_FORWARDINGS_XPATH}[@uid={}]", quote_predicate(uid))
+}
+
+/// Validate one forwarding server value and return its trimmed text.
+///
+/// # Errors
+///
+/// Return [`CliError::Usage`] when the text is empty or longer than 45
+/// characters.
+fn forward_server_value(raw: &str) -> Result<&str, CliError> {
+    let server = raw.trim();
+    if server.is_empty() {
+        return Err(CliError::Usage("forwarding server is empty".to_owned()));
+    }
+    if server.chars().count() > FORWARD_SERVER_MAX_LEN {
+        return Err(CliError::Usage(format!(
+            "forwarding server is longer than {FORWARD_SERVER_MAX_LEN} characters"
+        )));
+    }
+    Ok(server)
 }
 
 /// Build the `dhcp set` actions in the oracle's order (`cli.py:1096-1108`).
@@ -3918,6 +4885,161 @@ pub(crate) async fn run_host_forget(
             context,
             actions,
             WriteGate::from_context(context, "host forget"),
+        )
+        .await
+}
+
+/// Resolve one host identifier to its uid.
+///
+/// # Errors
+///
+/// Return the read, not-found or protocol error.
+async fn resolve_host_uid(session: &mut Session, ident: &str) -> Result<i64, CliError> {
+    let hosts = read_hosts(session).await?;
+    host_uid(resolve_host(ident, &hosts)?)
+}
+
+/// Run `host block IDENT --hours N`.
+///
+/// Write `UnblockHoursCount = N` for the resolved host; the command makes no
+/// behavioral claim beyond the leaf name.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, read, resolve, write or pipeline
+/// error.
+pub(crate) async fn run_host_block(
+    context: &RunContext<'_>,
+    ident: &str,
+    hours: &str,
+) -> Result<RunOutput, CliError> {
+    let hours = parse_uint(hours)?;
+    let mut session = Session::open(context).await?;
+    let uid = resolve_host_uid(&mut session, ident).await?;
+    let action = host_leaf_action(uid, "UnblockHoursCount", Value::from(hours));
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, "host block"),
+        )
+        .await
+}
+
+/// Run `host unblock IDENT`.
+///
+/// Write `UnblockHoursCount = 0` for the resolved host.
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_host_unblock(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let uid = resolve_host_uid(&mut session, ident).await?;
+    let action = host_leaf_action(uid, "UnblockHoursCount", Value::from(0));
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, "host unblock"),
+        )
+        .await
+}
+
+/// Run `host hide IDENT`.
+///
+/// Write `Hidden = true` for the resolved host.
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_host_hide(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let uid = resolve_host_uid(&mut session, ident).await?;
+    let action = host_leaf_action(uid, "Hidden", Value::Bool(true));
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, "host hide"),
+        )
+        .await
+}
+
+/// Run `host unhide IDENT`.
+///
+/// Write `Hidden = false` for the resolved host.
+///
+/// # Errors
+///
+/// Return the client-build, login, read, resolve, write or pipeline error.
+pub(crate) async fn run_host_unhide(
+    context: &RunContext<'_>,
+    ident: &str,
+) -> Result<RunOutput, CliError> {
+    let mut session = Session::open(context).await?;
+    let uid = resolve_host_uid(&mut session, ident).await?;
+    let action = host_leaf_action(uid, "Hidden", Value::Bool(false));
+    session
+        .write_with(
+            context,
+            vec![action],
+            WriteGate::from_context(context, "host unhide"),
+        )
+        .await
+}
+
+/// Run `wifi steering set [OPTIONS]`.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_wifi_steering_set(
+    context: &RunContext<'_>,
+    options: &WifiSteeringOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = band_steering_set_actions(options)?;
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "wifi steering set"),
+    )
+    .await
+}
+
+/// Run `wifi mac-filter set AP [OPTIONS]`.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, read, resolve, write or pipeline
+/// error.
+pub(crate) async fn run_wifi_mac_filter_set(
+    context: &RunContext<'_>,
+    ident: &str,
+    options: &MacFilterOptions,
+) -> Result<RunOutput, CliError> {
+    if options.is_empty() {
+        return Err(nothing_to_change());
+    }
+    let mut session = Session::open(context).await?;
+    let ap = resolve_ap_alias(&mut session, ident).await?;
+    let wire = session.read_wire_one(&ap_xpath(&ap)).await?;
+    let current = mac_filter_current_addresses(&wire);
+    let actions = mac_filter_actions(&ap, &current, options)?;
+    session
+        .write_with(
+            context,
+            actions,
+            WriteGate::from_context(context, "wifi mac-filter set"),
         )
         .await
 }
@@ -4284,6 +5406,27 @@ pub(crate) async fn run_firewall_ping(
             WriteGate::from_context(context, "firewall ping"),
         )
         .await
+}
+
+/// Run `firewall set [OPTIONS]`.
+///
+/// # Errors
+///
+/// Return the usage, client-build, login, write or pipeline error.
+pub(crate) async fn run_firewall_set(
+    context: &RunContext<'_>,
+    options: &FirewallSetOptions,
+) -> Result<RunOutput, CliError> {
+    let actions = firewall_set_actions(options);
+    if actions.is_empty() {
+        return Err(nothing_to_change());
+    }
+    Session::write(
+        context,
+        actions,
+        WriteGate::from_context(context, "firewall set"),
+    )
+    .await
 }
 
 /// Run `ddns set [OPTIONS]` (`cli.py:1376-1402`).

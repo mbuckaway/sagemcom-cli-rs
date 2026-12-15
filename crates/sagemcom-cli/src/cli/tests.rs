@@ -7,19 +7,24 @@ use clap::Parser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, ValueEnum};
 use sagemcom_api::{ApiError, ApiMode, EncryptionMethod, SessionState, TransportError};
-use sagemcom_config::{Config, HiddenString, OutputFormat, Protocol};
+use sagemcom_config::{
+    ColorMode, ColorName, ColorsConfig, Config, HiddenString, OutputFormat, Protocol,
+};
 use serde_json::json;
 
 use super::{
-    Cli, CliError, Command as CliCommand, DaemonCommand, DaemonConfigCommand, DdnsCommand,
-    DhcpCommand, DiagCommand, DmzCommand, FirewallCommand, Format, GlobalArgs, HiddenValue,
-    HostCommand, LedsMode, NO_PASSWORD, PortfwCommand, ResolvedConfig, SystemCommand, UpnpCommand,
-    WifiCommand, api_mode, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
-    client_config, connection_timeout, finish, flag_pair, format_from_config, output_options,
-    parse_firewall_level, parse_proto, resolve_config, run, save_session, split_fields,
+    Cli, CliError, ColorChoice, Command as CliCommand, DaemonCommand, DaemonConfigCommand,
+    DdnsCommand, DhcpCommand, DiagCommand, DmzCommand, DnsCommand, FirewallCommand, Format,
+    GlobalArgs, HiddenValue, HostCommand, LedsMode, MacFilterCommand, NO_PASSWORD, PortfwCommand,
+    ResolvedConfig, SteeringCommand, SystemCommand, TimeCommand, UpnpCommand, WifiCommand,
+    api_mode, build_client_with_cache_dir, build_transport, clear_cache, clears_cache,
+    client_config, color_enabled, color_mode_from_choice, connection_timeout, effective_color_mode,
+    finish, flag_pair, format_from_config, output_options, parse_firewall_level, parse_proto,
+    resolve_config, run, save_session, split_fields,
 };
 use crate::cache::CachedSession;
 use crate::config::ConfigFlags;
+use crate::output::human::{HumanRender, HumanView, Palette};
 use crate::output::{self, OutputOptions};
 
 // A throwaway self-signed public test certificate. It was generated with
@@ -470,6 +475,7 @@ fn test_cli_root_help_lists_global_flags() {
     assert!(help.contains("--user"));
     assert!(help.contains("--password"));
     assert!(help.contains("--config"));
+    assert!(help.contains("--color"));
     assert!(!help.contains("--env-file"));
     assert!(!help.contains("--ca-cert"));
     assert!(!help.contains("--insecure"));
@@ -775,6 +781,21 @@ fn test_cli_global_args_debug_prints_none_password() {
 
     // Assert
     assert!(debug.contains("password: None"));
+}
+
+#[test]
+fn test_cli_global_args_debug_prints_color() {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+
+    // Act
+    let debug = format!("{global:?}");
+
+    // Assert
+    assert!(debug.contains("color: Some(Always)"));
 }
 
 #[test]
@@ -1124,6 +1145,7 @@ fn test_cli_api_mode_maps_auto() {
 fn test_cli_format_from_config_maps_each() {
     // Arrange
     let formats = [
+        OutputFormat::Human,
         OutputFormat::Json,
         OutputFormat::Pretty,
         OutputFormat::Jsonl,
@@ -1138,6 +1160,7 @@ fn test_cli_format_from_config_maps_each() {
     assert_eq!(
         mapped,
         [
+            Format::Human,
             Format::Json,
             Format::Pretty,
             Format::Jsonl,
@@ -1249,6 +1272,13 @@ fn parsed_output_format(value: &str) -> Option<Format> {
         .and_then(|cli| cli.global.output)
 }
 
+/// Return the parsed color choice for one `--color` value.
+fn parsed_color_choice(value: &str) -> Option<ColorChoice> {
+    Cli::try_parse_from(["sagemcom", "get", "Device/X", "--color", value])
+        .ok()
+        .and_then(|cli| cli.global.color)
+}
+
 /// Return every subcommand name in the tree, sorted and with duplicates kept.
 fn command_tree_names() -> Vec<String> {
     let root = Cli::command();
@@ -1269,7 +1299,7 @@ fn command_tree_names() -> Vec<String> {
 #[test]
 fn test_cli_format_parses() {
     // Arrange
-    let values = ["json", "pretty", "jsonl", "tsv", "raw"];
+    let values = ["human", "json", "pretty", "jsonl", "tsv", "raw"];
 
     // Act
     let formats = values.map(parsed_output_format);
@@ -1278,6 +1308,7 @@ fn test_cli_format_parses() {
     assert_eq!(
         formats,
         [
+            Some(Format::Human),
             Some(Format::Json),
             Some(Format::Pretty),
             Some(Format::Jsonl),
@@ -1288,7 +1319,7 @@ fn test_cli_format_parses() {
 }
 
 #[test]
-fn test_cli_format_default_is_json() {
+fn test_cli_format_default_is_human() {
     // Arrange
     let format = Format::default();
 
@@ -1298,8 +1329,8 @@ fn test_cli_format_default_is_json() {
         .map(|value| value.get_name().to_owned());
 
     // Assert
-    assert_eq!(format, Format::Json);
-    assert_eq!(name.as_deref(), Some("json"));
+    assert_eq!(format, Format::Human);
+    assert_eq!(name.as_deref(), Some("human"));
 }
 
 #[test]
@@ -1312,6 +1343,110 @@ fn test_cli_format_rejects_unknown() {
 
     // Assert
     assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_color_choice_parses_each() {
+    // Arrange
+    let values = ["auto", "always", "never"];
+
+    // Act
+    let choices = values.map(parsed_color_choice);
+
+    // Assert
+    assert_eq!(
+        choices,
+        [
+            Some(ColorChoice::Auto),
+            Some(ColorChoice::Always),
+            Some(ColorChoice::Never),
+        ]
+    );
+}
+
+#[test]
+fn test_cli_color_choice_default_is_auto() {
+    // Arrange
+    let choice = ColorChoice::default();
+
+    // Act
+    let name = choice
+        .to_possible_value()
+        .map(|value| value.get_name().to_owned());
+
+    // Assert
+    assert_eq!(choice, ColorChoice::Auto);
+    assert_eq!(name.as_deref(), Some("auto"));
+}
+
+#[test]
+fn test_cli_color_choice_rejects_unknown() {
+    // Arrange
+    let argv = ["sagemcom", "get", "Device/X", "--color", "sometimes"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_color_mode_from_choice_maps_each() {
+    // Arrange
+    let choices = [ColorChoice::Auto, ColorChoice::Always, ColorChoice::Never];
+
+    // Act
+    let mapped = choices.map(color_mode_from_choice);
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Auto, ColorMode::Always, ColorMode::Never]
+    );
+}
+
+#[test]
+fn test_cli_color_global_flag_before_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "--color", "always", "get", "/Device"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, Some(ColorChoice::Always));
+    assert!(matches!(
+        cli.command,
+        CliCommand::Get { xpaths } if xpaths == vec!["/Device".to_owned()]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_color_global_flag_after_subcommand_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "/Device", "--color", "never"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, Some(ColorChoice::Never));
+    Ok(())
+}
+
+#[test]
+fn test_cli_color_global_flag_omitted_is_none() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "get", "/Device"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert_eq!(cli.global.color, None);
+    Ok(())
 }
 
 #[test]
@@ -1402,7 +1537,7 @@ fn test_cli_user_short_flag_parses() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The list holds one name per registered command, so a repeated name such as
 /// `set` appears once for each group that owns it.
-const COMMAND_TREE_NAMES: [&str; 95] = [
+const COMMAND_TREE_NAMES: [&str; 105] = [
     "host",
     "wifi",
     "dhcp",
@@ -1456,6 +1591,9 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "radios",
     "clients",
     "neighbors",
+    "steering",
+    "mac-filter",
+    "radio-advanced",
     "leases",
     "reservations",
     "arp",
@@ -1466,6 +1604,10 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "rename",
     "set-type",
     "forget",
+    "block",
+    "unblock",
+    "hide",
+    "unhide",
     "set",
     "radio-set",
     "wps",
@@ -1485,6 +1627,11 @@ const COMMAND_TREE_NAMES: [&str; 95] = [
     "on",
     "off",
     "ping",
+    // Phase 4A adds the firewall set leaf.
+    "set",
+    // Phase 4B adds the time set and dns set leaves.
+    "set",
+    "set",
     "traceroute",
     "nslookup",
     "arping",
@@ -1624,7 +1771,8 @@ fn resolved_with_format(format: Option<Format>) -> ResolvedConfig {
     config.modem.user = "flag-user".to_owned();
     config.modem.password = HiddenString::from("fixture-input");
     config.modem.protocol = Protocol::Legacy;
-    config.output.format = format.map_or(OutputFormat::Json, |format| match format {
+    config.output.format = format.map_or(OutputFormat::Human, |format| match format {
+        Format::Human => OutputFormat::Human,
         Format::Json => OutputFormat::Json,
         Format::Pretty => OutputFormat::Pretty,
         Format::Jsonl => OutputFormat::Jsonl,
@@ -1646,6 +1794,7 @@ fn default_options() -> OutputOptions {
         where_: Vec::new(),
         limit: None,
         show_secrets: false,
+        human: HumanRender::default(),
     }
 }
 
@@ -1659,7 +1808,7 @@ fn test_cli_output_format_flag_wins_over_config() -> Result<(), Box<dyn std::err
     let resolved = resolved_with_format(Some(Format::Pretty));
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.format, Format::Tsv);
@@ -1673,7 +1822,7 @@ fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn s
     let resolved = resolved_with_format(Some(Format::Pretty));
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.format, Format::Pretty);
@@ -1681,16 +1830,16 @@ fn test_cli_output_format_uses_config_when_flag_absent() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn test_cli_output_format_defaults_to_json() -> Result<(), Box<dyn std::error::Error>> {
+fn test_cli_output_format_defaults_to_human() -> Result<(), Box<dyn std::error::Error>> {
     // Arrange
     let global = GlobalArgs::default();
     let resolved = resolved_with_format(None);
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
-    assert_eq!(options.format, Format::Json);
+    assert_eq!(options.format, Format::Human);
     Ok(())
 }
 
@@ -1743,7 +1892,7 @@ fn test_cli_output_options_carry_filter_limit_and_secrets() -> Result<(), Box<dy
     let resolved = resolved_with_format(None);
 
     // Act
-    let options = output_options(&global, &resolved)?;
+    let options = output_options(&global, &resolved, false)?;
 
     // Assert
     assert_eq!(options.where_.len(), 2);
@@ -1762,11 +1911,231 @@ fn test_cli_output_options_bad_where_is_usage() {
     let resolved = resolved_with_format(None);
 
     // Act
-    let result = output_options(&global, &resolved);
+    let result = output_options(&global, &resolved, false);
 
     // Assert
     assert_eq!(result.as_ref().err().map(CliError::exit_code), Some(2));
     assert!(matches!(result, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn test_cli_effective_color_mode_none_uses_config() {
+    // Arrange
+    let modes = [ColorMode::Auto, ColorMode::Always, ColorMode::Never];
+
+    // Act
+    let mapped = modes.map(|mode| effective_color_mode(None, mode));
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Auto, ColorMode::Always, ColorMode::Never]
+    );
+}
+
+#[test]
+fn test_cli_effective_color_mode_flag_overrides_config() {
+    // Arrange
+    let cases = [
+        (Some(ColorChoice::Never), ColorMode::Always),
+        (Some(ColorChoice::Always), ColorMode::Never),
+        (Some(ColorChoice::Auto), ColorMode::Always),
+    ];
+
+    // Act
+    let mapped = cases.map(|(flag, mode)| effective_color_mode(flag, mode));
+
+    // Assert
+    assert_eq!(
+        mapped,
+        [ColorMode::Never, ColorMode::Always, ColorMode::Auto]
+    );
+}
+
+#[test]
+fn test_cli_color_enabled_auto_follows_tty() {
+    // Arrange
+    let mode = ColorMode::Auto;
+
+    // Act
+    let on_tty = color_enabled(mode, true);
+    let piped = color_enabled(mode, false);
+
+    // Assert
+    assert!(on_tty);
+    assert!(!piped);
+}
+
+#[test]
+fn test_cli_color_enabled_always_and_never_ignore_tty() {
+    // Arrange
+    let modes = [
+        (ColorMode::Always, true),
+        (ColorMode::Always, false),
+        (ColorMode::Never, true),
+        (ColorMode::Never, false),
+    ];
+
+    // Act
+    let enabled = modes.map(|(mode, is_tty)| color_enabled(mode, is_tty));
+
+    // Assert
+    assert_eq!(enabled, [true, true, false, false]);
+}
+
+#[test]
+fn test_cli_output_options_auto_color_is_off_when_piped() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(!options.human.color);
+    assert_eq!(
+        options.human.palette,
+        Palette::from_config(&resolved.config.output.colors)
+    );
+    assert_eq!(options.human.view, HumanView::Generic);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_auto_color_is_on_when_tty() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(None);
+
+    // Act
+    let options = output_options(&global, &resolved, true)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_config_always_colors_piped_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Always;
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_flag_always_overrides_config_never()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Never;
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert!(options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_flag_never_overrides_config_always_on_tty()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Never),
+        ..GlobalArgs::default()
+    };
+    let mut resolved = resolved_with_format(None);
+    resolved.config.output.color = ColorMode::Always;
+
+    // Act
+    let options = output_options(&global, &resolved, true)?;
+
+    // Assert
+    assert!(!options.human.color);
+    Ok(())
+}
+
+#[test]
+fn test_cli_output_options_palette_uses_configured_colors() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Arrange
+    let global = GlobalArgs::default();
+    let mut resolved = resolved_with_format(None);
+    let colors = ColorsConfig {
+        heading: ColorName::Red,
+        string: ColorName::BrightCyan,
+        ..Default::default()
+    };
+    resolved.config.output.colors = colors.clone();
+
+    // Act
+    let options = output_options(&global, &resolved, false)?;
+
+    // Assert
+    assert_eq!(options.human.palette, Palette::from_config(&colors));
+    Ok(())
+}
+
+#[test]
+fn test_cli_human_view_from_command_commands_is_commands() {
+    // Arrange
+    let command = CliCommand::Commands;
+
+    // Act
+    let view = HumanView::from_command(&command);
+
+    // Assert
+    assert_eq!(view, HumanView::Commands);
+}
+
+#[test]
+fn test_cli_piped_auto_human_output_has_no_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs::default();
+    let resolved = resolved_with_format(Some(Format::Human));
+    let options = output_options(&global, &resolved, false)?;
+
+    // Act
+    let text = output::emit(&json!({"ok": true, "count": 2}), &options)?;
+
+    // Assert
+    assert_eq!(text, "ok:    true\ncount: 2\n");
+    assert!(!text.contains('\u{1b}'));
+    Ok(())
+}
+
+#[test]
+fn test_cli_piped_always_human_output_has_ansi() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let global = GlobalArgs {
+        color: Some(ColorChoice::Always),
+        ..GlobalArgs::default()
+    };
+    let resolved = resolved_with_format(Some(Format::Human));
+    let options = output_options(&global, &resolved, false)?;
+
+    // Act
+    let text = output::emit(&json!({"ok": true}), &options)?;
+
+    // Assert
+    assert_eq!(text, "\x1b[94mok\x1b[0m: \x1b[92mtrue\x1b[0m\n");
+    Ok(())
 }
 
 #[test]
@@ -2033,7 +2402,7 @@ fn test_cli_dns_parses() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::try_parse_from(argv)?;
 
     // Assert
-    assert!(matches!(cli.command, CliCommand::Dns));
+    assert!(matches!(cli.command, CliCommand::Dns { command: None }));
     Ok(())
 }
 
@@ -2046,7 +2415,7 @@ fn test_cli_time_parses() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::try_parse_from(argv)?;
 
     // Assert
-    assert!(matches!(cli.command, CliCommand::Time));
+    assert!(matches!(cli.command, CliCommand::Time { command: None }));
     Ok(())
 }
 
@@ -2774,6 +3143,7 @@ fn test_cli_wifi_radio_set_parses() -> Result<(), Box<dyn std::error::Error>> {
                 enable: true,
                 disable: false,
                 power: Some(-1),
+                ..
             }
         } if radio == "RADIO5G"
             && channel.as_deref() == Some("36")
@@ -3342,4 +3712,1224 @@ fn test_cli_diag_speedtest_parses() -> Result<(), Box<dyn std::error::Error>> {
         }
     ));
     Ok(())
+}
+
+// -------------------------------------------- additional modem controls (Phase 4A)
+
+#[test]
+fn test_cli_wifi_steering_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "steering", "show"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Steering {
+                command: SteeringCommand::Show
+            }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one clap parse test covers every new steering flag"
+)]
+fn test_cli_wifi_steering_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--disable",
+        "--bsd-scheme",
+        "2",
+        "--bss-transition",
+        "off",
+        "--legacy-band-steering",
+        "on",
+        "--bounce-window",
+        "180",
+        "--bounce-counts",
+        "2",
+        "--bounce-dwell",
+        "1800",
+        "--phy-rate",
+        "0",
+        "--slowest-link-airtime",
+        "0",
+        "--debug",
+        "on",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Steering {
+                command: SteeringCommand::Set {
+                    enable: false,
+                    disable: true,
+                    bsd_scheme,
+                    bss_transition,
+                    legacy_band_steering,
+                    bounce_window,
+                    bounce_counts,
+                    bounce_dwell,
+                    phy_rate,
+                    slowest_link_airtime,
+                    debug,
+                }
+            }
+        } if bsd_scheme.as_deref() == Some("2")
+            && bss_transition.as_deref() == Some("off")
+            && legacy_band_steering.as_deref() == Some("on")
+            && bounce_window.as_deref() == Some("180")
+            && bounce_counts.as_deref() == Some("2")
+            && bounce_dwell.as_deref() == Some("1800")
+            && phy_rate.as_deref() == Some("0")
+            && slowest_link_airtime.as_deref() == Some("0")
+            && debug.as_deref() == Some("on")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_steering_set_conflicting_pair_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--enable",
+        "--disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_steering_set_rejects_unknown_toggle() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "steering",
+        "set",
+        "--bss-transition",
+        "maybe",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_steering_help_notes_status_and_no_reboot() {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "steering", "show", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("status"));
+    assert!(help.contains("reboot"));
+}
+
+#[test]
+fn test_cli_wifi_set_ap_extra_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "set",
+        "WL_PRIV_5G",
+        "--wmm",
+        "off",
+        "--uapsd",
+        "on",
+        "--direct-multicast",
+        "off",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::Set {
+                wmm,
+                uapsd,
+                direct_multicast,
+                ..
+            }
+        } if wmm.as_deref() == Some("off")
+            && uapsd.as_deref() == Some("on")
+            && direct_multicast.as_deref() == Some("off")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_show_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "mac-filter", "show", "PRIV1"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::MacFilter {
+                command: MacFilterCommand::Show { ap }
+            }
+        } if ap == "PRIV1"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_parses_add_remove_and_mode()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--mode",
+        "blacklist",
+        "--add",
+        "aa:bb:cc:00:00:01",
+        "aa:bb:cc:00:00:02",
+        "--remove",
+        "aa-bb-cc-00-00-03",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::MacFilter {
+                command: MacFilterCommand::Set {
+                    ap,
+                    mode,
+                    add,
+                    remove,
+                    clear: false,
+                }
+            }
+        } if ap == "PRIV1"
+            && mode.as_deref() == Some("blacklist")
+            && add == vec!["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"]
+            && remove == vec!["aa-bb-cc-00-00-03"]
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_clear_conflicts_with_add() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--clear",
+        "--add",
+        "aa:bb:cc:00:00:01",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_mac_filter_set_clear_conflicts_with_remove() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "mac-filter",
+        "set",
+        "PRIV1",
+        "--clear",
+        "--remove",
+        "aa:bb:cc:00:00:01",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_wifi_radio_advanced_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "wifi", "radio-advanced", "RADIO5G"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::RadioAdvanced { radio }
+        } if radio == "RADIO5G"
+    ));
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one clap parse test covers every new radio-set flag"
+)]
+fn test_cli_wifi_radio_set_advanced_flags_parse() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "wifi",
+        "radio-set",
+        "RADIO2G4",
+        "--auto-channel-refresh",
+        "900",
+        "--extension-channel",
+        "above",
+        "--guard-interval",
+        "400nsec",
+        "--beacon-period",
+        "100",
+        "--dtim-period",
+        "1",
+        "--frag-threshold",
+        "2346",
+        "--rts-threshold",
+        "2347",
+        "--retry-limit",
+        "7",
+        "--long-retry-limit",
+        "6",
+        "--preamble",
+        "short",
+        "--packet-aggregation",
+        "on",
+        "--mcs",
+        "-1",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Wifi {
+            command: WifiCommand::RadioSet {
+                radio,
+                auto_channel_refresh,
+                extension_channel,
+                guard_interval,
+                beacon_period,
+                dtim_period,
+                frag_threshold,
+                rts_threshold,
+                retry_limit,
+                long_retry_limit,
+                preamble,
+                packet_aggregation,
+                mcs,
+                ..
+            }
+        } if radio == "RADIO2G4"
+            && auto_channel_refresh.as_deref() == Some("900")
+            && extension_channel.as_deref() == Some("above")
+            && guard_interval.as_deref() == Some("400nsec")
+            && beacon_period.as_deref() == Some("100")
+            && dtim_period.as_deref() == Some("1")
+            && frag_threshold.as_deref() == Some("2346")
+            && rts_threshold.as_deref() == Some("2347")
+            && retry_limit.as_deref() == Some("7")
+            && long_retry_limit.as_deref() == Some("6")
+            && preamble.as_deref() == Some("short")
+            && packet_aggregation.as_deref() == Some("on")
+            && mcs.as_deref() == Some("-1")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_parses_hours() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop", "--hours", "4"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Block { ident, hours }
+        } if ident == "laptop" && hours == "4"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_negative_hours_parses_for_validation()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop", "--hours", "-1"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Block { hours, .. }
+        } if hours == "-1"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_block_requires_hours() {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "laptop"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_host_unblock_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "unblock", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Unblock { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_hide_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "hide", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Hide { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_unhide_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "host", "unhide", "laptop"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Host {
+            command: HostCommand::Unhide { ident }
+        } if ident == "laptop"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_host_help_names_the_written_leaf() {
+    // Arrange
+    let argv = ["sagemcom", "host", "block", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("UnblockHoursCount"));
+}
+
+#[test]
+fn test_cli_firewall_set_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "firewall",
+        "set",
+        "--port-scan-detection",
+        "on",
+        "--block-fragmented",
+        "off",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Firewall {
+            command: FirewallCommand::Set {
+                port_scan_detection,
+                block_fragmented,
+            }
+        } if port_scan_detection.as_deref() == Some("on")
+            && block_fragmented.as_deref() == Some("off")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_firewall_set_rejects_unknown_toggle() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "firewall",
+        "set",
+        "--port-scan-detection",
+        "maybe",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+// -------------------------------------------- time and DNS controls (Phase 4B)
+
+#[test]
+fn test_cli_time_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "time",
+        "set",
+        "--disable",
+        "--server",
+        "1",
+        "pool.example",
+        "--server",
+        "2",
+        "ntp.example",
+        "--timezone",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "--sync-interval",
+        "24",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Time {
+            command: Some(TimeCommand::Set {
+                enable: false,
+                disable: true,
+                server,
+                timezone,
+                sync_interval,
+            })
+        } if server
+            == vec![
+                "1".to_owned(),
+                "pool.example".to_owned(),
+                "2".to_owned(),
+                "ntp.example".to_owned(),
+            ]
+            && timezone.as_deref() == Some("EST5EDT,M3.2.0,M11.1.0")
+            && sync_interval.as_deref() == Some("24")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_time_set_enable_disable_conflict() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--enable", "--disable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_time_set_server_requires_host() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--server", "1"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_time_help_names_the_written_leaves() {
+    // Arrange
+    let argv = ["sagemcom", "time", "set", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("Device/Time/Enable"));
+    assert!(help.contains("NTPServer"));
+    assert!(help.contains("LocalTimeZone"));
+    assert!(help.contains("NTPSyncInterval"));
+}
+
+#[test]
+fn test_cli_dns_set_parses_every_flag() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--relay-enable",
+        "--client-disable",
+        "--cache-size",
+        "150",
+        "--forward-uid",
+        "1",
+        "--forward-server",
+        "9.9.9.9",
+        "--forward-enable",
+    ];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dns {
+            command: Some(DnsCommand::Set {
+                relay_enable: true,
+                relay_disable: false,
+                client_enable: false,
+                client_disable: true,
+                cache_size,
+                forward_uid,
+                forward_server,
+                forward_enable: true,
+                forward_disable: false,
+                forward_remove: None,
+            })
+        } if cache_size.as_deref() == Some("150")
+            && forward_uid.as_deref() == Some("1")
+            && forward_server.as_deref() == Some("9.9.9.9")
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_parses() -> Result<(), Box<dyn std::error::Error>> {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-remove", "2"];
+
+    // Act
+    let cli = Cli::try_parse_from(argv)?;
+
+    // Assert
+    assert!(matches!(
+        cli.command,
+        CliCommand::Dns {
+            command: Some(DnsCommand::Set {
+                forward_remove: Some(uid),
+                forward_uid: None,
+                ..
+            })
+        } if uid == "2"
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_cli_dns_set_relay_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--relay-enable",
+        "--relay-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_client_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--client-enable",
+        "--client-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_pair_conflict_is_usage_error() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-uid",
+        "1",
+        "--forward-enable",
+        "--forward-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_server_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-server", "9.9.9.9"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_uid() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-uid",
+        "2",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_enable_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-enable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_disable_requires_uid() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--forward-disable"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_server() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-server",
+        "9.9.9.9",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_enable() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-enable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_forward_remove_conflicts_with_disable() {
+    // Arrange
+    let argv = [
+        "sagemcom",
+        "dns",
+        "set",
+        "--forward-remove",
+        "1",
+        "--forward-disable",
+    ];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+
+    // Assert
+    assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn test_cli_dns_set_help_names_resolver_leaves_and_dhcp_distinction() {
+    // Arrange
+    let argv = ["sagemcom", "dns", "set", "--help"];
+
+    // Act
+    let error = Cli::try_parse_from(argv).err();
+    let help = error.map(|error| error.to_string()).unwrap_or_default();
+
+    // Assert
+    assert!(help.contains("Device/DNS/Relay/Enable"));
+    assert!(help.contains("Device/DNS/Client/Enable"));
+    assert!(help.contains("dhcp"));
+}
+
+/// Parse one command line into its command tree.
+fn parsed_command(args: &[&str]) -> CliCommand {
+    let arguments = std::iter::once("sagemcom").chain(args.iter().copied());
+    let cli = Cli::try_parse_from(arguments).expect("the test command parses");
+    cli.command
+}
+
+/// Select the human view of one command line.
+fn command_view(args: &[&str]) -> HumanView {
+    HumanView::from_command(&parsed_command(args))
+}
+
+/// Select the dry-run human view of one command line.
+fn dry_run_view(args: &[&str]) -> HumanView {
+    HumanView::human_view_for(&parsed_command(args), true)
+}
+
+#[test]
+fn test_cli_human_view_from_command_root_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["get", "Device/X"]),
+        command_view(&["get", "Device/X", "Device/Y"]),
+        command_view(&["tree"]),
+        command_view(&["describe", "Device/X"]),
+        command_view(&["commands"]),
+        command_view(&["paths", "x"]),
+        command_view(&["set", "Device/X", "1"]),
+        command_view(&["add", "Device/X", "{}"]),
+        command_view(&["delete", "Device/X"]),
+        command_view(&["rpc", "Device", "reboot"]),
+        command_view(&["batch", "actions.json"]),
+        command_view(&["login"]),
+        command_view(&["logout"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::GetScalar,
+            HumanView::GetMulti,
+            HumanView::Tree,
+            HumanView::Describe,
+            HumanView::Commands,
+            HumanView::Generic,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Generic,
+            HumanView::Login,
+            HumanView::Logout,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_read_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["status"]),
+        command_view(&["info"]),
+        command_view(&["hosts"]),
+        command_view(&["hosts", "--raw"]),
+        command_view(&["wan"]),
+        command_view(&["wan", "--raw"]),
+        command_view(&["fiber"]),
+        command_view(&["lan"]),
+        command_view(&["dns"]),
+        command_view(&["time"]),
+        command_view(&["voice"]),
+        command_view(&["usb"]),
+        command_view(&["leds"]),
+        command_view(&["leds", "on"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Status,
+            HumanView::Info,
+            HumanView::Hosts,
+            HumanView::Generic,
+            HumanView::Wan,
+            HumanView::Generic,
+            HumanView::Fiber,
+            HumanView::Lan,
+            HumanView::Dns,
+            HumanView::Time,
+            HumanView::Voice,
+            HumanView::Usb,
+            HumanView::Leds,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_host_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["host", "show", "laptop"]),
+        command_view(&["host", "rename", "1", "desk"]),
+        command_view(&["host", "set-type", "1", "TV"]),
+        command_view(&["host", "forget", "1"]),
+        command_view(&["host", "block", "1", "--hours", "4"]),
+        command_view(&["host", "unblock", "1"]),
+        command_view(&["host", "hide", "1"]),
+        command_view(&["host", "unhide", "1"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::HostShow,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_wifi_leaves_map() {
+    // Act
+    let views = [
+        command_view(&["wifi", "list"]),
+        command_view(&["wifi", "show", "PRIV1"]),
+        command_view(&["wifi", "set", "PRIV1", "--ssid", "x"]),
+        command_view(&["wifi", "radios"]),
+        command_view(&["wifi", "radio-set", "RADIO5G", "--channel", "auto"]),
+        command_view(&["wifi", "radio-advanced", "RADIO2G4"]),
+        command_view(&["wifi", "steering", "show"]),
+        command_view(&["wifi", "steering", "set", "--enable"]),
+        command_view(&["wifi", "mac-filter", "show", "PRIV1"]),
+        command_view(&["wifi", "mac-filter", "set", "PRIV1", "--mode", "blacklist"]),
+        command_view(&["wifi", "wps", "PRIV1"]),
+        command_view(&["wifi", "scan"]),
+        command_view(&["wifi", "clients"]),
+        command_view(&["wifi", "neighbors"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::WifiList,
+            HumanView::WifiShow,
+            HumanView::Write,
+            HumanView::WifiRadios,
+            HumanView::Write,
+            HumanView::WifiRadioAdvanced,
+            HumanView::WifiSteering,
+            HumanView::Write,
+            HumanView::WifiMacFilter,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::WifiClients,
+            HumanView::Generic,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_network_groups_map() {
+    // Act
+    let views = [
+        command_view(&["dhcp", "leases"]),
+        command_view(&["dhcp", "reservations"]),
+        command_view(&["dhcp", "reserve", "AA:BB:CC:00:00:01", "192.0.2.50"]),
+        command_view(&["dhcp", "unreserve", "RES_1"]),
+        command_view(&["dhcp", "set", "--enable"]),
+        command_view(&["portfw", "list"]),
+        command_view(&["portfw", "add", "--ip", "192.0.2.10", "--ext-port", "443"]),
+        command_view(&["portfw", "rm", "1"]),
+        command_view(&["portfw", "enable", "1"]),
+        command_view(&["portfw", "disable", "1"]),
+        command_view(&["dmz", "show"]),
+        command_view(&["dmz", "set", "192.0.2.10"]),
+        command_view(&["dmz", "off"]),
+        command_view(&["upnp", "show"]),
+        command_view(&["upnp", "on"]),
+        command_view(&["upnp", "off"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::DhcpLeases,
+            HumanView::DhcpReservations,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Portfw,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Dmz,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Upnp,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_firewall_ddns_diag_map() {
+    // Act
+    let views = [
+        command_view(&["firewall", "show"]),
+        command_view(&["firewall", "level", "low"]),
+        command_view(&["firewall", "ping", "on"]),
+        command_view(&["firewall", "set", "--port-scan-detection", "on"]),
+        command_view(&["ddns", "show"]),
+        command_view(&["ddns", "set", "--service", "dyndns"]),
+        command_view(&["diag", "arp"]),
+        command_view(&["diag", "ping", "example.com"]),
+        command_view(&["diag", "traceroute", "example.com"]),
+        command_view(&["diag", "nslookup", "example.com"]),
+        command_view(&["diag", "arping"]),
+        command_view(&["diag", "dhcp-servers"]),
+        command_view(&["diag", "speedtest"]),
+        command_view(&["diag", "speedtest-results"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Firewall,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Ddns,
+            HumanView::Write,
+            HumanView::DiagArp,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::DiagSpeedtestResults,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_from_command_system_daemon_config_map() {
+    // Act
+    let views = [
+        command_view(&["system", "logs"]),
+        command_view(&["system", "logs", "--save", "/tmp/log.txt"]),
+        command_view(&["system", "accounts"]),
+        command_view(&["system", "reboot"]),
+        command_view(&["system", "factory-reset"]),
+        command_view(&["system", "password", "--new", "secret"]),
+        command_view(&["daemon", "status"]),
+        command_view(&["daemon", "config", "show"]),
+        command_view(&["daemon", "check-now"]),
+        command_view(&["daemon", "reboot"]),
+        command_view(&["daemon", "stop"]),
+        command_view(&["daemon", "reload"]),
+        command_view(&["config", "init"]),
+        command_view(&["config", "path"]),
+        command_view(&["config", "list"]),
+        command_view(&["config", "get", "modem.host"]),
+        command_view(&["config", "set", "modem.host", "192.0.2.1"]),
+        command_view(&["config", "migrate"]),
+        command_view(&["config", "doctor"]),
+        command_view(&["dns", "set", "--relay-enable"]),
+        command_view(&["time", "set", "--enable"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::Generic,
+            HumanView::SystemLogsSaved,
+            HumanView::SystemAccounts,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::Write,
+            HumanView::DaemonStatus,
+            HumanView::DaemonConfig,
+            HumanView::DaemonCheck,
+            HumanView::DaemonReboot,
+            HumanView::DaemonStop,
+            HumanView::DaemonReload,
+            HumanView::ConfigInit,
+            HumanView::ConfigPath,
+            HumanView::ConfigList,
+            HumanView::ConfigScalar,
+            HumanView::ConfigSet,
+            HumanView::ConfigMigrate,
+            HumanView::ConfigDoctor,
+            HumanView::Write,
+            HumanView::Write,
+        ]
+    );
+}
+
+#[test]
+fn test_cli_human_view_for_dry_run_selects_preview_only_for_write_views() {
+    // Act
+    let views = [
+        dry_run_view(&["set", "Device/X", "1"]),
+        dry_run_view(&["daemon", "reboot"]),
+        dry_run_view(&["status"]),
+        dry_run_view(&["wifi", "steering", "set", "--enable"]),
+    ];
+
+    // Assert
+    assert_eq!(
+        views,
+        [
+            HumanView::DryRun,
+            HumanView::DryRun,
+            HumanView::Status,
+            HumanView::DryRun,
+        ]
+    );
 }

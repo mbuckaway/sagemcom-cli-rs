@@ -5,8 +5,8 @@
 use serde::de::DeserializeOwned;
 
 use crate::schema::{
-    Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig, ModemConfig,
-    OutputConfig, OutputFormat, ProbesConfig, SCHEMA_VERSION,
+    ColorName, ColorsConfig, Config, ConnectionConfig, ControlConfig, DaemonConfig, LoggingConfig,
+    ModemConfig, OutputConfig, OutputFormat, ProbesConfig, SCHEMA_VERSION,
 };
 use crate::secret::HiddenString;
 
@@ -29,7 +29,21 @@ const CONNECTION_FIELDS: [&str; 5] = [
     "verify_tls",
     "saltrouter_compat",
 ];
-const OUTPUT_FIELDS: [&str; 1] = ["format"];
+const OUTPUT_FIELDS: [&str; 3] = ["format", "color", "colors"];
+const COLORS_FIELDS: [&str; 12] = [
+    "heading",
+    "key",
+    "string",
+    "number",
+    "boolean_true",
+    "boolean_false",
+    "null",
+    "info",
+    "ok",
+    "warn",
+    "error",
+    "muted",
+];
 const DAEMON_FIELDS: [&str; 12] = [
     "interval_secs",
     "probe_timeout_secs",
@@ -87,9 +101,10 @@ pub enum ParseError {
 
 /// Parse one configuration document.
 ///
-/// Every key is required. The parser checks the section names and the schema
-/// version first, then reads each table in turn and reports a failure as the
-/// dotted `section.field` key.
+/// The parser checks the section names and the schema version first, then reads
+/// each table in turn and reports a failure as the dotted `section.field` key.
+/// The color mode and each color item fall back to the schema default when
+/// absent; every other key is required.
 ///
 /// # Errors
 ///
@@ -176,11 +191,33 @@ where
     let value = table
         .get(field)
         .ok_or_else(|| ParseError::MissingKey { key: key.clone() })?;
+    parse_value(value, &key)
+}
+
+fn optional_value<T>(
+    table: &toml::Table,
+    section: &str,
+    field: &str,
+) -> Result<Option<T>, ParseError>
+where
+    T: DeserializeOwned,
+{
+    let key = format!("{section}.{field}");
+    match table.get(field) {
+        Some(value) => parse_value(value, &key).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn parse_value<T>(value: &toml::Value, key: &str) -> Result<T, ParseError>
+where
+    T: DeserializeOwned,
+{
     value
-        .to_owned()
+        .clone()
         .try_into::<T>()
         .map_err(|error| ParseError::Field {
-            key,
+            key: key.to_owned(),
             message: error.message().to_owned(),
         })
 }
@@ -212,9 +249,45 @@ fn parse_connection(root: &toml::Table) -> Result<ConnectionConfig, ParseError> 
 fn parse_output(root: &toml::Table) -> Result<OutputConfig, ParseError> {
     let table = section_table(root, "output")?;
     check_unknown(table, "output", &OUTPUT_FIELDS)?;
+    let format = typed_value::<OutputFormat>(table, "output", "format")?;
+    let color = optional_value(table, "output", "color")?.unwrap_or_default();
     Ok(OutputConfig {
-        format: typed_value::<OutputFormat>(table, "output", "format")?,
+        format,
+        color,
+        colors: parse_colors(table)?,
     })
+}
+
+fn parse_colors(output: &toml::Table) -> Result<ColorsConfig, ParseError> {
+    let Some(value) = output.get("colors") else {
+        return Ok(ColorsConfig::default());
+    };
+    let table = value.as_table().ok_or_else(|| ParseError::Field {
+        key: "output.colors".to_owned(),
+        message: "expected a table".to_owned(),
+    })?;
+    check_unknown(table, "output.colors", &COLORS_FIELDS)?;
+    let mut colors = ColorsConfig::default();
+    apply_color(table, "heading", &mut colors.heading)?;
+    apply_color(table, "key", &mut colors.key)?;
+    apply_color(table, "string", &mut colors.string)?;
+    apply_color(table, "number", &mut colors.number)?;
+    apply_color(table, "boolean_true", &mut colors.boolean_true)?;
+    apply_color(table, "boolean_false", &mut colors.boolean_false)?;
+    apply_color(table, "null", &mut colors.null)?;
+    apply_color(table, "info", &mut colors.info)?;
+    apply_color(table, "ok", &mut colors.ok)?;
+    apply_color(table, "warn", &mut colors.warn)?;
+    apply_color(table, "error", &mut colors.error)?;
+    apply_color(table, "muted", &mut colors.muted)?;
+    Ok(colors)
+}
+
+fn apply_color(table: &toml::Table, field: &str, target: &mut ColorName) -> Result<(), ParseError> {
+    if let Some(value) = optional_value(table, "output.colors", field)? {
+        *target = value;
+    }
+    Ok(())
 }
 
 fn parse_daemon(root: &toml::Table) -> Result<DaemonConfig, ParseError> {
